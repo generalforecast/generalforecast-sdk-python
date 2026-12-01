@@ -5,6 +5,7 @@
 #
 # MERGE_TOKEN is a personal access token (contents, pull requests and workflows, read and write):
 # a merge made with the workflow's own token doesn't start the workflows that run on pushes to main.
+# The workflow's own token reads the checks, which a fine-grained personal access token can't.
 # pull_request_target runs this file and the script from main, never the pull request's code, since
 # the job holds that token.
 name: merge
@@ -27,7 +28,12 @@ jobs:
        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     permissions:
+      # Reading checks: gh pr checks also looks up each check's workflow run.
+      actions: read
       contents: read
+      checks: read
+      statuses: read
+      pull-requests: read
     timeout-minutes: 30
     concurrency: merge-${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
@@ -39,6 +45,7 @@ jobs:
       - name: Squash-merge with a clean message
         env:
           GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          CHECKS_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
         run: |
@@ -47,11 +54,30 @@ jobs:
             echo "::error::Add a MERGE_TOKEN secret: a personal access token that can merge here."
             exit 1
           fi
-          # Required checks first, so the merge isn't refused for checks still running. A repository
-          # without required checks makes this exit non-zero, which the merge below sorts out.
-          gh pr checks "$PR" -R "$REPO" --required --watch --fail-fast --interval 20 || true
-          gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
-          jq -r '.body // ""' /tmp/pr.json | python3 .github/scripts/clean-pr-body.py >/tmp/body
-          gh pr merge "$PR" -R "$REPO" --squash \
-            --subject "$(jq -r .title /tmp/pr.json) (#$PR)" --body-file /tmp/body \
-            --match-head-commit "$(jq -r .head.sha /tmp/pr.json)"
+          # Until it merges: wait for the required checks and stop if one fails, then merge. GitHub
+          # refuses the merge while a check it requires hasn't reported yet, as when the label comes
+          # with the pull request, before its checks have started; that refusal waits and goes round.
+          for _ in $(seq 1 40); do
+            status=0
+            GH_TOKEN=$CHECKS_TOKEN gh pr checks "$PR" -R "$REPO" --required --watch --fail-fast \
+              --interval 20 >/tmp/checks 2>&1 || status=$?
+            if [ "$status" != 0 ] && ! grep -q "no required checks reported" /tmp/checks; then
+              cat /tmp/checks
+              echo "::error::A required check didn't pass, so the pull request wasn't merged."
+              exit 1
+            fi
+            gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
+            jq -r '.body // ""' /tmp/pr.json | python3 .github/scripts/clean-pr-body.py >/tmp/body
+            if gh pr merge "$PR" -R "$REPO" --squash \
+              --subject "$(jq -r .title /tmp/pr.json) (#$PR)" --body-file /tmp/body \
+              --match-head-commit "$(jq -r .head.sha /tmp/pr.json)" 2>/tmp/refused; then
+              exit 0
+            fi
+            cat /tmp/refused
+            # GitHub sometimes merges and still answers with an error, such as a 502.
+            [ "$(gh api "repos/$REPO/pulls/$PR" --jq .merged)" = true ] && exit 0
+            grep -qE "base branch policy prohibits the merge|status code: 50[234]" /tmp/refused || exit 1
+            sleep 20
+          done
+          echo "::error::GitHub still refuses the merge; see the reason above."
+          exit 1
