@@ -1,7 +1,8 @@
-# Keeps AI and bot attribution out of this repository: no commit authored by or crediting Claude
-# or Blacksmith, and no such footer in a pull request's title or description. A pull request is
-# checked as it opens, changes or is edited; main is checked on every push, to flag anything that
-# got past a pull request.
+# Keeps AI and bot attribution out of this repository: no commit authored by or crediting Claude,
+# Devin or Blacksmith, and no such footer in a pull request's title or description. A pull request
+# is checked as it opens, changes or is edited; main is checked on every push, to flag anything that
+# got past a pull request. Footers in a pull request's description are removed here rather than
+# failed on, since assistants and their GitHub integrations add them back on every edit.
 name: attribution
 
 on:
@@ -18,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
+      pull-requests: write
     timeout-minutes: 5
     steps:
       - name: No AI or bot attribution
@@ -31,9 +32,9 @@ jobs:
         run: |
           set -euo pipefail
           # Trailers, footers and session links that credit an assistant or a bot.
-          text='co-authored-by:.*(claude|anthropic|blacksmith|codesmith)|claude-session:|generated (with|by) \[?claude|claude\.ai/code|codesmith'
+          text='co-authored-by:.*(claude|anthropic|blacksmith|codesmith|devin)|claude-session:|generated (with|by) \[?(claude|devin)|claude\.ai/code|claude\.com/claude-code|codesmith|devin\.ai|devin-ai-integration|link to devin|devin (run|session):'
           # Authors and committers that are an assistant or a bot.
-          who='claude|anthropic|blacksmith|codesmith'
+          who='claude|anthropic|blacksmith|codesmith|devin-ai-integration|devin ai'
           : >/tmp/found
           check() { # $1 says what was read; the text comes on stdin
             if grep -inE "$text" >/tmp/hits; then
@@ -41,8 +42,34 @@ jobs:
             fi
           }
           if [ -n "$PR" ]; then
-            gh api "repos/$REPO/pulls/$PR" --jq '(.title // "") + "\n" + (.body // "")' >/tmp/description
-            check "The pull request's title or description" </tmp/description
+            gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
+            jq -r '.body // ""' /tmp/pr.json >/tmp/body
+            # Drop footer lines, then a separator or blank lines left dangling at the end.
+            python3 - <<'EOF'
+          import re
+          body = open("/tmp/body").read()
+          footer = re.compile(
+              r"^\s*(_?(\U0001F916\s*)?generated (with|by) \[?(claude|devin)"
+              r"|claude-session:|<?https://claude\.ai/code/session_\S*>?\s*$"
+              r"|link to devin (run|session)|requested by:.*)",
+              re.I,
+          )
+          lines = body.split("\n")
+          devin = any(re.search(r"devin", l, re.I) for l in lines)
+          kept = [l for l in lines if not (footer.match(l) and (devin or not l.lower().lstrip().startswith("requested by")))]
+          if len(kept) != len(lines):
+              while kept and kept[-1].strip() in ("", "---", "***", "___"):
+                  kept.pop()
+              open("/tmp/body", "w").write("\n".join(kept).rstrip() + "\n")
+          EOF
+            if ! jq -r '.body // ""' /tmp/pr.json | cmp -s - /tmp/body; then
+              if gh api -X PATCH "repos/$REPO/pulls/$PR" -F body=@/tmp/body >/dev/null; then
+                echo "Removed an assistant footer from the pull request's description."
+              else
+                jq -r '.body // ""' /tmp/pr.json >/tmp/body
+              fi
+            fi
+            { jq -r '.title // ""' /tmp/pr.json; cat /tmp/body; } | check "The pull request's title or description"
             gh api --paginate "repos/$REPO/pulls/$PR/commits" >/tmp/commits.json
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
             && gh api "repos/$REPO/compare/$BEFORE...$AFTER" --jq '.commits' >/tmp/commits.json 2>/dev/null; then
@@ -57,7 +84,7 @@ jobs:
             { echo "::error::Commits authored or committed by an assistant or a bot:"; cat /tmp/hits; } | tee -a /tmp/found
           fi
           if [ -s /tmp/found ]; then
-            echo "Remove the attribution: edit the description, or rewrite the commits under your own name without the trailers."
+            echo "Remove the attribution: rewrite the commits under your own name without the trailers."
             exit 1
           fi
           echo "No AI or bot attribution."
