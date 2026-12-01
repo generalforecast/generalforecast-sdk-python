@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: General Forecast, Inc.
+# SPDX-License-Identifier: MIT
+
 """Removes assistant footers from a pull request's description, read on stdin and written to stdout.
 
 Claude Code's "Generated with/by" line and session link, and Devin's session link and "Requested by"
@@ -12,18 +15,25 @@ FOOTER = re.compile(
     r"^\s*(_?(\U0001F916\s*)?generated (with|by) \[?(claude|devin)"
     r"|claude-session:|<?https://claude\.ai/code/session_\S*>?\s*$"
     r"|link to devin (run|session)|requested by:.*)",
-    re.I,
+    re.IGNORECASE,
 )
 
 body = sys.stdin.read()
 lines = body.split("\n")
-devin = any(re.search(r"devin", line, re.I) for line in lines)
-# "Requested by" is only Devin's when Devin shows up elsewhere in the description.
-kept = [
-    line
-    for line in lines
-    if not (FOOTER.match(line) and (devin or not line.lower().lstrip().startswith("requested by")))
-]
+devin = any(re.search(r"devin", line, re.IGNORECASE) for line in lines)
+
+
+def is_footer(line: str) -> bool:
+    """Whether the line is an assistant's footer.
+
+    "Requested by" is only Devin's when Devin shows up elsewhere in the description.
+    """
+    if not FOOTER.match(line):
+        return False
+    return devin or not line.lower().lstrip().startswith("requested by")
+
+
+kept = [line for line in lines if not is_footer(line)]
 if len(kept) == len(lines):
     sys.stdout.write(body)
 else:
