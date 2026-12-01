@@ -1,0 +1,57 @@
+# Squash-merges a pull request when it's labeled "merge", or when a member comments /merge on it,
+# with its title and description (assistant footers removed) as the commit message. GitHub's merge
+# box, and its API when given no message, add a Co-authored-by line for each other author or
+# committer on the branch, assistants' bots included; a message given explicitly has none.
+#
+# MERGE_TOKEN is a personal access token (contents, pull requests and workflows, read and write):
+# a merge made with the workflow's own token doesn't start the workflows that run on pushes to main.
+# pull_request_target runs this file and the script from main, never the pull request's code, since
+# the job holds that token.
+name: merge
+
+on:
+  pull_request_target:
+    types: [labeled]
+  issue_comment:
+    types: [created]
+
+# Every job names the token scopes it needs.
+permissions: {}
+
+jobs:
+  merge:
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.label.name == 'merge') ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/merge') &&
+       contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    concurrency: merge-${{ github.event.pull_request.number || github.event.issue.number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Squash-merge with a clean message
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Add a MERGE_TOKEN secret: a personal access token that can merge here."
+            exit 1
+          fi
+          # Required checks first, so the merge isn't refused for checks still running. A repository
+          # without required checks makes this exit non-zero, which the merge below sorts out.
+          gh pr checks "$PR" -R "$REPO" --required --watch --fail-fast --interval 20 || true
+          gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
+          jq -r '.body // ""' /tmp/pr.json | python3 .github/scripts/clean-pr-body.py >/tmp/body
+          gh pr merge "$PR" -R "$REPO" --squash \
+            --subject "$(jq -r .title /tmp/pr.json) (#$PR)" --body-file /tmp/body \
+            --match-head-commit "$(jq -r .head.sha /tmp/pr.json)"

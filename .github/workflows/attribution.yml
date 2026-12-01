@@ -2,10 +2,11 @@
 # Claude, Devin or Blacksmith. Pull requests are squash-merged with their title and description as
 # the commit message, so a pull request fails on attribution in its title or description, and only
 # warns on its commits, which don't reach main. GitHub's merge box pre-fills a Co-authored-by line for
-# each other author or committer on the branch, so merge with `gh pr merge --squash --body` or delete
-# those lines. Footers in a description are removed here rather
-# than failed on, since assistants and their GitHub integrations add them back on every edit. Main
-# is checked on every push, to flag anything that got past a pull request.
+# each other author or committer on the branch, so merge through merge.yml (label "merge" or comment
+# /merge), which gives the message explicitly. Footers in a description are removed here
+# (.github/scripts/clean-pr-body.py) rather than failed on, since assistants and their GitHub
+# integrations add them back on every edit. Main is checked on every push, to flag anything that got
+# past a pull request.
 name: attribution
 
 on:
@@ -25,6 +26,10 @@ jobs:
       pull-requests: write
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
       - name: No AI or bot attribution
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,7 +54,7 @@ jobs:
             if [ "$1" = error ]; then
               { echo "::error::$2"; cat /tmp/hits; } | tee -a /tmp/found
             else
-              echo "::warning::$2 Squash-merge with the description as the message, without the merge box's Co-authored-by lines."; cat /tmp/hits
+              echo "::warning::$2 Label the pull request merge, or comment /merge, to squash-merge it without them."; cat /tmp/hits
             fi
           }
           # A pull request's commits are squashed away; what's pushed to main must be clean.
@@ -57,25 +62,7 @@ jobs:
           [ -n "$PR" ] && commits=warning
           if [ -n "$PR" ]; then
             gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
-            jq -r '.body // ""' /tmp/pr.json >/tmp/body
-            # Drop footer lines, then a separator or blank lines left dangling at the end.
-            python3 - <<'EOF'
-          import re
-          body = open("/tmp/body").read()
-          footer = re.compile(
-              r"^\s*(_?(\U0001F916\s*)?generated (with|by) \[?(claude|devin)"
-              r"|claude-session:|<?https://claude\.ai/code/session_\S*>?\s*$"
-              r"|link to devin (run|session)|requested by:.*)",
-              re.I,
-          )
-          lines = body.split("\n")
-          devin = any(re.search(r"devin", l, re.I) for l in lines)
-          kept = [l for l in lines if not (footer.match(l) and (devin or not l.lower().lstrip().startswith("requested by")))]
-          if len(kept) != len(lines):
-              while kept and kept[-1].strip() in ("", "---", "***", "___"):
-                  kept.pop()
-              open("/tmp/body", "w").write("\n".join(kept).rstrip() + "\n")
-          EOF
+            jq -r '.body // ""' /tmp/pr.json | python3 .github/scripts/clean-pr-body.py >/tmp/body
             if ! jq -r '.body // ""' /tmp/pr.json | cmp -s - /tmp/body; then
               if gh api -X PATCH "repos/$REPO/pulls/$PR" -F body=@/tmp/body >/dev/null; then
                 echo "Removed an assistant footer from the pull request's description."
