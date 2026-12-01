@@ -1,8 +1,11 @@
-# Keeps AI and bot attribution out of this repository: no commit authored by or crediting Claude,
-# Devin or Blacksmith, and no such footer in a pull request's title or description. A pull request
-# is checked as it opens, changes or is edited; main is checked on every push, to flag anything that
-# got past a pull request. Footers in a pull request's description are removed here rather than
-# failed on, since assistants and their GitHub integrations add them back on every edit.
+# Keeps AI and bot attribution out of this repository: no commit on main authored by or crediting
+# Claude, Devin or Blacksmith. Pull requests are squash-merged with their title and description as
+# the commit message, so a pull request fails on attribution in its title or description, and only
+# warns on its commits, which don't reach main. GitHub's merge box pre-fills a Co-authored-by line for
+# each other author or committer on the branch, so merge with `gh pr merge --squash --body` or delete
+# those lines. Footers in a description are removed here rather
+# than failed on, since assistants and their GitHub integrations add them back on every edit. Main
+# is checked on every push, to flag anything that got past a pull request.
 name: attribution
 
 on:
@@ -36,11 +39,22 @@ jobs:
           # Authors and committers that are an assistant or a bot.
           who='claude|anthropic|blacksmith|codesmith|devin-ai-integration|devin ai'
           : >/tmp/found
-          check() { # $1 says what was read; the text comes on stdin
+          # $1 is error or warning, $2 says what was read; the text comes on stdin. Errors fail the check.
+          check() {
             if grep -inE "$text" >/tmp/hits; then
-              { echo "::error::$1 carries AI or bot attribution:"; cat /tmp/hits; } | tee -a /tmp/found
+              report "$1" "$2 carries AI or bot attribution:"
             fi
           }
+          report() {
+            if [ "$1" = error ]; then
+              { echo "::error::$2"; cat /tmp/hits; } | tee -a /tmp/found
+            else
+              echo "::warning::$2 Squash-merge with the description as the message, without the merge box's Co-authored-by lines."; cat /tmp/hits
+            fi
+          }
+          # A pull request's commits are squashed away; what's pushed to main must be clean.
+          commits=error
+          [ -n "$PR" ] && commits=warning
           if [ -n "$PR" ]; then
             gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
             jq -r '.body // ""' /tmp/pr.json >/tmp/body
@@ -69,7 +83,7 @@ jobs:
                 jq -r '.body // ""' /tmp/pr.json >/tmp/body
               fi
             fi
-            { jq -r '.title // ""' /tmp/pr.json; cat /tmp/body; } | check "The pull request's title or description"
+            { jq -r '.title // ""' /tmp/pr.json; cat /tmp/body; } | check error "The pull request's title or description"
             gh api --paginate "repos/$REPO/pulls/$PR/commits" >/tmp/commits.json
           elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ] \
             && gh api "repos/$REPO/compare/$BEFORE...$AFTER" --jq '.commits' >/tmp/commits.json 2>/dev/null; then
@@ -78,13 +92,13 @@ jobs:
             gh api "repos/$REPO/commits/$AFTER" --jq '[.]' >/tmp/commits.json
           fi
           jq -r '.[] | .commit.message' /tmp/commits.json >/tmp/messages
-          check "A commit message" </tmp/messages
+          check $commits "A commit message" </tmp/messages
           jq -r '.[] | "\(.sha[0:8]) \(.commit.author.name) <\(.commit.author.email)> / \(.commit.committer.name) <\(.commit.committer.email)>"' /tmp/commits.json >/tmp/people
           if grep -iE "$who" /tmp/people >/tmp/hits; then
-            { echo "::error::Commits authored or committed by an assistant or a bot:"; cat /tmp/hits; } | tee -a /tmp/found
+            report $commits "Commits authored or committed by an assistant or a bot"
           fi
           if [ -s /tmp/found ]; then
-            echo "Remove the attribution: rewrite the commits under your own name without the trailers."
+            echo "Remove the attribution from the pull request's title or description, or from main's commits."
             exit 1
           fi
           echo "No AI or bot attribution."
