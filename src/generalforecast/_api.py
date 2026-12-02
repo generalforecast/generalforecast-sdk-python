@@ -487,6 +487,10 @@ ModelField = ModelId | ModelName
 _decode_ModelField: Decoder = _union(_decode_ModelId, _decode_ModelName)
 
 
+Precision = Literal["fast", "exact", "fast_half"]
+_decode_Precision: Decoder = _literal("fast", "exact", "fast_half")
+
+
 @dataclass(frozen=True, kw_only=True)
 class SnapshotReference(Payload):
     """A context the service holds by its digest."""
@@ -530,6 +534,7 @@ class Manifest(Payload):
         tuple[Literal["label", "value", "probabilities", "quantiles"], ...] | None
     ) = None
     selection: Selection | None = None
+    precision: Precision | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("exclude", "exclude", False, _items(_text)),
@@ -558,6 +563,7 @@ class Manifest(Payload):
             _items(_literal("label", "value", "probabilities", "quantiles")),
         ),
         Field("selection", "selection", False, _record(Selection)),
+        Field("precision", "precision", False, _decode_Precision),
         Field(
             "context",
             "context",
@@ -677,18 +683,20 @@ _decode_AsOfRequest: Decoder = _union(_text, _number)
 class Queries(Payload):
     """The Queries schema.
 
-    a predictor's payload: the queries, `as_of` for a live context, and `context` for a
-    predictor whose lock takes its context with each request, which only gf serve
-    serves. The environment is the route's `?env=`.
+    a predictor's payload: the queries, `as_of` for a live context, `precision`, and
+    `context` for a predictor whose lock takes its context with each request, which
+    only gf serve serves. The environment is the route's `?env=`.
     """
 
     queries: tuple[Row, ...]
     as_of: AsOfRequest | None = None
+    precision: Precision | None = None
     context: tuple[Row, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("queries", "queries", True, _items(_decode_Row)),
         Field("as_of", "as_of", False, _decode_AsOfRequest),
+        Field("precision", "precision", False, _decode_Precision),
         Field("context", "context", False, _items(_decode_Row)),
     )
 
@@ -784,6 +792,7 @@ class Result(Payload):
 
     model: ModelId
     task: Task
+    precision: Precision
     context: ContextInfo
     predictions: tuple[Prediction, ...]
     predictor: Name | None = None
@@ -796,6 +805,7 @@ class Result(Payload):
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelId),
         Field("task", "task", True, _decode_Task),
+        Field("precision", "precision", True, _decode_Precision),
         Field("context", "context", True, _record(ContextInfo)),
         Field("predictor", "predictor", False, _union(_decode_Name, _null)),
         Field("revision", "revision", False, _union(_integer, _null)),
@@ -7447,6 +7457,7 @@ class ExperimentCreate(Payload):
     holdout: Holdout | None = None
     sql: str | None = None
     models: tuple[ModelField, ...] | None = None
+    precision: Precision | None = None
     dry_run: bool | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
@@ -7464,6 +7475,7 @@ class ExperimentCreate(Payload):
         Field("holdout", "holdout", False, _record(Holdout)),
         Field("sql", "sql", False, _text),
         Field("models", "models", False, _items(_decode_ModelField)),
+        Field("precision", "precision", False, _decode_Precision),
         Field("dry_run", "dry_run", False, _boolean),
     )
 
@@ -7550,6 +7562,7 @@ class ExperimentRun(Payload):
     state: Literal["queued", "running", "finished", "failed", "cancelled"]
     stale: bool
     models: tuple[ModelId, ...]
+    precision: Precision
     metric: str
     lower_is_better: bool
     held_rows: int
@@ -7577,6 +7590,7 @@ class ExperimentRun(Payload):
         ),
         Field("stale", "stale", True, _boolean),
         Field("models", "models", True, _items(_decode_ModelId)),
+        Field("precision", "precision", True, _decode_Precision),
         Field("metric", "metric", True, _text),
         Field("lower_is_better", "lower_is_better", True, _boolean),
         Field("held_rows", "held_rows", True, _integer),
@@ -7714,10 +7728,12 @@ class ExperimentRunCreate(Payload):
     """The ExperimentRunCreate schema."""
 
     models: tuple[ModelField, ...] | None = None
+    precision: Precision | None = None
     dry_run: bool | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("models", "models", False, _items(_decode_ModelField)),
+        Field("precision", "precision", False, _decode_Precision),
         Field("dry_run", "dry_run", False, _boolean),
     )
 
@@ -7778,6 +7794,407 @@ class SliceList(Payload):
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("slices", "slices", True, _items(_record(Slice))),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetrySpan(Payload):
+    """One phase of a request or a model's run, in seconds since its origin."""
+
+    stage: Literal["start", "load", "encode", "decode"]
+    phase: str
+    from_: float
+    to: float
+    ongoing: bool
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("stage", "stage", True, _literal("start", "load", "encode", "decode")),
+        Field("phase", "phase", True, _text),
+        Field("from", "from_", True, _number),
+        Field("to", "to", True, _number),
+        Field("ongoing", "ongoing", True, _boolean),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryContext(Payload):
+    """The TelemetryContext schema.
+
+    how a request's context was read: whole, or a core of rows every query shares; and
+    whether its encode was a hit
+    """
+
+    read: Literal["whole", "core"]
+    rows: int
+    encode: str | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("read", "read", True, _literal("whole", "core")),
+        Field("rows", "rows", True, _integer),
+        Field("encode", "encode", True, _union(_text, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryContainer(Payload):
+    """The TelemetryContainer schema.
+
+    the container that served a request: its GPUs, how it started and how the context
+    was read
+    """
+
+    id: str | None
+    gpu: str | None
+    gpus: int | None
+    start: str | None
+    snapshot: str | None
+    snapshot_seconds: float | None
+    ready_at: float | None
+    context: TelemetryContext | None
+    first_rows: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _union(_text, _null)),
+        Field("gpu", "gpu", True, _union(_text, _null)),
+        Field("gpus", "gpus", True, _union(_integer, _null)),
+        Field("start", "start", True, _union(_text, _null)),
+        Field("snapshot", "snapshot", True, _union(_text, _null)),
+        Field("snapshot_seconds", "snapshot_seconds", True, _union(_number, _null)),
+        Field("ready_at", "ready_at", True, _union(_number, _null)),
+        Field("context", "context", True, _union(_record(TelemetryContext), _null)),
+        Field("first_rows", "first_rows", True, _union(_number, _null)),
+    )
+
+
+FallbackCode = Literal[
+    "not_built",
+    "arena",
+    "schedule",
+    "devices",
+    "unavailable",
+    "not_loaded",
+    "failed",
+]
+_decode_FallbackCode: Decoder = _literal(
+    "not_built",
+    "arena",
+    "schedule",
+    "devices",
+    "unavailable",
+    "not_loaded",
+    "failed",
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryBackend(Payload):
+    """The TelemetryBackend schema.
+
+    one stage's calls by the backend that ran them: gfir, xla, or mixed where some ran
+    on each, and why a gfir model's ran on XLA
+    """
+
+    backend: Literal["gfir", "xla", "mixed"]
+    gfir_calls: int
+    xla_calls: int
+    why: tuple[FallbackCode, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("backend", "backend", True, _literal("gfir", "xla", "mixed")),
+        Field("gfir_calls", "gfir_calls", True, _integer),
+        Field("xla_calls", "xla_calls", True, _integer),
+        Field("why", "why", True, _items(_decode_FallbackCode)),
+    )
+
+
+TelemetryBackends = dict[str, TelemetryBackend]
+_decode_TelemetryBackends: Decoder = _mapping(_record(TelemetryBackend))
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryEvent(Payload):
+    """The TelemetryEvent schema.
+
+    one event of a run or a request, in seconds since its origin; docs/telemetry.md in
+    gfi names each
+    """
+
+    id: int
+    at: float
+    level: Literal["info", "warn"]
+    source: Literal["plane", "modal", "gf-server", "engine"]
+    event: str
+    model: str | None
+    container: str | None
+    request_id: str | None
+    message: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _integer),
+        Field("at", "at", True, _number),
+        Field("level", "level", True, _literal("info", "warn")),
+        Field(
+            "source",
+            "source",
+            True,
+            _literal("plane", "modal", "gf-server", "engine"),
+        ),
+        Field("event", "event", True, _text),
+        Field("model", "model", True, _union(_text, _null)),
+        Field("container", "container", True, _union(_text, _null)),
+        Field("request_id", "request_id", True, _union(_text, _null)),
+        Field("message", "message", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class LatestAnswer(Payload):
+    """One held-out row a model answered: its id, its answer and its truth."""
+
+    id: str | float | bool | None
+    label: str | float | bool | None
+    probabilities: dict[str, float] | None
+    actual: str | float | bool | None
+    at: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _union(_text, _number, _boolean, _null)),
+        Field("label", "label", True, _union(_text, _number, _boolean, _null)),
+        Field("probabilities", "probabilities", True, _union(_mapping(_number), _null)),
+        Field("actual", "actual", True, _union(_text, _number, _boolean, _null)),
+        Field("at", "at", True, _union(_number, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProbabilityHistogram(Payload):
+    """The ProbabilityHistogram schema.
+
+    the answers so far by their positive class's probability, in twentieths from 0 to 1
+    """
+
+    class_: str | float | bool | None
+    counts: tuple[int, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("class", "class_", True, _union(_text, _number, _boolean, _null)),
+        Field("counts", "counts", True, _items(_integer)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelTelemetry(Payload):
+    """One model of a run: its rows, its stages and the container that served it."""
+
+    model: ModelField
+    short: str | None
+    state: str
+    rows: int
+    total: int
+    stage: str | None
+    container: TelemetryContainer | None
+    stages: tuple[TelemetrySpan, ...]
+    phases: dict[str, float]
+    stage_seconds: dict[str, float]
+    first_rows: float | None
+    backends: TelemetryBackends
+    seconds: float | None
+    latest: tuple[LatestAnswer, ...] | None = None
+    histogram: ProbabilityHistogram | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("model", "model", True, _decode_ModelField),
+        Field("short", "short", True, _union(_text, _null)),
+        Field("state", "state", True, _text),
+        Field("rows", "rows", True, _integer),
+        Field("total", "total", True, _integer),
+        Field("stage", "stage", True, _union(_text, _null)),
+        Field(
+            "container",
+            "container",
+            True,
+            _union(_record(TelemetryContainer), _null),
+        ),
+        Field("stages", "stages", True, _items(_record(TelemetrySpan))),
+        Field("phases", "phases", True, _mapping(_number)),
+        Field("stage_seconds", "stage_seconds", True, _mapping(_number)),
+        Field("first_rows", "first_rows", True, _union(_number, _null)),
+        Field("backends", "backends", True, _decode_TelemetryBackends),
+        Field("seconds", "seconds", True, _union(_number, _null)),
+        Field("latest", "latest", False, _items(_record(LatestAnswer))),
+        Field(
+            "histogram",
+            "histogram",
+            False,
+            _union(_record(ProbabilityHistogram), _null),
+        ),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunTelemetry(Payload):
+    """The RunTelemetry schema."""
+
+    number: int
+    state: str
+    started: float | None
+    now: float
+    elapsed_seconds: float
+    held_rows: int
+    models: tuple[ModelTelemetry, ...]
+    events: tuple[TelemetryEvent, ...]
+    next: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("number", "number", True, _integer),
+        Field("state", "state", True, _text),
+        Field("started", "started", True, _union(_number, _null)),
+        Field("now", "now", True, _number),
+        Field("elapsed_seconds", "elapsed_seconds", True, _number),
+        Field("held_rows", "held_rows", True, _integer),
+        Field("models", "models", True, _items(_record(ModelTelemetry))),
+        Field("events", "events", True, _items(_record(TelemetryEvent))),
+        Field("next", "next", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestSummary(Payload):
+    """One request as the recent requests list it."""
+
+    request_id: str
+    environment: str | None
+    revision: int | None
+    model: str | None
+    received: float
+    status: Literal["answering", "answered", "failed"]
+    code: str | None
+    rows: int | None
+    start: str | None
+    context_encode: str | None
+    container: str | None
+    gpu: str | None
+    gpus: int | None
+    first_row_seconds: float | None
+    latency_seconds: float | None
+    seconds: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("request_id", "request_id", True, _text),
+        Field("environment", "environment", True, _union(_text, _null)),
+        Field("revision", "revision", True, _union(_integer, _null)),
+        Field("model", "model", True, _union(_text, _null)),
+        Field("received", "received", True, _number),
+        Field("status", "status", True, _literal("answering", "answered", "failed")),
+        Field("code", "code", True, _union(_text, _null)),
+        Field("rows", "rows", True, _union(_integer, _null)),
+        Field("start", "start", True, _union(_text, _null)),
+        Field("context_encode", "context_encode", True, _union(_text, _null)),
+        Field("container", "container", True, _union(_text, _null)),
+        Field("gpu", "gpu", True, _union(_text, _null)),
+        Field("gpus", "gpus", True, _union(_integer, _null)),
+        Field("first_row_seconds", "first_row_seconds", True, _union(_number, _null)),
+        Field("latency_seconds", "latency_seconds", True, _union(_number, _null)),
+        Field("seconds", "seconds", True, _union(_number, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestsToday(Payload):
+    """The RequestsToday schema."""
+
+    day: str
+    requests: int
+    warm_p50_seconds: float | None
+    cold_p50_seconds: float | None
+    cold_starts: int
+    containers: int
+    containers_state: str | None
+    recent: tuple[RequestSummary, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("day", "day", True, _text),
+        Field("requests", "requests", True, _integer),
+        Field("warm_p50_seconds", "warm_p50_seconds", True, _union(_number, _null)),
+        Field("cold_p50_seconds", "cold_p50_seconds", True, _union(_number, _null)),
+        Field("cold_starts", "cold_starts", True, _integer),
+        Field("containers", "containers", True, _integer),
+        Field("containers_state", "containers_state", True, _union(_text, _null)),
+        Field("recent", "recent", True, _items(_record(RequestSummary))),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RowBack(Payload):
+    """The RowBack schema.
+
+    one row of a request's answer, as the answer holds it, and when it came in seconds
+    since the request
+    """
+
+    row: dict[str, Any]
+    at: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("row", "row", True, _mapping(_any)),
+        Field("at", "at", True, _union(_number, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestTelemetry(Payload):
+    """The RequestTelemetry schema."""
+
+    request_id: str
+    kind: Literal["predictor", "experiment"]
+    subject: str
+    environment: str | None
+    revision: int | None
+    model: str | None
+    received: float
+    status: Literal["answering", "answered", "failed"]
+    code: str | None
+    rows: int | None
+    rows_done: int
+    start: str | None
+    context_encode: str | None
+    container: TelemetryContainer
+    backends: TelemetryBackends
+    gpu: str | None
+    gpus: int | None
+    first_row_seconds: float | None
+    latency_seconds: float | None
+    seconds: float | None
+    stage: str | None
+    stages: tuple[TelemetrySpan, ...]
+    events: tuple[TelemetryEvent, ...]
+    rows_back: tuple[RowBack, ...] | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("request_id", "request_id", True, _text),
+        Field("kind", "kind", True, _literal("predictor", "experiment")),
+        Field("subject", "subject", True, _text),
+        Field("environment", "environment", True, _union(_text, _null)),
+        Field("revision", "revision", True, _union(_integer, _null)),
+        Field("model", "model", True, _union(_text, _null)),
+        Field("received", "received", True, _number),
+        Field("status", "status", True, _literal("answering", "answered", "failed")),
+        Field("code", "code", True, _union(_text, _null)),
+        Field("rows", "rows", True, _union(_integer, _null)),
+        Field("rows_done", "rows_done", True, _integer),
+        Field("start", "start", True, _union(_text, _null)),
+        Field("context_encode", "context_encode", True, _union(_text, _null)),
+        Field("container", "container", True, _record(TelemetryContainer)),
+        Field("backends", "backends", True, _decode_TelemetryBackends),
+        Field("gpu", "gpu", True, _union(_text, _null)),
+        Field("gpus", "gpus", True, _union(_integer, _null)),
+        Field("first_row_seconds", "first_row_seconds", True, _union(_number, _null)),
+        Field("latency_seconds", "latency_seconds", True, _union(_number, _null)),
+        Field("seconds", "seconds", True, _union(_number, _null)),
+        Field("stage", "stage", True, _union(_text, _null)),
+        Field("stages", "stages", True, _items(_record(TelemetrySpan))),
+        Field("events", "events", True, _items(_record(TelemetryEvent))),
+        Field("rows_back", "rows_back", True, _union(_items(_record(RowBack)), _null)),
     )
 
 
@@ -7957,6 +8374,7 @@ class EstimateQuery(Payload):
     queries: int
     task: Task | None = None
     inputs: int | None = None
+    precision: Precision | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
@@ -7964,6 +8382,7 @@ class EstimateQuery(Payload):
         Field("context_rows", "context_rows", True, _integer),
         Field("queries", "queries", True, _integer),
         Field("inputs", "inputs", False, _integer),
+        Field("precision", "precision", False, _decode_Precision),
     )
 
 
@@ -8346,6 +8765,63 @@ class SliceListReply(Payload):
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SliceList)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunTelemetryReply(Payload):
+    """The RunTelemetryReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: RunTelemetry
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(RunTelemetry)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestsTodayReply(Payload):
+    """The RequestsTodayReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: RequestsToday
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(RequestsToday)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestTelemetryReply(Payload):
+    """The RequestTelemetryReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: RequestTelemetry
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(RequestTelemetry)),
     )
 
 
@@ -8773,6 +9249,22 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "environments.requests",
+        "GET",
+        "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests",
+        None,
+        RequestsTodayReply,
+        None,
+    ),
+    Route(
+        "environments.request",
+        "GET",
+        "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests/{request_id}",
+        None,
+        RequestTelemetryReply,
+        None,
+    ),
+    Route(
         "predictors.delete",
         "POST",
         "/v1/projects/{project}/predictors/{name}/delete",
@@ -8954,6 +9446,14 @@ ROUTES: tuple[Route, ...] = (
         "/v1/projects/{project}/experiments/{name}/runs/{number}/slices",
         None,
         SliceListReply,
+        None,
+    ),
+    Route(
+        "experiments.telemetry",
+        "GET",
+        "/v1/projects/{project}/experiments/{name}/runs/{number}/telemetry",
+        None,
+        RunTelemetryReply,
         None,
     ),
     Route(

@@ -154,6 +154,16 @@ export interface Selection {
  */
 export type ModelField = ModelId | ModelName;
 
+/**
+ * what a call's float32 matrix multiplies run at. `fast` lets them take TensorFloat-32
+ * where the GPU has it; `exact` keeps them float32 and is priced higher. `fast_half` is
+ * experimental, priced as `fast` and kept for measuring alone: fast's matrix multiplies
+ * with half-precision attention (float16 cuDNN on a GPU). It becomes `fast` or goes
+ * once measured. A context is fit and encoded apart at each, so an answer at one never
+ * reads what another computed. A result says the precision it ran at.
+ */
+export type Precision = "fast" | "exact" | "fast_half";
+
 /** a context the service holds by its digest */
 export interface SnapshotReference {
   snapshot: Digest;
@@ -184,6 +194,7 @@ export interface Manifest {
   quantiles?: number[];
   outputs?: Array<"label" | "value" | "probabilities" | "quantiles">;
   selection?: Selection;
+  precision?: Precision;
   context: Row[] | SnapshotReference;
   queries: Row[];
 }
@@ -236,13 +247,14 @@ export interface ManifestRequest extends Envelope {
 export type AsOfRequest = string | number;
 
 /**
- * a predictor's payload: the queries, `as_of` for a live context, and `context` for a
- * predictor whose lock takes its context with each request, which only gf serve serves.
- * The environment is the route's `?env=`.
+ * a predictor's payload: the queries, `as_of` for a live context, `precision`, and
+ * `context` for a predictor whose lock takes its context with each request, which only
+ * gf serve serves. The environment is the route's `?env=`.
  */
 export interface Queries {
   queries: Row[];
   as_of?: AsOfRequest;
+  precision?: Precision;
   context?: Row[];
 }
 
@@ -293,6 +305,7 @@ export interface Prediction {
 export interface Result {
   model: ModelId;
   task: Task;
+  precision: Precision;
   context: ContextInfo;
   predictor?: Name | null;
   revision?: number | null;
@@ -2811,6 +2824,7 @@ export interface ExperimentCreate {
   holdout?: Holdout;
   sql?: string;
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 
@@ -2854,6 +2868,7 @@ export interface ExperimentRun {
   state: "queued" | "running" | "finished" | "failed" | "cancelled";
   stale: boolean;
   models: ModelId[];
+  precision: Precision;
   metric: string;
   lower_is_better: boolean;
   held_rows: number;
@@ -2925,6 +2940,7 @@ export interface ExperimentList {
 
 export interface ExperimentRunCreate {
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 
@@ -2948,6 +2964,197 @@ export interface Slice {
 
 export interface SliceList {
   slices: Slice[];
+}
+
+/** one phase of a request or a model's run, in seconds since its origin */
+export interface TelemetrySpan {
+  stage: "start" | "load" | "encode" | "decode";
+  phase: string;
+  from: number;
+  to: number;
+  ongoing: boolean;
+}
+
+/**
+ * how a request's context was read: whole, or a core of rows every query shares; and
+ * whether its encode was a hit
+ */
+export interface TelemetryContext {
+  read: "whole" | "core";
+  rows: number;
+  encode: string | null;
+}
+
+/**
+ * the container that served a request: its GPUs, how it started and how the context was
+ * read
+ */
+export interface TelemetryContainer {
+  id: string | null;
+  gpu: string | null;
+  gpus: number | null;
+  start: string | null;
+  snapshot: string | null;
+  snapshot_seconds: number | null;
+  ready_at: number | null;
+  context: TelemetryContext | null;
+  first_rows: number | null;
+}
+
+/**
+ * why a gfir model's calls ran on XLA: not_built (no gfir compile in the store), arena
+ * (past its arena), schedule (gfir could not schedule it), devices (arguments on
+ * several devices), unavailable (no gfir on the machine), not_loaded (no gfir program
+ * loaded) or failed
+ */
+export type FallbackCode = "not_built" | "arena" | "schedule" | "devices" | "unavailable" | "not_loaded" | "failed";
+
+/**
+ * one stage's calls by the backend that ran them: gfir, xla, or mixed where some ran on
+ * each, and why a gfir model's ran on XLA
+ */
+export interface TelemetryBackend {
+  backend: "gfir" | "xla" | "mixed";
+  gfir_calls: number;
+  xla_calls: number;
+  why: FallbackCode[];
+}
+
+/**
+ * which backend ran each stage of a request's calls, or a run model's, by the stage's
+ * name in the engine (fit, encode, decode and others); empty where the engine said none
+ */
+export type TelemetryBackends = Record<string, TelemetryBackend>;
+
+/**
+ * one event of a run or a request, in seconds since its origin; docs/telemetry.md in
+ * gfi names each
+ */
+export interface TelemetryEvent {
+  id: number;
+  at: number;
+  level: "info" | "warn";
+  source: "plane" | "modal" | "gf-server" | "engine";
+  event: string;
+  model: string | null;
+  container: string | null;
+  request_id: string | null;
+  message: string;
+}
+
+/** one held-out row a model answered: its id, its answer and its truth */
+export interface LatestAnswer {
+  id: string | number | boolean | null;
+  label: string | number | boolean | null;
+  probabilities: Record<string, number> | null;
+  actual: string | number | boolean | null;
+  at: number | null;
+}
+
+/**
+ * the answers so far by their positive class's probability, in twentieths from 0 to 1
+ */
+export interface ProbabilityHistogram {
+  class: string | number | boolean | null;
+  counts: number[];
+}
+
+/** one model of a run: its rows, its stages and the container that served it */
+export interface ModelTelemetry {
+  model: ModelField;
+  short: string | null;
+  state: string;
+  rows: number;
+  total: number;
+  stage: string | null;
+  container: TelemetryContainer | null;
+  stages: TelemetrySpan[];
+  phases: Record<string, number>;
+  stage_seconds: Record<string, number>;
+  first_rows: number | null;
+  backends: TelemetryBackends;
+  seconds: number | null;
+  latest?: LatestAnswer[];
+  histogram?: ProbabilityHistogram | null;
+}
+
+export interface RunTelemetry {
+  number: number;
+  state: string;
+  started: number | null;
+  now: number;
+  elapsed_seconds: number;
+  held_rows: number;
+  models: ModelTelemetry[];
+  events: TelemetryEvent[];
+  next: string;
+}
+
+/** one request as the recent requests list it */
+export interface RequestSummary {
+  request_id: string;
+  environment: string | null;
+  revision: number | null;
+  model: string | null;
+  received: number;
+  status: "answering" | "answered" | "failed";
+  code: string | null;
+  rows: number | null;
+  start: string | null;
+  context_encode: string | null;
+  container: string | null;
+  gpu: string | null;
+  gpus: number | null;
+  first_row_seconds: number | null;
+  latency_seconds: number | null;
+  seconds: number | null;
+}
+
+export interface RequestsToday {
+  day: string;
+  requests: number;
+  warm_p50_seconds: number | null;
+  cold_p50_seconds: number | null;
+  cold_starts: number;
+  containers: number;
+  containers_state: string | null;
+  recent: RequestSummary[];
+}
+
+/**
+ * one row of a request's answer, as the answer holds it, and when it came in seconds
+ * since the request
+ */
+export interface RowBack {
+  row: Record<string, unknown>;
+  at: number | null;
+}
+
+export interface RequestTelemetry {
+  request_id: string;
+  kind: "predictor" | "experiment";
+  subject: string;
+  environment: string | null;
+  revision: number | null;
+  model: string | null;
+  received: number;
+  status: "answering" | "answered" | "failed";
+  code: string | null;
+  rows: number | null;
+  rows_done: number;
+  start: string | null;
+  context_encode: string | null;
+  container: TelemetryContainer;
+  backends: TelemetryBackends;
+  gpu: string | null;
+  gpus: number | null;
+  first_row_seconds: number | null;
+  latency_seconds: number | null;
+  seconds: number | null;
+  stage: string | null;
+  stages: TelemetrySpan[];
+  events: TelemetryEvent[];
+  rows_back: RowBack[] | null;
 }
 
 /** the held-out rows with one model's predictions beside them */
@@ -3030,6 +3237,7 @@ export interface EstimateQuery {
   context_rows: number;
   queries: number;
   inputs?: number;
+  precision?: Precision;
 }
 
 export interface SourceCreate {
@@ -3137,6 +3345,18 @@ export interface SliceListReply extends Envelope {
   result: SliceList;
 }
 
+export interface RunTelemetryReply extends Envelope {
+  result: RunTelemetry;
+}
+
+export interface RequestsTodayReply extends Envelope {
+  result: RequestsToday;
+}
+
+export interface RequestTelemetryReply extends Envelope {
+  result: RequestTelemetry;
+}
+
 export interface HeldRowsReply extends Envelope {
   result: HeldRows;
 }
@@ -3220,6 +3440,8 @@ export const ROUTES = {
   "environments.metrics": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/metrics", request: "null", reply: "MetricsReply", body: null },
   "environments.logs": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs", request: "null", reply: "LogsReply", body: null },
   "environments.logs.histogram": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs/histogram", request: "null", reply: "LogHistogramReply", body: null },
+  "environments.requests": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests", request: "null", reply: "RequestsTodayReply", body: null },
+  "environments.request": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests/{request_id}", request: "null", reply: "RequestTelemetryReply", body: null },
   "predictors.delete": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/delete", request: "EmptyRequest", reply: "PredictorDeletedReply", body: "application/json" },
   "contexts.list": { method: "GET", path: "/v1/projects/{project}/contexts", request: "null", reply: "ContextListReply", body: null },
   "contexts.create": { method: "POST", path: "/v1/projects/{project}/contexts", request: "ContextCreateRequest", reply: "ContextReply", body: "application/json" },
@@ -3243,6 +3465,7 @@ export const ROUTES = {
   "experiments.cancel": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
   "experiments.rows": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
   "experiments.slices": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/slices", request: "null", reply: "SliceListReply", body: null },
+  "experiments.telemetry": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/telemetry", request: "null", reply: "RunTelemetryReply", body: null },
   "experiments.delete": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "experiments.code": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/code", request: "null", reply: "CodeReply", body: null },
   "predictors.list": { method: "GET", path: "/v1/projects/{project}/predictors", request: "null", reply: "PredictorInfoListReply", body: null },
