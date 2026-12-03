@@ -23,8 +23,14 @@ from datetime import datetime
 from pathlib import Path
 
 from generalforecast import _http
-from generalforecast._files import private_lock, read_private, write_private
-from generalforecast.errors import Error, InvalidInput
+from generalforecast._files import (
+    private_lock,
+    read_private,
+    secure_persistence_supported,
+    shown,
+    write_private,
+)
+from generalforecast.errors import InvalidInput, Unsupported
 
 KEY_ENV = "GF_API_KEY"
 PROJECT_ENV = "GF_PROJECT"
@@ -105,9 +111,10 @@ class CredentialStore:
             return {}
         try:
             data = tomllib.loads(raw.decode())
-        except (UnicodeError, tomllib.TOMLDecodeError):
+        except (UnicodeError, tomllib.TOMLDecodeError) as error:
             raise InvalidInput(
-                f"{self.path} is not valid TOML",
+                f"`{shown(self.path)}` is not valid TOML",
+                note=str(error),
                 hint="fix it, or remove it and run `gf login` again",
             ) from None
         servers = data.get("servers", {})
@@ -129,7 +136,15 @@ class CredentialStore:
         write_private(self.path, "\n".join(lines).encode())
 
     def load(self, server: str) -> Stored | None:
-        """The stored login for a server, with its key when readable."""
+        """The stored login for a server, with its key when readable.
+
+        None when there is none, or on a platform where gf keeps no logins
+        in files. A file that is there but unreadable, shared with other
+        users or not valid TOML is raised as what it is, never read as no
+        login: logging in again would not fix it.
+        """
+        if not secure_persistence_supported():
+            return None
         values = self._read().get(server)
         if not isinstance(values, dict) or "key_id" not in values:
             return None
@@ -149,9 +164,20 @@ class CredentialStore:
         )
 
     def save(self, login: Stored) -> Stored:
-        """Stores the key in the keychain when possible, else in the file."""
+        """Stores the key in the keychain when possible, else in the file.
+
+        Raises:
+            Unsupported: On a platform where gf cannot keep a file private,
+                such as Windows.
+        """
         if not login.key:
             raise InvalidInput("a stored login needs its key")
+        if not secure_persistence_supported():
+            raise Unsupported(
+                "gf cannot store a login on this platform",
+                note="it keeps keys only in owner-only files, which need POSIX modes and locks",
+                hint="set GF_API_KEY to a key from the console's Settings, Keys",
+            )
         login.store = (
             "keychain" if self.keychain() and self._keychain_write(login) else "file"
         )
@@ -240,10 +266,7 @@ def resolve(
         return Resolved(server, session.token, project or session.project, "login")
     if env.get(KEY_ENV):
         return Resolved(server, env[KEY_ENV], project, KEY_ENV)
-    try:
-        stored = CredentialStore(env).load(server)
-    except Error:
-        stored = None
+    stored = CredentialStore(env).load(server)
     if stored is not None and stored.key:
         return Resolved(server, stored.key, project or stored.project, "credentials")
     return Resolved(server, None, project, "none")

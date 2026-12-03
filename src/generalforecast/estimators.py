@@ -28,7 +28,7 @@ import numpy as np
 import pyarrow as pa
 
 from generalforecast import _data, _ops, _render
-from generalforecast.errors import InvalidInput
+from generalforecast.errors import Internal, InvalidInput
 from generalforecast.term import duration, plural
 from generalforecast.types import Context, Estimate, LargeContext, Predictions, money
 
@@ -161,7 +161,11 @@ class _Base:
             self.model, context=reference, queries=queries, target=target, **fields
         )
         if result.table.num_rows != queries.num_rows:
-            raise InvalidInput("the service answered a different number of rows")
+            raise Internal(
+                "the service answered a different number of rows",
+                note=f"sent {queries.num_rows:,}, answered {result.table.num_rows:,}",
+                request_id=result.request_id,
+            )
         large = (
             LargeContext(gpu_seconds=result.gpu_seconds) if result.gpu_seconds else None
         )
@@ -289,16 +293,19 @@ class Classifier(_Tabular):
 
     def predict_proba(self, X: Any) -> np.ndarray:
         """Probabilities over `classes_`, one row per query."""
-        table = self._predict(
-            self._queries(X), self.target_, task="classification"
-        ).table
+        result = self._predict(self._queries(X), self.target_, task="classification")
+        table = result.table
         keys = [
             f"p_{str(c).lower() if isinstance(c, (bool, np.bool_)) else c}"
             for c in self.classes_
         ]
         missing = [k for k in keys if k not in table.column_names]
         if missing:
-            raise InvalidInput("the service returned different classes")
+            raise Internal(
+                "the service returned different classes",
+                note="no probability for " + ", ".join(f"`{k[2:]}`" for k in missing),
+                request_id=result.request_id,
+            )
         return np.column_stack(
             [np.asarray(table[k].to_pylist(), dtype=float) for k in keys]
         )

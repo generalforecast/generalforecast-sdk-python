@@ -1900,7 +1900,7 @@ def key_list() -> Op:
 def _new_key(result: Mapping[str, Any]) -> NewKey:
     token = result.get("token")
     if not isinstance(token, str):
-        raise InvalidInput("the service sent a new key without its token")
+        raise Internal("the service sent a new key without its token")
     return NewKey(load(Key, result), token)
 
 

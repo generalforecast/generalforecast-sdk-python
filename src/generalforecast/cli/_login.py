@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import getpass
 import os
-from pathlib import Path
 from typing import Any
 
 from generalforecast import _auth, _http, _ops, term
@@ -129,9 +128,9 @@ def where(stored: _auth.Stored) -> str:
     """Where a login is kept: `~/.config/gf/credentials.toml`, or the macOS keychain."""
     if stored.store == "keychain":
         return "the macOS keychain"
-    path = str(_auth.CredentialStore().path)
-    home = str(Path.home())
-    return "~" + path[len(home) :] if path.startswith(home + os.sep) else path
+    from generalforecast._files import shown
+
+    return shown(_auth.CredentialStore().path)
 
 
 def logged_in(call: Call, me: Me) -> None:

@@ -21,7 +21,7 @@ from datetime import UTC, date, datetime, timedelta
 from functools import cache
 from typing import TYPE_CHECKING, Any, Literal, Union
 
-from generalforecast.errors import InvalidInput
+from generalforecast.errors import Internal, InvalidInput
 
 if TYPE_CHECKING:
     import pandas
@@ -197,7 +197,7 @@ def load[T](cls: type[T], data: Mapping[str, Any]) -> T:
         InvalidInput: For a result that is not an object.
     """
     if not isinstance(data, Mapping):
-        raise InvalidInput(f"the service sent a {cls.__name__} that is not an object")
+        raise Internal(f"the service sent a {cls.__name__} that is not an object")
     custom = getattr(cls, "_load", None)
     if custom is not None:
         return custom(data)

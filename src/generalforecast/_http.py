@@ -1101,6 +1101,8 @@ class Transport:
 
         self.connection = connection
         self.closed = False
+        # The id of the request sent last, which a report of a bug names.
+        self.last_request_id: str | None = None
         self._client = httpx.Client(
             timeout=connection.timeout,
             verify=ssl_context(connection.trust_env),
@@ -1120,7 +1122,7 @@ class Transport:
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        rid = request_id()
+        rid = self.last_request_id = request_id()
         tries = Tries(self.connection, request)
         while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
@@ -1163,6 +1165,8 @@ class AsyncTransport:
 
         self.connection = connection
         self.closed = False
+        # The id of the request sent last, which a report of a bug names.
+        self.last_request_id: str | None = None
         self._client = httpx.AsyncClient(
             timeout=connection.timeout,
             verify=ssl_context(connection.trust_env),
@@ -1182,7 +1186,7 @@ class AsyncTransport:
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        rid = request_id()
+        rid = self.last_request_id = request_id()
         tries = Tries(self.connection, request)
         while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
