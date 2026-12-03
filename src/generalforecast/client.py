@@ -180,11 +180,14 @@ class Client(_Base):
     Credentials resolve in order: `api_key=`, `gf.login()` in this process,
     `GF_API_KEY`, then the credentials file `gf login` writes. `GF_PROJECT`
     and `GF_URL` override the project and server. Requests honour
-    `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. Safe
-    requests are retried `retries` times after a transient failure: a lost
-    connection, a 502, 503 or 504, or a 429 that passes, but not a 429 for
-    a standing limit such as `run_limit_reached`. Use it as a context
-    manager, or call `close`.
+    `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. A
+    request is retried after a transient failure (a lost connection, a 502,
+    503 or 504, or a 429 that passes, but not a 429 for a standing limit
+    such as `run_limit_reached`), up to `retries` times over about a
+    minute, with jittered backoff or as `Retry-After` asks; a write only
+    where the service replays it by its request id, so a retry never does
+    the work twice. A wait for a run, an upload or a deploy rides out
+    longer outages on its own. Use it as a context manager, or call `close`.
     """
 
     def __init__(
@@ -194,7 +197,7 @@ class Client(_Base):
         project: str | None = None,
         url: str | None = None,
         timeout: float = 40.0,
-        retries: int = 3,
+        retries: int = 8,
         progress: bool | None = None,
         trust_env: bool = True,
         origin: str | None = None,
@@ -311,7 +314,7 @@ class AsyncClient(_Base):
         project: str | None = None,
         url: str | None = None,
         timeout: float = 40.0,
-        retries: int = 3,
+        retries: int = 8,
         progress: bool | None = None,
         trust_env: bool = True,
         origin: str | None = None,

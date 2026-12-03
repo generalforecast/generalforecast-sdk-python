@@ -217,7 +217,11 @@ class Fake:
     trains: bool = True
     # The workspace's plan: on `free`, resumable uploads and synthetic batches are refused with 402.
     plan: str = "pro"
+    # The 503s a handler answers, one a call, before it answers.
     fail: dict[str, int] = field(default_factory=dict)
+    # Whether the fake says it replays every write by request id, as a plane
+    # with the generic replay does (`X-GF-Replay: request-id`).
+    replays: bool = False
     # The reasons of the 429s a handler answers, one a call, before it answers.
     throttle: dict[str, list[str]] = field(default_factory=dict)
     pending_logins: int = 1
@@ -1799,6 +1803,8 @@ def serve(fake: Fake) -> Callable[[], None]:
                 )
             if status == 503:  # the contract: every 503 carries Retry-After
                 extra = {**extra, "Retry-After": "0"}
+            if fake.replays and status < 500:
+                extra = {**extra, "X-GF-Replay": "request-id"}
             raw, kind = json.dumps(data).encode(), "application/json"
             if status == 200 and call.table is not None and _accepts_arrow(headers):
                 raw, kind = _arrow_answer(data), ARROW
