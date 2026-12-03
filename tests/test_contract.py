@@ -95,7 +95,7 @@ def test_the_sdk_reads_the_services_limits_and_what_each_environment_serves():
     me = _ops.me_of(contract.example("auth.status"), fake.CONSOLE)
     assert me.trains is True
     assert me.limits == UploadLimits(
-        snapshot_bytes=33554432, snapshot_rows=100000, upload_bytes=8589934592,
+        snapshot_bytes=268435456, snapshot_rows=100000, upload_bytes=8589934592,
         upload_rows=10000000, csv_bytes=268435456, chunk_bytes=8388608,
         request_bytes=1048576,
     )  # fmt: skip

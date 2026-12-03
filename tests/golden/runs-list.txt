@@ -15,7 +15,7 @@ $ gf runs get credit-default@ft1
   Published   acme/credit-default@ft1, step 1,000
   Cost        260.0 credits ($0.26)
   Created     Oct 23 2025
-        View https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default
+        View https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default@ft1
 --- 100 columns, a terminal
 $ gf runs list
   Run                 State     Base                         Step   Loss  Val loss   Cost
@@ -33,7 +33,7 @@ $ gf runs get credit-default@ft1
   Published   acme/credit-default@ft1, step 1,000
   Cost        260.0 credits ($0.26)
   Created     Oct 23 2025
-[1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default\https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default]8;;\
+[1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default@ft1\https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default@ft1]8;;\
 --- 44 columns, not a terminal
 $ gf runs list
   Run                 State            Step  Val loss
@@ -51,7 +51,7 @@ $ gf runs get credit-default@ft1
   Published   acme/credit-default@ft1, step 1,000
   Cost        260.0 credits ($0.26)
   Created     Oct 23 2025
-        View https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default
+        View https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default@ft1
 --- 44 columns, a terminal
 $ gf runs list
   Run                 State            Step  Val loss
@@ -72,4 +72,4 @@ $ gf runs get credit-default@ft1
               step 1,000
   Cost        260.0 credits ($0.26)
   Created     Oct 23 2025
-[1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default\https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default]8;;\
+[1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default@ft1\https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default@ft1]8;;\

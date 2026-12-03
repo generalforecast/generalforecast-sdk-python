@@ -23,7 +23,7 @@ def test_create_uploads_in_chunks_and_waits_until_ready(fake, signed):
     ctx = gf.contexts.create("adult", data=adult())
     assert ctx.state == "ready" and ctx.version == 1 and ctx.rows == 200
     assert [c.name for c in ctx.columns] == ["age", "workclass", "income"]
-    assert ctx.url.endswith("#/data/contexts/adult")
+    assert ctx.url.endswith("#/contexts/adult")
     assert repr(ctx) == "Context adult  snapshot v1  200 rows  3 columns"
     created = fake.calls_to("POST", r".*/contexts")[0].payload
     assert created["kind"] == "snapshot" and created["data"]["format"] == "parquet"

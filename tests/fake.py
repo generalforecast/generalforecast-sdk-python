@@ -13,6 +13,7 @@ schemas (`tests/contract.py`): a test fails when they part ways.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -144,6 +145,24 @@ class Refusal(Exception):
         super().__init__(message)
         given = {k: v for k, v in extra.items() if v is not None}
         self.status, self.body = status, {"code": code, "message": message, **given}
+
+
+def no_context(fake: Fake, name: str) -> Refusal:
+    """The plane's refusal for a context the project does not have (`gfi.data.catalog.not_found`)."""
+    return Refusal(404, "NotFound", f"context {name} is not in project {fake.project}",
+                   param="name", hint="`gf contexts list` shows them")  # fmt: skip
+
+
+def no_column(context: str, column: str, names: list[str]) -> Refusal:
+    """The plane's refusal for a column the context lacks, naming the nearest (`gfi.experiments.setup`)."""
+    near = difflib.get_close_matches(column, names, n=1)
+    hint = (
+        f"a similar column exists: `{near[0]}`"
+        if near
+        else f"the context has {', '.join(names)}"
+    )
+    return Refusal(422, "ValidationError", f"the context {context} has no column `{column}`",
+                   hint=hint, param="target")  # fmt: skip
 
 
 @dataclass
@@ -382,7 +401,7 @@ def _new_context(fake: Fake, payload: dict[str, Any], state: str) -> dict[str, A
         "freshness_seconds": payload.get("freshness_seconds"), "read_at": None, "error": None,
         "predictors": [], "experiments": [], "fine_tunes": [], "origin": origin(),
         "created": NOW, "updated": NOW,
-        "url": fake.link(f"data/contexts/{name}"), "_versions": [], "_rows": [],
+        "url": fake.link(f"contexts/{name}"), "_versions": [], "_rows": [],
     }  # fmt: skip
     if payload.get("columns"):
         ctx["columns"] = [{"name": k, "type": v, "missing": 0, "distinct": None}
@@ -526,7 +545,7 @@ def _receive(fake: Fake, name: str, chunk: bytes) -> int:
 
 def contexts_get(fake: Fake, call: Call, name: str) -> Any:
     if name not in fake.contexts:
-        raise Refusal(404, "NotFound", f"no context named `{name}`")
+        raise no_context(fake, name)
     ctx = fake.contexts[name]
     if ctx.get("_polls"):
         ctx["_polls"] -= 1
@@ -639,7 +658,8 @@ def _run(
 ) -> dict[str, Any]:
     return {
         "experiment": experiment, "number": number, "state": state, "stale": False,
-        "models": [entry(m)["name"] for m in models], "metric": "auroc", "lower_is_better": False,
+        "models": [entry(m)["name"] for m in models], "precision": "fast", "metric": "auroc",
+        "lower_is_better": False,
         "held_rows": 6513, "context_rows": 26048, "repeats": 1,
         "leaderboard": [dict(e, state="queued", score=None, interval=None) for e in _entries(models)],
         "rows": 0, "credits": 0.0, "usd": 0.0, "created": NOW, "started": None, "finished": None,
@@ -677,11 +697,10 @@ def experiments_create(fake: Fake, call: Call) -> Any:
     payload = dict(call.payload)
     context = payload["context"]
     if context not in fake.contexts:
-        raise Refusal(404, "NotFound", f"no context named `{context}`")
+        raise no_context(fake, context)
     columns = [c["name"] for c in fake.contexts[context]["columns"]]
     if columns and payload["target"] not in columns:
-        raise Refusal(422, "ValidationError", f"the context {context} has no column `{payload['target']}`",
-                      hint="a similar column exists: `income`", param="target")  # fmt: skip
+        raise no_column(context, payload["target"], columns)
     task = payload.get("task") or "classification"
     models = payload.pop("models", None) or RECOMMENDED[task]
     if payload.pop("dry_run", False):
@@ -785,7 +804,7 @@ def _resolved(fake: Fake, spec: dict[str, Any]) -> dict[str, Any]:
     name, _, pinned = str(spec["context"]).partition("@")
     ctx = fake.contexts.get(name)
     if ctx is None:
-        raise Refusal(404, "NotFound", f"no context named `{name}`")
+        raise no_context(fake, name)
     return {"model": found["name"], "short": found["short"],
             "model_digest": found["artifact"]["digest"],
             "base_digest": (found.get("derived") or {}).get("base_digest"),
@@ -1012,7 +1031,7 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
     held = (payload.get("context") or {}).get("snapshot")
     return ok({
         "model": f"{CATALOG[0]['name']}@{CATALOG[0]['artifact']['digest']}", "task": "classification",
-        "predictor": predictor, "revision": 1 if predictor else None,
+        "precision": payload.get("precision") or "fast", "predictor": predictor, "revision": 1 if predictor else None,
         "environment": call.query.get("env", "production") if predictor else None,
         "context": {"source": "snapshot", "name": None, "version": None,
                     "digest": held or digest(str(predictor)), "rows": 26048, "as_of": None},
@@ -1106,7 +1125,7 @@ def sources_create(fake: Fake, call: Call) -> Any:
                                "state": "connected", "config": p["config"], "secret_expires": None,
                                "tested_at": NOW, "tables": len(tables), "contexts": 0,
                                "error": None, "origin": origin("cli"),
-                               "created": NOW, "url": fake.link(f"data/sources/{p['name']}"),
+                               "created": NOW, "url": fake.link(f"contexts/sources/{p['name']}"),
                                "_secret": p.get("secret")}  # fmt: skip
     return ok(_shown(fake.sources[p["name"]]))
 
@@ -1372,7 +1391,7 @@ def runs_post(fake: Fake, call: Call) -> Any:
         "budget": p.get("budget"), "seed": p.get("seed", 0), "tags": p.get("tags", []),
         "plan": p.get("plan", {"steps": sum(ph["plan"]["steps"] for ph in p.get("phases", []))}),
         "created": 1761200000.0, "updated": 1761200000.0, "usage": None, "published": None,
-        "origin": origin(), "url": fake.link(f"fine-tunes/{p['name']}"),
+        "origin": origin(), "url": fake.link(f"fine-tunes/{p['name']}@ft{version}"),
         "_polls": fake.polls_until_done, "_events": [
             {"at": 1761200000.0, "kind": "created", "body": {"name": p["name"], "base": p["base"]}},
             {"at": 1761200000.0, "kind": "state", "body": {"state": "queued", "reason": None}}],

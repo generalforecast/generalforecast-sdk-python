@@ -288,7 +288,7 @@ def test_errors_are_bold_when_recoverable_and_red_when_a_real_failure(
 ):
     fake.catalog = samples.CATALOG
     _, _, err = gf_cli(monkeypatch, "contexts", "get", "nope", terminal=True)
-    assert err.startswith("\x1b[1merror:\x1b[0m no context named `nope`")
+    assert err.startswith("\x1b[1merror:\x1b[0m context nope is not in project acme")
     samples._failing(fake)
     code, _, err = gf_cli(
         monkeypatch,

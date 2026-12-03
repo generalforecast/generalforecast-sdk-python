@@ -29,9 +29,6 @@ SPEC_PATH = Path(__file__).resolve().parents[1] / "api" / "openapi.yaml"
 BASE = "urn:gf-openapi"
 
 
-# What the contract requires that the plane does not serve yet, so the fake
-# leaves it out as the plane does: a model's pinned `model`, `limits` and
-# `warm_shapes` (the plane sends `bounds` alone).
 @cache
 def spec() -> dict[str, Any]:
     """The contract."""
