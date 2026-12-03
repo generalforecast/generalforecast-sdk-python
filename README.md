@@ -203,11 +203,21 @@ what a training run has kept.
 `experiments`, `predictors`, `snapshots`, `runs`, `sources`, `keys` and
 `models`. Every error is a `gf.Error` with `message`, `hint`, `code`,
 `reason`, `request_id` and `recoverable`, false only for `Internal`,
-`Unavailable` and failed runs or deploys. Reads, and writes named by their id, are sent again after a lost
-connection, a 502, 503 or 504, or a 429 that passes, such as `rate_limited`;
-a 429 for a limit that lifts only when you end a run or delete data
+`Unavailable` and failed runs or deploys. A request is sent again after a
+lost connection, a 502, 503 or 504, or a 429 that passes, such as
+`rate_limited`, for about a minute, whenever sending it again cannot do the
+work twice: reads, and writes the service replays by their request id. A 429
+for a limit that lifts only when you end a run or delete data
 (`run_limit_reached`, `quota_exceeded`, `snapshot_quota_exceeded`) is raised
 at once.
+
+Every call that waits takes `timeout=` (`--wait` in the CLI, in seconds or
+as `10m`) and raises `gf.Timeout` past it, while the work carries on. Left
+out, it is 30 minutes for an upload or an import, 10 minutes for a deploy, 2
+hours for an experiment's run and 24 hours for a fine-tuning run. A wait
+rides out the service not answering for up to 5 minutes, and says the
+service may be stuck when an upload shows no change for 15 minutes or a
+run for 30.
 
 ## License
 

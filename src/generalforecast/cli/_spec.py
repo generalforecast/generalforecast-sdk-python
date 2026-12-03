@@ -99,10 +99,11 @@ def _whole(text: str) -> int:
 
 
 def _seconds(text: str) -> float:
-    value = float(text)
-    if value < 0:
+    """`600`, or a duration as the SDK writes one: `30s`, `10m`, `2h`, `1d`."""
+    found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*", text)
+    if found is None:
         raise ValueError(text)
-    return value
+    return float(found[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[found[2]]
 
 
 def _fraction(text: str) -> float:
@@ -210,7 +211,7 @@ def _stdin(_: Any) -> str:
 TEXT = Kind("TEXT")
 WHOLE = Kind("N", _whole, "a whole number")
 NUMBER = Kind("X", float, "a number")
-SECONDS = Kind("SECONDS", _seconds, "a number of seconds")
+SECONDS = Kind("SECONDS", _seconds, "seconds, or a duration such as 10m")
 NAMES = Kind("A,B", _names, "a list")
 NUMBERS = Kind(
     "X,Y", lambda text: [float(v) for v in _names(text)], "a list of numbers"

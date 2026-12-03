@@ -58,15 +58,24 @@ KEY = Arg("ID", "The key's id, or its name")
 TASK = choice(*TASKS)
 CONFIG = Kind("KEY=VALUE", PAIRS.parse, "KEY=VALUE pairs", spread=True)
 
-WAIT = (
-    Flag("no-wait", "Return once it has started", switch(False), to="wait"),
-    Flag(
+NO_WAIT = Flag("no-wait", "Return once it has started", switch(False), to="wait")
+
+
+def wait_flag(default: str) -> Flag:
+    """`--wait SECONDS`: the SDK's `timeout`, whose default `default` names."""
+    return Flag(
         "wait",
-        "Wait at most this many seconds (default: until it ends)",
+        f"Wait at most this long, as 600 or 10m (default: {default})",
         SECONDS,
         to="timeout",
-    ),
-)
+    )
+
+
+def waits(default: str) -> tuple[Flag, Flag]:
+    """`--no-wait` and `--wait SECONDS`."""
+    return NO_WAIT, wait_flag(default)
+
+
 YES_FLAG = Flag("yes", "Go ahead without asking", YES, to=None)
 OUTPUT = Flag(
     "output",
@@ -321,12 +330,12 @@ COMMANDS_LIST = [
                  _flag("id", "The column that identifies a row"),
                  _flag("time", "The time column"),
                  _flag("freshness", "How long a live read is cached, 1m to 24h (default: 15m)", metavar="15m"),
-                 WAIT[0],
+                 *waits("30m"),
              )),
     _command("contexts upload", "Upload a new version; rows equal to the latest add none",
-             _views.versioned("Uploaded"), NAME, FILE, flags=(WAIT[0],)),
+             _views.versioned("Uploaded"), NAME, FILE, flags=waits("30m")),
     _command("contexts refresh", "Import a new version from the context's source", _views.versioned("Refreshed"),
-             NAME, flags=(WAIT[0],)),
+             NAME, flags=waits("30m")),
     _command("contexts append", "Append rows to a live context fed through the API", _views.appended, NAME, FILE,
              flags=(_flag("idempotency-key", "Make the write safe to repeat under this key", metavar="K"),)),
     _command("contexts label", "Fill a target for rows already in a live context, by its id", _views.labeled,
@@ -342,18 +351,18 @@ COMMANDS_LIST = [
     _command("experiments create", "Create an experiment and start run 1", _views.run_ended,
              run=experiment_create, reached=_views.experiment_created,
              flags=(*SETUP[-1:], *SETUP[1:2], _flag("name", "The name (default: CONTEXT-TARGET)", metavar="N"),
-                    SETUP[0], *SETUP[2:-1], MODELS, *WAIT)),
+                    SETUP[0], *SETUP[2:-1], MODELS, *waits("2h"))),
     _command("experiments estimate", "Price run 1 of an experiment without starting it", _views.experiment_estimate,
              flags=(*SETUP[-1:], *SETUP[1:2], *SETUP[2:-1], MODELS)),
     _command("experiments run", "Start another run with the same setup", _views.run_ended, NAME,
-             flags=(MODELS, *WAIT)),
+             flags=(MODELS, *waits("2h"))),
     _command("experiments update", "Change an experiment's setup; earlier runs become stale",
              _views.experiment_updated, NAME, flags=SETUP),
     _command("experiments get", "Show an experiment's leaderboard", _views.leaderboard, NAME,
              flags=(_flag("run", "Show this run (default: the latest)", WHOLE),)),
     _command("experiments wait", "Wait for a run to end", _views.run_ended, NAME, flags=(
         _flag("run", "Wait for this run (default: the latest)", WHOLE),
-        Flag("wait", "Wait at most this many seconds", SECONDS, to="timeout"))),
+        wait_flag("2h"))),
     _command("experiments list", "List experiments", _views.experiments_list,
              flags=(_flag("context", "Only those on this context"),)),
     _command("experiments cancel", "Cancel a run", _views.experiment_cancelled, NAME,
@@ -369,12 +378,12 @@ COMMANDS_LIST = [
     _command("deploy", "Deploy the gf.Predictor specs a Python file defines; never prompts or prunes",
              deploy_view, Arg("FILE", "A Python file of gf.Predictor specs"), run=deploy, key="deploys",
              python="gf.predictors.deploy(*specs, **flags)",
-             flags=(ENV, Flag("dry-run", "Print the plan only", YES), *WAIT)),
+             flags=(ENV, Flag("dry-run", "Print the plan only", YES), *waits("10m"))),
     _command("predictors create", "Create a predictor and deploy it", _views.predictor_deployed, NAME,
-             reached=_views.predictor_reached, flags=(*SPEC, ENV, WAIT[0])),
+             reached=_views.predictor_reached, flags=(*SPEC, ENV, *waits("10m"))),
     _command("predictors update", "Deploy a revision of the given fields over the serving spec",
              _views.predictor_deployed, NAME, reached=_views.predictor_reached,
-             flags=(*SPEC, Flag("clear", "Clear a field (repeatable)", CLEAR, repeat=True), ENV, WAIT[0])),
+             flags=(*SPEC, Flag("clear", "Clear a field (repeatable)", CLEAR, repeat=True), ENV, *waits("10m"))),
     _command("predictors get", "Show a predictor and its environments", _views.predictors_get, NAME),
     _command("predictors list", "List predictors", _views.predictors_list),
     _command("predictors revisions", "List a predictor's revisions and where each serves",
@@ -441,7 +450,7 @@ COMMANDS_LIST = [
         _flag("time", "The time column; a run holds out the latest rows by it"),
         _flag("group", "The group column; a run holds out whole groups"),
         _flag("tag", "A tag (repeatable)", metavar="T", to="tags", repeat=True),
-        WAIT[0])),
+        *waits("30m"))),
     _command("snapshots stream", "Send a small training table as one Arrow stream", _views.snapshot_created, NAME,
              needs=("data",), flags=(
                  Flag("file", "The table", to="data", metavar="F"),
@@ -493,7 +502,7 @@ COMMANDS_LIST = [
              flags=(Flag("save", "Publish the best step it has kept so far", YES),)),
     _command("runs lineage", "Print every event of a run, oldest first", _views.run_lineage, RUN),
     _command("runs wait", "Wait for a run to end", _views.run_ended_line, RUN,
-             flags=(Flag("wait", "Wait at most this many seconds", SECONDS, to="timeout"),)),
+             flags=(wait_flag("24h"),)),
     _command("runs watch", "Print a run's events as they happen, until it ends", _views.run_events, RUN,
              key="events"),
 ]  # fmt: skip
