@@ -244,6 +244,25 @@ def upload_chunk(url: str, chunk: bytes, offset: int, total: int) -> Request:
     )
 
 
+def upload_status(url: str, total: int) -> Request:
+    """Asks a signed resumable upload URL how many bytes it holds, sending none.
+
+    The session answers 308, its `Range` saying the bytes it holds, while
+    it waits for more; 200 or 201 once it holds them all; 404 or 410 once
+    it is gone.
+    """
+    return Request(
+        "PUT",
+        "",
+        url=url,
+        body=b"",
+        content_type=OCTETS,
+        headers={"Content-Range": f"bytes */{total}"},
+        envelope=False,
+        accept=frozenset({308}),
+    )
+
+
 def contexts_refresh(name: str) -> Request:
     """Imports a new version of a source snapshot context."""
     return Request(

@@ -188,8 +188,10 @@ run = gf.runs.wait(run)
 run        # credit-default@ft1  finished  step 1,000/1,000  loss 0.410  ...
 ```
 
-`snapshots.create` uploads in chunks; `snapshots.stream` sends a small table
-as one Arrow stream. A run's `data` names snapshots, `{"tag": T}` for every
+`snapshots.create` uploads in chunks read from a temporary file, and like
+`contexts.upload` it resumes an upload cut short when it is given the same
+rows again, in this process or the next; `snapshots.stream` sends a small
+table as one Arrow stream. A run's `data` names snapshots, `{"tag": T}` for every
 snapshot carrying a tag, and `{"context": NAME, "version": N}` for a context's
 version, which needs `target=`. `phases=[{"name", "data", "plan"}, ...]`
 trains a curriculum, and `architecture`, `evaluation` and `budget` take the

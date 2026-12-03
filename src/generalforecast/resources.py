@@ -179,13 +179,23 @@ class Contexts(_Sync):
 
         Rows whose digest matches the latest version add none (`unchanged`),
         so CI and scripts can call it on every run. The rows are sent in
-        chunks from a file; an upload cut short resumes where it stopped
-        when the same rows are uploaded again. With `wait`, returns once the
+        chunks read from a temporary file; an upload to the service's
+        resumable URL that was cut short resumes where it stopped when the
+        same rows are uploaded again, in this process or the next (the
+        bytes route a plane without object storage uses starts again).
+        With `wait`, returns once the
         service has verified them, waiting at most `timeout` seconds
         (default: 30 minutes).
         """
         return self._run(
-            _ops.context_upload(context, data, wait=wait, poll=poll, timeout=timeout)
+            _ops.context_upload(
+                self._client._state,
+                context,
+                data,
+                wait=wait,
+                poll=poll,
+                timeout=timeout,
+            )
         )
 
     def refresh(
@@ -944,7 +954,14 @@ class AsyncContexts(_Async):
     ) -> Context:
         """See `Contexts.upload`."""
         return await self._run(
-            _ops.context_upload(context, data, wait=wait, poll=poll, timeout=timeout)
+            _ops.context_upload(
+                self._client._state,
+                context,
+                data,
+                wait=wait,
+                poll=poll,
+                timeout=timeout,
+            )
         )
 
     async def refresh(

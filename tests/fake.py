@@ -205,6 +205,10 @@ class Fake:
     # Bytes at the end of every chunk a signed upload session does not keep,
     # answering 308 with a `Range` that says what it holds.
     chunk_loss: int = 0
+    # Chunks a signed upload session takes before it answers 503 to the next
+    # one, as a connection dropped part way through does; 0 never cuts.
+    cut_after: int = 0
+    taken: int = 0
     polls_until_done: int = 2
     accept_predictions: int = 0
     # False answers `available: false` to `sources.list`, as a plane that connects no sources.
@@ -488,16 +492,28 @@ def _content_range(call: Call) -> tuple[int, int]:
     return int(found[1]), int(found[3])
 
 
+def _probe(call: Call) -> bool:
+    """Whether a PUT to a session asks what it holds: no body, `Content-Range: bytes */total`."""
+    return not call.body and bool(
+        re.fullmatch(r"bytes \*/\d+", call.headers.get("content-range", ""))
+    )
+
+
 def _session(fake: Fake, call: Call, held: int, session: str) -> bytes:
     """What a signed resumable session keeps of a chunk: all but `chunk_loss` of its bytes.
 
     The chunk must start where the session holds bytes up to, as its last
-    308's `Range` said.
+    308's `Range` said. After `cut_after` chunks the session answers 503 to
+    the next, once.
     """
     assert call.query == {"uploadType": "resumable", "upload_id": session}, (
         "a signed upload URL keeps its query string"
     )
     assert "authorization" not in call.headers, "an upload URL carries no credential"
+    if fake.cut_after and fake.taken == fake.cut_after:
+        fake.cut_after = 0
+        raise Refusal(503, "Unavailable", "the connection dropped")
+    fake.taken += 1
     start, _ = _content_range(call)
     assert start == held, (
         f"a chunk starts at byte {held}, where the session holds up to"
@@ -508,13 +524,15 @@ def _session(fake: Fake, call: Call, held: int, session: str) -> bytes:
 def _resumed(held: int, total: int) -> Any:
     """A session's answer: 308 with the bytes it holds while it waits for more, 200 once it holds them all."""
     if held < total:
-        return 308, None, {"Range": f"bytes=0-{held - 1}"}
+        return 308, None, {"Range": f"bytes=0-{held - 1}"} if held else {}
     return ok(None)
 
 
 def contexts_signed_upload(fake: Fake, call: Call, name: str) -> Any:
     """A chunk sent to a context's signed upload URL, the object store's and not an API route."""
     upload = fake.uploads[name]
+    if _probe(call):
+        return _resumed(len(upload["data"]), upload["bytes"])
     session = _signed_session(name, upload["version"])
     kept = _session(fake, call, len(upload["data"]), session)
     return _resumed(_receive(fake, name, kept), upload["bytes"])
@@ -1260,6 +1278,8 @@ def _received_snapshot(fake: Fake, name: str, chunk: bytes) -> int:
 def snapshots_upload(fake: Fake, call: Call, name: str) -> Any:
     """A chunk sent to a snapshot's upload URL, the resumable object store's and not an API route."""
     snap = fake.training[name]
+    if _probe(call):
+        return _resumed(len(snap["_data"]), snap["bytes"])
     kept = _session(fake, call, len(snap["_data"]), _signed_session(name, 1))
     return _resumed(_received_snapshot(fake, name, kept), snap["bytes"])
 

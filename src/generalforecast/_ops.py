@@ -24,9 +24,10 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from generalforecast import _data, _http
+from generalforecast import _data, _http, _uploads
 from generalforecast.errors import (
     AmbiguousReference,
+    Conflict,
     Error,
     Internal,
     InvalidInput,
@@ -129,10 +130,16 @@ class Notify:
 
 @dataclass
 class State:
-    """What a client remembers between calls: snapshots it knows the service holds, and the sizes it takes data in."""
+    """What a client remembers between calls: snapshots it knows the service holds, and the sizes it takes data in.
+
+    `scope` names where the client sends (its server and project, or its
+    credential while the project is not known), so an upload left open is
+    resumed only where it was opened.
+    """
 
     snapshots: set[str] = field(default_factory=set)
     limits: UploadLimits | None = None
+    scope: str = ""
 
 
 Op = Generator[Any, Any, Any]
@@ -564,15 +571,19 @@ def _types(columns: Mapping[str, str], what: str) -> dict[str, str]:
     return out
 
 
-def _upload_spec(rows: Any, body: bytes, data: Any) -> dict[str, Any]:
+def _upload_spec(rows: Any, spool: _data.Spool, data: Any) -> dict[str, Any]:
     """An upload's announcement; its digest is the service's, so unchanged rows send no bytes."""
     return {
         "format": "parquet",
-        "bytes": len(body),
+        "bytes": spool.size,
         "file": _data.file_name(data),
         "digest": _data.table_digest(rows),
         "rows": rows.num_rows,
     }
+
+
+# The chunk size an upload uses when the service names none.
+CHUNK_BYTES = 8 * 1024 * 1024
 
 
 def context_create(
@@ -670,23 +681,37 @@ def context_create(
     if targets:
         raise InvalidInput("targets= is for live contexts fed through the API")
     rows = _data.normalized(_data.table(data))
-    body = _data.parquet(rows)
-    payload = {
-        "name": name,
-        "kind": "snapshot",
-        "data": _upload_spec(rows, body, data),
-        "id": id,
-        "time": time,
-    }
-    if columns is not None:
-        payload["columns"] = _types(columns, "columns")
-    reply = yield _http.contexts_create(payload)
-    found = yield from _upload(name, reply.result, body, rows, data)
+    with _data.Spool(rows) as spool:
+        spec = _upload_spec(rows, spool, data)
+        shown = _uploading(_data.file_name(data) or name, rows, spool)
+        del rows  # The table can go while the bytes go up from the file.
+        key = _uploads.key(state.scope, f"context {name}", spec["digest"], spool.size)
+        found = yield from _context_resumed(name, key, spool, shown)
+        if found is None:
+            payload = {
+                "name": name,
+                "kind": "snapshot",
+                "data": spec,
+                "id": id,
+                "time": time,
+            }
+            if columns is not None:
+                payload["columns"] = _types(columns, "columns")
+            reply = yield _http.contexts_create(payload)
+            found = yield from _upload(name, reply.result, spool, shown, key)
     return (yield from _settle(found, wait, poll=poll, timeout=timeout))
 
 
+def _uploading(label: str, rows: Any, spool: _data.Spool) -> str:
+    """`Uploading adult.csv  32,561 rows, 15 columns, 1.1 MiB`."""
+    return (
+        f"Uploading {label}  {rows.num_rows:,} rows, {rows.num_columns:,} columns, "
+        f"{_data.size(spool.size)}"
+    )
+
+
 def _upload(
-    name: str, result: Mapping[str, Any], body: bytes, rows: Any, data: Any
+    name: str, result: Mapping[str, Any], spool: _data.Spool, shown: str, key: str
 ) -> Op:
     """Sends an opened upload's bytes, to a signed URL or the bytes route."""
     found = load(Context, result)
@@ -694,18 +719,57 @@ def _upload(
     if found.unchanged or not isinstance(upload, Mapping):
         return found
     version = int(upload.get("version") or found.version or 1)
-    yield Say(
-        f"Uploading {_data.file_name(data) or name}  {rows.num_rows:,} rows, "
-        f"{rows.num_columns:,} columns, {_data.size(len(body))}"
-    )
+    yield Say(shown)
     yield from _chunks(
         name,
-        body,
+        spool,
         upload,
-        upload["chunk_bytes"],
+        int(upload.get("chunk_bytes") or CHUNK_BYTES),
         lambda offset, piece: _http.contexts_bytes(name, version, offset, piece),
+        key=key,
     )
     return replace(found, state="uploading" if found.state == "ready" else found.state)
+
+
+def _resumable(key: str, total: int, still_open: Callable[[], Op]) -> Op:
+    """The upload kept open under `key` and the bytes its session holds, or None to start afresh.
+
+    `still_open` asks the service whether the upload it was opened for is
+    still waiting for its bytes. Anything else (the record gone or too old,
+    the service done with the upload, the session expired) starts afresh.
+    """
+    record = _uploads.find(key)
+    if record is None:
+        return None
+    try:
+        waiting = yield from still_open()
+        reply = yield _http.upload_status(record["url"], total) if waiting else None
+    except (NotFound, Conflict, InvalidInput):
+        reply = None
+    if reply is None:
+        _uploads.forget(key)
+        return None
+    return record, _held(reply, total)
+
+
+def _context_resumed(name: str, key: str, spool: _data.Spool, shown: str) -> Op:
+    """Finishes an upload of these rows that an earlier call left open, or returns None."""
+
+    def still_open() -> Op:
+        reply = yield _http.contexts_get(name)
+        return load(Context, reply.result).state == "uploading"
+
+    found = yield from _resumable(key, spool.size, still_open)
+    if found is None:
+        return None
+    record, held = found
+    yield Say(f"{shown}, resuming at {_data.size(held)}")
+    yield from _chunks(
+        name, spool, record, int(record.get("chunk_bytes") or CHUNK_BYTES), None,
+        start=held, key=key,
+    )  # fmt: skip
+    reply = yield _http.contexts_get(name)
+    return load(Context, reply.result)
 
 
 def _held(reply: _http.Reply, total: int) -> int:
@@ -724,35 +788,60 @@ def _held(reply: _http.Reply, total: int) -> int:
 
 def _chunks(
     name: str,
-    body: bytes,
+    spool: _data.Spool,
     upload: Mapping[str, Any],
     chunk: int,
-    plane: Callable[[int, bytes], _http.Request],
+    plane: Callable[[int, bytes], _http.Request] | None,
+    *,
+    start: int = 0,
+    key: str,
 ) -> Op:
-    """Sends an upload's bytes in `chunk`-byte chunks, each from where the service holds them to.
+    """Sends an upload's bytes from `start` in `chunk`-byte chunks, each from where the service holds them to.
 
-    The chunks go to the upload's signed `url`, or to the plane's bytes
-    route (`plane`) when the service gave none.
+    The chunks are read from the spool as they go, to the upload's signed
+    `url`, or to the plane's bytes route (`plane`) when the service gave
+    none. While a signed upload is open it is kept under `key`, so a later
+    call with the same rows resumes it.
 
     Raises:
-        Unavailable: When a chunk added nothing to what the service holds.
+        Unavailable: When a chunk added nothing to what the service holds,
+            or the service stopped answering, saying where it stopped.
     """
     url = upload.get("url")
-    total, offset = len(body), 0
-    while offset < total:
-        piece = body[offset : offset + chunk]
-        reply = yield (
-            _http.upload_chunk(url, piece, offset, total)
-            if url
-            else plane(offset, piece)
+    total, offset = spool.size, start
+    if url:
+        _uploads.keep(
+            key, {"url": url, "version": upload.get("version"), "chunk_bytes": chunk}
         )
+    while offset < total:
+        piece = spool.read(offset, chunk)
+        try:
+            reply = yield (
+                _http.upload_chunk(url, piece, offset, total)
+                if url or plane is None
+                else plane(offset, piece)
+            )
+        except Unavailable as error:
+            raise _stopped(name, offset, total, bool(url), error) from None
         held = _held(reply, total)
         if held <= offset:
-            raise Unavailable(
-                f"the upload of {name} stopped at byte {offset:,} of {total:,}",
-                hint="try again",
-            )
+            raise _stopped(name, offset, total, bool(url), None)
         offset = held
+    _uploads.forget(key)
+
+
+def _stopped(
+    name: str, offset: int, total: int, resumable: bool, cause: Error | None
+) -> Unavailable:
+    """An upload that stopped part way, saying where and whether sending the same rows again resumes it."""
+    return Unavailable(
+        f"the upload of {name} stopped at byte {offset:,} of {total:,}",
+        note=cause.message if cause is not None else None,
+        hint=f"upload the same rows again; it resumes at byte {offset:,}"
+        if resumable
+        else "upload the same rows again",
+        request_id=cause.request_id if cause is not None else None,
+    )
 
 
 def _settle(
@@ -812,6 +901,7 @@ def _settle(
 
 
 def context_upload(
+    state: State,
     context: Any,
     data: Any,
     *,
@@ -826,16 +916,21 @@ def context_upload(
     """
     name = name_of(context, "context")
     rows = _data.normalized(_data.table(data))
-    body = _data.parquet(rows)
-    spec = _upload_spec(rows, body, data)
-    try:
-        reply = yield _http.contexts_version(name, {"data": spec})
-    except NotFound:
-        _checked_name(name, "context")
-        reply = yield _http.contexts_create(
-            {"name": name, "kind": "snapshot", "data": spec}
-        )
-    found = yield from _upload(name, reply.result, body, rows, data)
+    with _data.Spool(rows) as spool:
+        spec = _upload_spec(rows, spool, data)
+        shown = _uploading(_data.file_name(data) or name, rows, spool)
+        del rows  # The table can go while the bytes go up from the file.
+        key = _uploads.key(state.scope, f"context {name}", spec["digest"], spool.size)
+        found = yield from _context_resumed(name, key, spool, shown)
+        if found is None:
+            try:
+                reply = yield _http.contexts_version(name, {"data": spec})
+            except NotFound:
+                _checked_name(name, "context")
+                reply = yield _http.contexts_create(
+                    {"name": name, "kind": "snapshot", "data": spec}
+                )
+            found = yield from _upload(name, reply.result, spool, shown, key)
     return (yield from _settle(found, wait, poll=poll, timeout=timeout))
 
 
@@ -2004,36 +2099,54 @@ def snapshot_create(
     meta = _metadata(metadata)
     rows = _data.normalized(_data.table(data))
     limits = yield from upload_limits(state)
-    parquet = _data.parquet(rows)
-    _data.check_table(
-        "snapshot",
-        rows.num_rows,
-        len(parquet),
-        (limits.upload_rows, limits.upload_bytes),
-        holds="upload",
-        hint="split it into snapshots and train on them together",
-        param="data",
-    )
-    payload: dict[str, Any] = {
-        "name": name,
-        "bytes": len(parquet),
-        "format": "parquet",
-        "metadata": meta,
-    }
-    if tags:
-        payload["tags"] = list(tags)
-    reply = yield _http.snapshots_open(payload)
-    opened = reply.result or {}
-    yield Say(f"Uploading {name}  {rows.num_rows:,} rows, {_data.size(len(parquet))}")
-    yield from _chunks(
-        name,
-        parquet,
-        opened,
-        opened.get("chunk_bytes") or limits.chunk_bytes,
-        lambda offset, piece: _http.snapshots_bytes(name, piece, offset, len(parquet)),
-    )
-    current: Snapshot | None = load(Snapshot, opened)
-    request_id = reply.request_id
+    with _data.Spool(rows) as spool:
+        total = spool.size
+        _data.check_table(
+            "snapshot",
+            rows.num_rows,
+            total,
+            (limits.upload_rows, limits.upload_bytes),
+            holds="upload",
+            hint="split it into snapshots and train on them together",
+            param="data",
+        )
+        shown = f"Uploading {name}  {rows.num_rows:,} rows, {_data.size(total)}"
+        what = f"snapshot {name} {json.dumps(meta, sort_keys=True)} {tags}"
+        key = _uploads.key(state.scope, what, _data.table_digest(rows), total)
+        del rows  # The table can go while the bytes go up from the file.
+
+        def still_open() -> Op:
+            reply = yield _http.snapshots_get(name)
+            return load(Snapshot, reply.result).state not in UPLOAD_DONE
+
+        resumed = yield from _resumable(key, total, still_open)
+        current: Snapshot | None = None
+        request_id = None
+        if resumed is not None:
+            opened, held = resumed
+            yield Say(f"{shown}, resuming at {_data.size(held)}")
+        else:
+            payload: dict[str, Any] = {
+                "name": name,
+                "bytes": total,
+                "format": "parquet",
+                "metadata": meta,
+            }
+            if tags:
+                payload["tags"] = list(tags)
+            reply = yield _http.snapshots_open(payload)
+            opened, held = reply.result or {}, 0
+            current, request_id = load(Snapshot, opened), reply.request_id
+            yield Say(shown)
+        yield from _chunks(
+            name,
+            spool,
+            opened,
+            int(opened.get("chunk_bytes") or limits.chunk_bytes),
+            lambda offset, piece: _http.snapshots_bytes(name, piece, offset, total),
+            start=held,
+            key=key,
+        )
 
     def check() -> Op:
         nonlocal current, request_id

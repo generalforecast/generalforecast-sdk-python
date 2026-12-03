@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import getpass
+import hashlib
 import sys
 import threading
 import time
@@ -134,7 +135,12 @@ class _Base:
         self._line: Progress = _Line(
             _origin.interactive() if progress is None else progress
         )
-        self._state = _ops.State()
+        # A key with no project given names one, so the server, the project
+        # given and the credential together say where an upload was opened.
+        credential = hashlib.sha256((resolved.token or "").encode()).hexdigest()[:16]
+        self._state = _ops.State(
+            scope=f"{resolved.url} {resolved.project or ''} {credential}"
+        )
         self._sleep: Callable[[float], Any] = time.sleep
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
