@@ -123,7 +123,14 @@ def experiment(
     fake: Fake, name: str, ctx: str, target: str, runs: list[str], **values: Any
 ) -> dict[str, Any]:
     """An experiment whose runs ended as `runs` says; the last may still be going."""
-    made = []
+    fake.experiments[name] = {
+        "name": name, "title": "", "context": ctx, "context_version": 1, "target": target,
+        "task": "classification", "id": None, "time": None, "inputs": [], "types": {}, "sql": None,
+        "holdout": {"kind": "random", "fraction": 0.2}, "metric": "auroc", "origin": service.origin(),
+        "created": NOW, "updated": "2026-11-21T09:20:00Z", "url": fake.link(f"experiments/{name}"),
+        "_runs": [], "_setup": {}, **values,
+    }  # fmt: skip
+    made = fake.experiments[name]["_runs"]
     for number, state in enumerate(runs, 1):
         models = (
             ["tabicl-v2", "kumo-medium", "mitra-2"] if number == 1 else ["kumo-large"]
@@ -135,13 +142,6 @@ def experiment(
                        credits=13.0 * count, usd=0.013 * count, started="2026-11-21T09:10:52Z",
                        finished=NOW, _polls=0)  # fmt: skip
         made.append(run)
-    fake.experiments[name] = {
-        "name": name, "title": "", "context": ctx, "context_version": 1, "target": target,
-        "task": "classification", "id": None, "time": None, "inputs": [], "types": {}, "sql": None,
-        "holdout": {"kind": "random", "fraction": 0.2}, "metric": "auroc", "origin": service.origin(),
-        "created": NOW, "updated": "2026-11-21T09:20:00Z", "url": fake.link(f"experiments/{name}"),
-        "_runs": made, "_setup": {}, **values,
-    }  # fmt: skip
     return fake.experiments[name]
 
 

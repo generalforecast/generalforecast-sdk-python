@@ -7798,6 +7798,33 @@ class Entry(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RunSetup(Payload):
+    """The RunSetup schema.
+
+    the setup a run was made with: the context version, roles, inputs and holdout as
+    they were when it was queued
+    """
+
+    context_version: int
+    target: str
+    task: Task
+    id: str | None
+    time: str | None
+    inputs: tuple[str, ...]
+    holdout: Holdout
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("context_version", "context_version", True, _integer),
+        Field("target", "target", True, _text),
+        Field("task", "task", True, _decode_Task),
+        Field("id", "id", True, _union(_text, _null)),
+        Field("time", "time", True, _union(_text, _null)),
+        Field("inputs", "inputs", True, _items(_text)),
+        Field("holdout", "holdout", True, _record(Holdout)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class ExperimentRun(Payload):
     """The ExperimentRun schema.
 
@@ -7816,6 +7843,7 @@ class ExperimentRun(Payload):
     held_rows: int
     context_rows: int
     repeats: int
+    setup: RunSetup
     leaderboard: tuple[Entry, ...]
     rows: int
     credits: float
@@ -7844,6 +7872,7 @@ class ExperimentRun(Payload):
         Field("held_rows", "held_rows", True, _integer),
         Field("context_rows", "context_rows", True, _integer),
         Field("repeats", "repeats", True, _integer),
+        Field("setup", "setup", True, _record(RunSetup)),
         Field("leaderboard", "leaderboard", True, _items(_record(Entry))),
         Field("rows", "rows", True, _integer),
         Field("credits", "credits", True, _number),

@@ -2942,6 +2942,20 @@ export interface Entry {
 }
 
 /**
+ * the setup a run was made with: the context version, roles, inputs and holdout as they
+ * were when it was queued
+ */
+export interface RunSetup {
+  context_version: number;
+  target: string;
+  task: Task;
+  id: string | null;
+  time: string | null;
+  inputs: string[];
+  holdout: Holdout;
+}
+
+/**
  * a run: its models scored on the held-out rows, best first; it pins the context
  * digest, setup digest and model digests, and is `stale` once the setup moved
  */
@@ -2957,6 +2971,7 @@ export interface ExperimentRun {
   held_rows: number;
   context_rows: number;
   repeats: number;
+  setup: RunSetup;
   leaderboard: Entry[];
   rows: number;
   credits: number;

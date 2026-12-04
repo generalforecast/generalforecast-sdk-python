@@ -3781,6 +3781,14 @@ paths:
                           held_rows: 6513
                           context_rows: 26048
                           repeats: 1
+                          setup:
+                            context_version: 1
+                            target: income
+                            task: classification
+                            id: null
+                            time: null
+                            inputs: [age, workclass]
+                            holdout: {kind: random, fraction: 0.2}
                           leaderboard: []
                           rows: 19539
                           credits: 39.1
@@ -3907,6 +3915,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard: []
                         rows: 0
                         credits: 0.0
@@ -4055,6 +4071,14 @@ paths:
                           held_rows: 6513
                           context_rows: 26048
                           repeats: 1
+                          setup:
+                            context_version: 1
+                            target: income
+                            task: classification
+                            id: null
+                            time: null
+                            inputs: [age, workclass]
+                            holdout: {kind: random, fraction: 0.2}
                           leaderboard: []
                           rows: 19539
                           credits: 39.1
@@ -4184,6 +4208,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard: []
                         rows: 0
                         credits: 0.0
@@ -4321,6 +4353,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard:
                         - model: general-forecast/tabicl-v2-classifier
                           short: tabicl-v2
@@ -4459,6 +4499,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard:
                         - model: general-forecast/tabicl-v2-classifier
                           short: tabicl-v2
@@ -4606,6 +4654,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard:
                         - model: general-forecast/tabicl-v2-classifier
                           short: tabicl-v2
@@ -4737,6 +4793,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard:
                         - model: general-forecast/tabicl-v2-classifier
                           short: tabicl-v2
@@ -4826,6 +4890,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard:
                         - model: general-forecast/tabicl-v2-classifier
                           short: tabicl-v2
@@ -4929,6 +5001,14 @@ paths:
                       held_rows: 6513
                       context_rows: 26048
                       repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
                       leaderboard: []
                       rows: 0
                       credits: 0.0
@@ -4987,6 +5067,14 @@ paths:
                         held_rows: 6513
                         context_rows: 26048
                         repeats: 1
+                        setup:
+                          context_version: 1
+                          target: income
+                          task: classification
+                          id: null
+                          time: null
+                          inputs: [age, workclass]
+                          holdout: {kind: random, fraction: 0.2}
                         leaderboard:
                         - model: general-forecast/tabicl-v2-classifier
                           short: tabicl-v2
@@ -5092,6 +5180,14 @@ paths:
                       held_rows: 6513
                       context_rows: 26048
                       repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
                       leaderboard: []
                       rows: 0
                       credits: 0.0
@@ -5148,6 +5244,14 @@ paths:
                       held_rows: 6513
                       context_rows: 26048
                       repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
                       leaderboard:
                       - model: general-forecast/tabicl-v2-classifier
                         short: tabicl-v2
@@ -5231,6 +5335,14 @@ paths:
                       held_rows: 6513
                       context_rows: 26048
                       repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
                       leaderboard:
                       - model: general-forecast/tabicl-v2-classifier
                         short: tabicl-v2
@@ -5326,6 +5438,14 @@ paths:
                       held_rows: 6513
                       context_rows: 26048
                       repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
                       leaderboard: []
                       rows: 0
                       credits: 0.0
@@ -5390,6 +5510,14 @@ paths:
                       held_rows: 6513
                       context_rows: 26048
                       repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
                       leaderboard: []
                       rows: 0
                       credits: 0.0
@@ -20616,7 +20744,7 @@ components:
     ExperimentRun:
       type: object
       description: "a run: its models scored on the held-out rows, best first; it pins the context digest, setup digest and model digests, and is `stale` once the setup moved"
-      required: [experiment, number, state, stale, models, precision, metric, lower_is_better, held_rows, context_rows, repeats, leaderboard, rows, credits, usd, created, started, finished, origin, error, url]
+      required: [experiment, number, state, stale, models, precision, metric, lower_is_better, held_rows, context_rows, repeats, setup, leaderboard, rows, credits, usd, created, started, finished, origin, error, url]
       additionalProperties: false
       properties:
         experiment:
@@ -20636,6 +20764,8 @@ components:
         held_rows: {type: integer, minimum: 0}
         context_rows: {type: integer, minimum: 0}
         repeats: {type: integer, minimum: 1}
+        setup:
+          $ref: "#/components/schemas/RunSetup"
         leaderboard:
           type: array
           items:
@@ -20661,6 +20791,30 @@ components:
           - string
           - "null"
         url: {type: string}
+
+    RunSetup:
+      type: object
+      description: "the setup a run was made with: the context version, roles, inputs and holdout as they were when it was queued"
+      required: [context_version, target, task, id, time, inputs, holdout]
+      additionalProperties: false
+      properties:
+        context_version: {type: integer, minimum: 1}
+        target: {type: string}
+        task:
+          $ref: "#/components/schemas/Task"
+        id:
+          type:
+          - string
+          - "null"
+        time:
+          type:
+          - string
+          - "null"
+        inputs:
+          type: array
+          items: {type: string}
+        holdout:
+          $ref: "#/components/schemas/Holdout"
 
     ExperimentRunSummary:
       type: object

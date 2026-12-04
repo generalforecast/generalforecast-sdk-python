@@ -687,11 +687,14 @@ def _entries(models: list[str]) -> list[dict[str, Any]]:
 def _run(
     fake: Fake, experiment: str, number: int, models: list[str], state: str
 ) -> dict[str, Any]:
+    exp = fake.experiments[experiment]
+    setup = {"context_version": exp["context_version"], **{k: exp[k] for k in ("target", "task", "id", "time")},
+             "inputs": list(exp["inputs"]), "holdout": dict(exp["holdout"])}  # fmt: skip
     return {
         "experiment": experiment, "number": number, "state": state, "stale": False,
         "models": [entry(m)["name"] for m in models], "precision": "fast", "metric": "auroc",
         "lower_is_better": False,
-        "held_rows": 6513, "context_rows": 26048, "repeats": 1,
+        "held_rows": 6513, "context_rows": 26048, "repeats": 1, "setup": setup,
         "leaderboard": [dict(e, state="queued", score=None, interval=None) for e in _entries(models)],
         "rows": 0, "credits": 0.0, "usd": 0.0, "created": NOW, "started": None, "finished": None,
         "origin": origin(), "error": None, "url": fake.link(f"experiments/{experiment}?run={number}"),
@@ -746,9 +749,9 @@ def experiments_create(fake: Fake, call: Call) -> Any:
         "types": payload.get("types") or {}, "sql": payload.get("sql"),
         "holdout": payload.get("holdout") or {"kind": "random", "fraction": 0.2},
         "metric": "auroc", "origin": origin(), "created": NOW, "updated": NOW,
-        "url": fake.link(f"experiments/{name}"),
-        "_runs": [_run(fake, name, 1, models, "queued")], "_setup": payload,
+        "url": fake.link(f"experiments/{name}"), "_runs": [], "_setup": payload,
     }  # fmt: skip
+    fake.experiments[name]["_runs"].append(_run(fake, name, 1, models, "queued"))
     out = _experiment_json(fake, name, 1)
     return ok(out)
 
