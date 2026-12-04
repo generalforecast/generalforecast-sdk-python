@@ -33,6 +33,7 @@ import os
 import re
 import shlex
 import sys
+import warnings
 from collections.abc import Callable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -48,7 +49,7 @@ from generalforecast.cli._spec import (
     Usage,
     switch,
 )
-from generalforecast.errors import Error
+from generalforecast.errors import ContextWarning, Error
 
 if TYPE_CHECKING:
     from generalforecast._ops import Say
@@ -81,7 +82,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     as_json = "--json" in early
     try:
-        return _run(argv, out)
+        with warnings.catch_warnings():
+            # Each answer's warnings are printed as `warning:` lines by its view.
+            warnings.simplefilter("ignore", ContextWarning)
+            return _run(argv, out)
     except term.Declined as declined:
         report(out, declined, as_json=as_json)
         return USAGE_EXIT
@@ -305,7 +309,9 @@ def jsonable(value: Any) -> Any:
 
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         return {
-            f.name: jsonable(getattr(value, f.name)) for f in dataclasses.fields(value)
+            f.name: jsonable(getattr(value, f.name))
+            for f in dataclasses.fields(value)
+            if not f.name.startswith("_")
         }
     if isinstance(value, (datetime, date)):
         return value.isoformat()
@@ -317,6 +323,8 @@ def jsonable(value: Any) -> Any:
         return {str(k): jsonable(v) for k, v in value.items()}
     if isinstance(value, (list, tuple, set)):
         return [jsonable(v) for v in value]
+    if isinstance(value, os.PathLike):
+        return os.fspath(value)
     if hasattr(value, "to_pylist"):
         return jsonable(value.to_pylist())
     if hasattr(value, "to_dict") and hasattr(value, "columns"):
@@ -343,10 +351,19 @@ def report(out: term.Output, error: Error, *, as_json: bool) -> None:
     if error.request_id and (not error.recoverable or out.verbose):
         request = f"request {error.request_id}"
         notes = [f"{notes[0]} ({request})"] if notes else [request]
+    bound = getattr(error, "bound", None)
+    if bound:
+        notes.insert(0, bound)
+    hints = [for_cli(error.hint)] if error.hint else []
+    route = getattr(error, "upload_route", None)
+    if route:
+        from generalforecast.errors import upload_text
+
+        hints.append(upload_text(route, cli=True))
     out.error(
         error.message,
         notes=notes,
-        hint=for_cli(error.hint) if error.hint else None,
+        hint=hints,
         tip=getattr(error, "tip", None),
         pointer=getattr(error, "pointer", None),
         failure=not error.recoverable,

@@ -180,11 +180,14 @@ class Client(_Base):
     Credentials resolve in order: `api_key=`, `gf.login()` in this process,
     `GF_API_KEY`, then the credentials file `gf login` writes. `GF_PROJECT`
     and `GF_URL` override the project and server. Requests honour
-    `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. Safe
-    requests are retried `retries` times after a transient failure: a lost
-    connection, a 502, 503 or 504, or a 429 that passes, but not a 429 for
-    a standing limit such as `run_limit_reached`. Use it as a context
-    manager, or call `close`.
+    `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. A
+    refusal is sent again, up to `retries` times, if and only if it carries
+    `Retry-After`, which the service sends on its capacity answers (busy,
+    starting, rate limited); a lost connection is tried again only for a
+    request that may run twice. A prediction part whose final answer is a
+    503 or 504 is sent again under its request id, which the service
+    attaches to the part still running. Use it as a context manager, or
+    call `close`.
     """
 
     def __init__(

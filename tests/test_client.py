@@ -86,18 +86,30 @@ def test_not_logged_in_says_how(env):
     assert error.value.hint == "run gf.login(), or set GF_API_KEY for unattended use"
 
 
-def test_transient_failures_of_safe_requests_are_retried(fake):
+def test_an_answer_is_retried_if_and_only_if_it_carries_retry_after(fake):
+    # A capacity answer carries Retry-After and did no work: any request goes again.
     fake.fail["contexts_list"] = 2
     assert gf.contexts.list() == []
     assert len(fake.calls_to("GET", r".*/contexts")) == 3
     fake.fail["keys_create"] = 1
+    assert gf.keys.create("ci").token
+    assert len(fake.calls_to("POST", r".*/keys")) == 2
+    # A fault carries none, so it is not sent again, even a read.
+    fake.faults["contexts_list"] = 1
     with pytest.raises(gf.Unavailable) as error:
-        gf.keys.create("ci")
-    assert not error.value.recoverable
-    assert len(fake.calls_to("POST", r".*/keys")) == 1
+        gf.contexts.list()
+    assert not error.value.recoverable and error.value.error_class == "fault"
+    assert error.value.retry_after is None
+    assert len(fake.calls_to("GET", r".*/contexts")) == 4
+    # Past the client's retries, the capacity answer is raised with its wait.
+    fake.fail["contexts_list"] = 9
+    with gf.Client(retries=1) as client, pytest.raises(gf.Unavailable) as busy:
+        client.contexts.list()
+    assert busy.value.error_class == "capacity" and busy.value.recoverable
+    assert busy.value.retry_after == 0
 
 
-def test_a_429_is_retried_only_when_it_can_pass(fake):
+def test_a_429_is_retried_only_when_it_carries_retry_after(fake):
     fake.throttle["runs_list"] = ["rate_limited"]
     assert gf.runs.list() == []
     assert len(fake.calls_to("GET", r".*/runs")) == 2
@@ -107,6 +119,7 @@ def test_a_429_is_retried_only_when_it_can_pass(fake):
         with pytest.raises(gf.CapacityExceeded) as error:
             gf.runs.list()
         assert error.value.reason == reason and error.value.limit == 1
+        assert error.value.error_class == "caller"
     assert len(fake.calls_to("GET", r".*/runs")) == 5
 
 
@@ -187,7 +200,7 @@ def test_login_runs_the_device_flow_and_holds_the_token_in_memory(
 def test_a_failed_revoke_on_logout_is_raised_once_the_login_is_forgotten(fake, env):
     env.delenv("GF_API_KEY")
     gf.login()
-    fake.fail["auth_logout"] = 1
+    fake.faults["auth_logout"] = 1
     with pytest.raises(gf.Unavailable):
         gf.logout()
     assert _auth.SESSION is None

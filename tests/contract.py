@@ -22,6 +22,7 @@ from urllib.parse import unquote
 
 import yaml
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import best_match
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
@@ -109,13 +110,21 @@ def _registry() -> Registry:
 
 
 def _problems(schema: dict[str, Any], value: Any) -> list[str]:
+    """How a value departs from a schema; under a `oneOf`, how it departs from the nearest branch."""
     if "$ref" in schema:
         schema = {"$ref": BASE + schema["$ref"]}
     validator = Draft202012Validator(schema, registry=_registry())
-    return [
-        f"{'/'.join(map(str, error.absolute_path)) or 'the body'}: {error.message[:300]}"
-        for error in validator.iter_errors(value)
-    ]
+    found = []
+    for error in validator.iter_errors(value):
+        while error.context:
+            branches: dict[Any, list[Any]] = {}
+            for item in error.context:
+                branches.setdefault(item.relative_schema_path[0], []).append(item)
+            nearest = min(branches.values(), key=len)
+            error = best_match(nearest)
+        where = "/".join(map(str, error.absolute_path)) or "the body"
+        found.append(f"{where}: {error.message[:300]}")
+    return found
 
 
 def _typed(schema: dict[str, Any], value: str) -> Any:

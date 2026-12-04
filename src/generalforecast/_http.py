@@ -21,8 +21,12 @@ Choices the spec leaves open, made here:
 - A context upload declares the table's `digest` beside `format` and
   `bytes`, the engine's `table_digest` of the table, so an unchanged table
   is answered without its bytes.
-- A 429 is retried unless its reason is a standing limit
-  (`STANDING_LIMITS`), which the contract says clients do not retry.
+- One retry rule: an answer is retried if and only if it carries
+  `Retry-After`, which the service sends exactly on its capacity answers
+  (busy, starting, rate limited), whatever the method, since such an answer
+  did no work. A connection that fails before an answer is retried only
+  for a request that may run twice (`Request.safe`). Every try of a request
+  carries the same request id, in the envelope and in `X-GF-Request-ID`.
 """
 
 from __future__ import annotations
@@ -37,6 +41,7 @@ import ssl
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
@@ -55,13 +60,7 @@ AUTH_STATUS = "/v1/auth/status"
 DEFAULT_URL = "https://app.generalforecast.com"
 ARROW = "application/vnd.apache.arrow.stream"
 OCTETS = "application/octet-stream"
-RETRY_STATUSES = frozenset({429, 502, 503, 504})
-# The reasons of a 429 for a limit that lifts only when the caller ends a run
-# or deletes data (the contract's `ErrorCode`): sending the request again
-# cannot pass, so it is not retried.
-STANDING_LIMITS = frozenset(
-    {"run_limit_reached", "quota_exceeded", "snapshot_quota_exceeded"}
-)
+PARQUET = "application/vnd.apache.parquet"
 MAX_RETRY_AFTER = 60.0
 # The most rows one page of a context's or a run's rows holds (the contract's
 # `limit` maximum).
@@ -80,6 +79,13 @@ class Request:
     URL) with no credential. `payload` goes in the envelope, or as plain
     JSON when `envelope` is false; `arrow` sends a table with the envelope
     in its schema metadata; `body` sends bytes as they are.
+
+    `request_id` is the id every try carries, a fresh one when None; a
+    prediction sends a part again under its own to attach to it. With
+    `retry_answers` false a capacity answer is not retried here, for a
+    caller that sends something else instead, as a poll's final answer is
+    followed by sending the prediction again. `raw` keeps a reply's bytes
+    as they are, for a download.
     """
 
     method: str
@@ -98,10 +104,13 @@ class Request:
     retry: bool | None = None
     respond_async: bool = False
     accept: frozenset[int] = frozenset()
+    request_id: str | None = None
+    retry_answers: bool = True
+    raw: bool = False
 
     @property
     def safe(self) -> bool:
-        """Whether a try may be sent again after a transient failure."""
+        """Whether a try whose connection failed, and so may have run, may be sent again."""
         if self.retry is not None:
             return self.retry
         return self.method in ("GET", "PUT", "DELETE")
@@ -109,13 +118,14 @@ class Request:
 
 @dataclass(frozen=True)
 class Reply:
-    """A successful answer: its status, the result, and its headers."""
+    """A successful answer: its status, the result, and its headers; a download's bytes as `content`."""
 
     status: int
     result: Any
     headers: Mapping[str, str]
     request_id: str | None = None
     table: Any = None
+    content: bytes | None = None
 
 
 def _segment(value: str) -> str:
@@ -223,6 +233,22 @@ def contexts_write(name: str, verb: str, payload: Mapping[str, Any]) -> Request:
         name,
         payload=payload,
         retry="write_id" in payload,
+    )
+
+
+def contexts_append_arrow(
+    name: str, payload: Mapping[str, Any], rows: pa.Table
+) -> Request:
+    """Appends rows sent as an Arrow stream, the envelope in its metadata; safe again under its `write_id`."""
+    return Request(
+        "POST",
+        f"/contexts/{_segment(name)}/append",
+        "context",
+        name,
+        payload=payload,
+        arrow=rows,
+        retry=True,
+        headers={"Accept": "application/json"},
     )
 
 
@@ -495,6 +521,52 @@ def predictors_predict(
     )
 
 
+def predictors_batch(name: str, payload: Mapping[str, Any]) -> Request:
+    """Starts a batch job of a predictor's queries; the same request id again answers the batch it made."""
+    return Request(
+        "POST",
+        f"/predictors/{_segment(name)}/batches",
+        "predictor",
+        name,
+        payload=payload,
+        retry=True,
+    )
+
+
+def predictors_batches(name: str) -> Request:
+    """Lists a predictor's batches, newest first."""
+    return Request("GET", f"/predictors/{_segment(name)}/batches", "predictor", name)
+
+
+def predictors_batch_get(name: str, batch: str) -> Request:
+    """Reads a batch: its state, progress, cost, errors and results."""
+    return Request(
+        "GET",
+        f"/predictors/{_segment(name)}/batches/{_segment(batch)}",
+        "predictor",
+        name,
+    )
+
+
+def predictors_batch_cancel(name: str, batch: str) -> Request:
+    """Cancels a batch's chunks still to be answered; cancelling an ended batch changes nothing."""
+    return Request(
+        "POST",
+        f"/predictors/{_segment(name)}/batches/{_segment(batch)}/cancel",
+        "predictor",
+        name,
+        payload={},
+        retry=True,
+    )
+
+
+def batch_results(url: str) -> Request:
+    """Downloads one Parquet part of a done batch's answers: a service path with the credential, else as it is."""
+    if url.startswith("/"):
+        return Request("GET", url, "predictor", "batch", scoped=False, raw=True)
+    return Request("GET", "", url=url, envelope=False, raw=True)
+
+
 def predict(payload: Mapping[str, Any], queries: pa.Table) -> Request:
     """Scores one part of the queries with a model and a context by reference."""
     return Request(
@@ -524,6 +596,7 @@ def prediction_get(location: str) -> Request:
         "prediction",
         prediction,
         headers={"Prefer": f"wait={POLL_WAIT_SECONDS}"},
+        retry_answers=False,
     )
 
 
@@ -813,7 +886,9 @@ class Connection:
         the session from a signed upload URL.
         """
         headers = {
-            "Accept": f"{ARROW}, application/json"
+            "Accept": f"{PARQUET}, application/json"
+            if request.raw
+            else f"{ARROW}, application/json"
             if request.arrow is not None
             else "application/json",
             "User-Agent": self.user_agent,
@@ -910,30 +985,34 @@ def interpret(
     return Reply(status, value, headers, rid)
 
 
-def transient(status: int, content: bytes) -> bool:
-    """Whether a failed reply may pass when its request is sent again.
+def retry_after(headers: Mapping[str, str]) -> float | None:
+    """The seconds an answer's `Retry-After` asks to wait, at most MAX_RETRY_AFTER; None without one.
 
-    A 502, 503 or 504 may; a 429 may unless its reason is a standing limit.
+    The service sends it exactly on its capacity answers, so it is also
+    what says an answer may pass when its request is sent again.
     """
-    if status not in RETRY_STATUSES:
-        return False
-    if status != 429:
-        return True
+    raw = headers.get("retry-after", "").strip()
+    if not raw:
+        return None
     try:
-        error = json.loads(content).get("error")
-    except (ValueError, AttributeError):
-        return True
-    return not isinstance(error, Mapping) or error.get("reason") not in STANDING_LIMITS
-
-
-def _retry_after(headers: Mapping[str, str], attempt: int) -> float:
-    raw = headers.get("retry-after")
-    if raw:
+        seconds = float(raw)
+    except ValueError:
         try:
-            return min(max(float(raw), 0.0), MAX_RETRY_AFTER)
-        except ValueError:
-            pass
+            seconds = parsedate_to_datetime(raw).timestamp() - time.time()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER)
+
+
+def backoff(attempt: int) -> float:
+    """The wait before trying a lost connection again: doubling from half a second, at most 8, jittered."""
     return min(0.5 * 2**attempt, 8.0) * (0.5 + random.random() / 2)
+
+
+def refused(error: Error, headers: Mapping[str, str]) -> Error:
+    """An error with the answer's `Retry-After` kept on it."""
+    error.retry_after = retry_after(headers)
+    return error
 
 
 def _unreachable(error: Exception, url: str, rid: str) -> Error:
@@ -945,8 +1024,38 @@ def _unreachable(error: Exception, url: str, rid: str) -> Error:
     )
 
 
+def answer(
+    request: Request, status: int, headers: Any, content: bytes, rid: str
+) -> Reply:
+    """A reply as a request takes it: a status it accepts as it is, a download's bytes, or `interpret`'s.
+
+    Raises:
+        Error: As `interpret`, with the answer's `Retry-After` kept on it.
+    """
+    if status in request.accept:
+        return Reply(status, None, headers, rid)
+    if request.raw and status < 300:
+        return Reply(status, None, headers, rid, content=content)
+    try:
+        return interpret(status, headers, content, rid)
+    except Error as error:
+        raise refused(error, headers) from None
+
+
+def wait_before_retry(
+    request: Request, attempt: int, retries: int, status: int, headers: Any
+) -> float | None:
+    """The seconds to wait before sending a refused request again, or None to answer now.
+
+    An answer is retried if and only if it carries `Retry-After`.
+    """
+    if attempt >= retries or status < 400 or not request.retry_answers:
+        return None
+    return retry_after(headers)
+
+
 class Transport:
-    """Sends requests in the calling thread, retrying what is safe to retry."""
+    """Sends requests in the calling thread, retrying what the service says to retry."""
 
     def __init__(self, connection: Connection) -> None:
         """Opens an HTTP client that honours HTTPS_PROXY unless `trust_env` is false."""
@@ -968,14 +1077,15 @@ class Transport:
         self._client.close()
 
     def send(self, request: Request) -> Reply:
-        """Sends one request, again after a transient failure when it is safe to."""
+        """Sends one request: again after a capacity answer, or a lost connection when it may run twice."""
         import httpx
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        rid = request_id()
-        attempts = self.connection.retries + 1 if request.safe else 1
-        for attempt in range(attempts):
+        rid = request.request_id or request_id()
+        retries = self.connection.retries
+        attempt = 0
+        while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
             try:
                 response = self._client.request(
@@ -983,26 +1093,26 @@ class Transport:
                 )
             except httpx.TransportError as error:
                 LOG.debug("%s %s failed: %s", method, url, error)
-                if attempt + 1 < attempts:
-                    self.sleep(_retry_after({}, attempt))
+                if request.safe and attempt < retries:
+                    self.sleep(backoff(attempt))
+                    attempt += 1
                     continue
                 raise _unreachable(error, url, rid) from None
             LOG.debug("%s %s %s %s", method, url, response.status_code, rid)
-            if attempt + 1 < attempts and transient(
-                response.status_code, response.content
-            ):
-                self.sleep(_retry_after(response.headers, attempt))
-                continue
-            if response.status_code in request.accept:
-                return Reply(response.status_code, None, response.headers, rid)
-            return interpret(
-                response.status_code, response.headers, response.content, rid
+            wait = wait_before_retry(
+                request, attempt, retries, response.status_code, response.headers
             )
-        raise AssertionError("unreachable")
+            if wait is not None:
+                self.sleep(wait)
+                attempt += 1
+                continue
+            return answer(
+                request, response.status_code, response.headers, response.content, rid
+            )
 
 
 class AsyncTransport:
-    """Sends requests on an event loop, retrying what is safe to retry."""
+    """Sends requests on an event loop, retrying what the service says to retry."""
 
     def __init__(self, connection: Connection) -> None:
         """Opens an async HTTP client that honours HTTPS_PROXY unless `trust_env` is false."""
@@ -1024,32 +1134,33 @@ class AsyncTransport:
         await self._client.aclose()
 
     async def send(self, request: Request) -> Reply:
-        """Sends one request, again after a transient failure when it is safe to."""
+        """Sends one request: again after a capacity answer, or a lost connection when it may run twice."""
         import httpx
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        rid = request_id()
-        attempts = self.connection.retries + 1 if request.safe else 1
-        for attempt in range(attempts):
+        rid = request.request_id or request_id()
+        retries = self.connection.retries
+        attempt = 0
+        while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
             try:
                 response = await self._client.request(
                     method, url, headers=headers, content=body, params=params
                 )
             except httpx.TransportError as error:
-                if attempt + 1 < attempts:
-                    await self.sleep(_retry_after({}, attempt))
+                if request.safe and attempt < retries:
+                    await self.sleep(backoff(attempt))
+                    attempt += 1
                     continue
                 raise _unreachable(error, url, rid) from None
-            if attempt + 1 < attempts and transient(
-                response.status_code, response.content
-            ):
-                await self.sleep(_retry_after(response.headers, attempt))
-                continue
-            if response.status_code in request.accept:
-                return Reply(response.status_code, None, response.headers, rid)
-            return interpret(
-                response.status_code, response.headers, response.content, rid
+            wait = wait_before_retry(
+                request, attempt, retries, response.status_code, response.headers
             )
-        raise AssertionError("unreachable")
+            if wait is not None:
+                await self.sleep(wait)
+                attempt += 1
+                continue
+            return answer(
+                request, response.status_code, response.headers, response.content, rid
+            )

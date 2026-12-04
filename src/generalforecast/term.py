@@ -800,7 +800,7 @@ class Output:
         message: str,
         *,
         notes: Sequence[str] = (),
-        hint: str | None = None,
+        hint: str | Sequence[str] | None = None,
         tip: str | None = None,
         pointer: Pointer | None = None,
         failure: bool = False,
@@ -826,7 +826,13 @@ class Output:
                 "error",
                 "",
                 notes=[self._fold("note", note) for note in notes],
-                help=[self._fold("help", text or "") for text in (tip, hint)],
+                help=[
+                    self._fold("help", text or "")
+                    for text in (
+                        tip,
+                        *([hint] if isinstance(hint, str) else hint or ()),
+                    )
+                ],
                 style=styled,
             )[1:]
         )

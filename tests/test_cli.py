@@ -27,7 +27,8 @@ experiments create; experiments estimate; experiments run; experiments update; e
 experiments wait; experiments list; experiments cancel; experiments predictions; experiments slices;
 experiments delete
 predictors create; predictors update; predictors get; predictors list; predictors revisions;
-predictors predict; predictors promote; predictors rollback; predictors logs; predictors delete
+predictors predict; predictors promote; predictors rollback; predictors logs; predictors delete;
+predictors batch; predictors batches; predictors get-batch; predictors wait-batch; predictors cancel-batch
 sources list; sources get; sources test; sources create; sources tables; sources preview; sources delete
 keys list; keys create; keys rotate; keys revoke; keys delete
 snapshots create; snapshots stream; snapshots create-synthetic; snapshots synthetic; snapshots list;

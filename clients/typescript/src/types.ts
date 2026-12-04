@@ -63,18 +63,26 @@ export interface Envelope {
 }
 
 /**
- * ValidationError 422, NotFound 404, Unauthorized 401, CapacityExceeded 422,
- * ModelNotReady 503 (a model, or the runtime or pool serving it, is still loading,
- * starting or compiling), Internal 500, Conflict 409 (a compare-and-swap on a stale
+ * ValidationError 422, NotFound 404, Unauthorized 401 or 403, CapacityExceeded 413 (a
+ * request body past one request's bytes), 422 (a request past a model's or the policy's
+ * limit) or 429 (a quota or a rate), ModelNotReady 503 (a model, or the pool serving
+ * it, is loading, starting or out of room for the call now), Internal 500, 502 or 504
+ * (the service failed or did not finish), Conflict 409 (a compare-and-swap on a stale
  * generation), Unsupported 501 (an operation this server does not offer, such as a
  * hosted route on gf serve), PaymentRequired 402 (the workspace's plan or credit does
  * not cover the request), AmbiguousReference 422 (a short model name whose task nothing
- * decides: pass `task`, or the full id), Unavailable 503 or 504 (a service the request
- * needs, such as a database, storage or a control plane, is down for now or did not
- * answer in time). Every 503 carries `Retry-After`, and a client may retry it, as it
- * may a 504. A code the server raises that is not in this enum is sent as the enum code
- * it folds into, with the code itself, in snake case, as `reason`:
- * `CredentialUnavailable` 503 is `Unavailable` with reason `credential_unavailable`.
+ * decides: pass `task`, or the full id), Unavailable 503 (a service the request needs,
+ * such as a database, storage or a control plane, is down for now) or 504 (it did not
+ * answer in time). Every error has a `class`, which says who acts on it: `caller` (the
+ * request must change; a retry gets the same answer), `capacity` (the service is busy
+ * or starting; wait `Retry-After` and send the same request again) or `fault` (the
+ * service failed; report it with the request id). An answer carries `Retry-After` if
+ * and only if its class is `capacity`, so a client retries exactly those. A code the
+ * server raises that is not in this enum is sent as the enum code it folds into, with
+ * the code itself, in snake case, as `reason`: `CredentialUnavailable` 503 is
+ * `Unavailable` with reason `credential_unavailable`. `x-reasons` lists every code a
+ * General Forecast service raises, with the enum code it is sent as, its status, its
+ * class and what it means; it is the one table every service and client folds codes by.
  * Hosted fine-tuning's gates, with their `reason`: `PaymentRequired` 402
  * `plan_required` (fine-tuning, and the resumable uploads and synthetic batches that
  * feed it, need a Pro or Enterprise plan) and `credits_exhausted` (an enforced
@@ -83,29 +91,39 @@ export interface Envelope {
  * `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
  * running as it may), `quota_exceeded` (the project's training data would pass its
  * quota) and `snapshot_quota_exceeded`. Those three 429s carry `limit` and `actual`,
- * and lift only when the caller ends a run or deletes data, so clients do not retry
- * them; a 429 `rate_limited` passes on its own and may be retried. A run's create is
- * refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
- * queued or running) or `base_mismatch` (the fine-tune's versions train from another
- * base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
- * base).
+ * are of class `caller` and lift only when the caller ends a run or deletes data; a 429
+ * `rate_limited` is of class `capacity`, passes on its own and carries `Retry-After`. A
+ * run's create is refused with `Conflict` 409 `run_active` (another run of the
+ * fine-tune is still queued or running) or `base_mismatch` (the fine-tune's versions
+ * train from another base), and with `ValidationError` 422 `base_is_fine_tune` (a
+ * fine-tune sent as the base).
  */
 export const ERROR_CODES = ["ValidationError", "NotFound", "Unauthorized", "CapacityExceeded", "ModelNotReady", "Internal", "Conflict", "Unsupported", "PaymentRequired", "AmbiguousReference", "Unavailable"] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
 /**
- * `param` names the payload field (`target`, `inputs.plan`, `queries`); every limit
- * error carries `limit` and `actual` and names the model in `message`. The request id
- * is in the envelope.
+ * `param` names the payload field (`target`, `inputs.plan`, `queries`). `class` says
+ * who acts on the error (see `ErrorCode`). The request id is in the envelope. A request
+ * past a limit is one record, the same from every service: `CapacityExceeded` of class
+ * `caller` with `limit`, `actual`, what they count (`unit`), the model whose limit it
+ * is (`model`, unless the limit is the service's, such as a request body's bytes), what
+ * to do instead (`hint`) and, where uploading the table is the way past the limit,
+ * where it goes (`upload_route`). Its status is 413 for a request body past one
+ * request's bytes (reason `body_too_large`), 422 for a request past a model's or the
+ * policy's limit, and 429 for a quota that lifts when the caller acts.
  */
 export interface ApiError {
   code: ErrorCode;
   message: string;
+  class?: "caller" | "capacity" | "fault";
   reason?: string;
   param?: string;
   hint?: string;
   limit?: number;
   actual?: number;
+  unit?: "rows" | "cells" | "columns" | "bytes" | "items";
+  model?: string;
+  upload_route?: string;
 }
 
 export interface ErrorReply extends Envelope {
@@ -138,9 +156,13 @@ export type ColumnType = "number" | "category" | "text" | "boolean" | "date" | "
 
 /**
  * which context rows a query sees; fractions below 1 are of the model's row cap,
- * integers are rows; `core: null` is the whole table
+ * integers are rows; `core: null` is the whole table. `strategy: exact`, alone, reads
+ * every context row or refuses the call (`CapacityExceeded`, `unit: rows`) where the
+ * context is past the rows the model reads whole: never a core or retrieved rows, nor a
+ * smaller retry after the device runs out of memory
  */
 export interface Selection {
+  strategy?: "exact";
   core?: number | null;
   neighbors?: number;
   kind?: "stratified" | "random";
@@ -153,6 +175,16 @@ export interface Selection {
  * column, else the family's only task
  */
 export type ModelField = ModelId | ModelName;
+
+/**
+ * what a call's float32 matrix multiplies run at. `fast` lets them take TensorFloat-32
+ * where the GPU has it; `exact` keeps them float32 and is priced higher. `fast_half` is
+ * experimental, priced as `fast` and kept for measuring alone: fast's matrix multiplies
+ * with half-precision attention (float16 cuDNN on a GPU). It becomes `fast` or goes
+ * once measured. A context is fit and encoded apart at each, so an answer at one never
+ * reads what another computed. A result says the precision it ran at.
+ */
+export type Precision = "fast" | "exact" | "fast_half";
 
 /** a context the service holds by its digest */
 export interface SnapshotReference {
@@ -184,6 +216,7 @@ export interface Manifest {
   quantiles?: number[];
   outputs?: Array<"label" | "value" | "probabilities" | "quantiles">;
   selection?: Selection;
+  precision?: Precision;
   context: Row[] | SnapshotReference;
   queries: Row[];
 }
@@ -236,13 +269,14 @@ export interface ManifestRequest extends Envelope {
 export type AsOfRequest = string | number;
 
 /**
- * a predictor's payload: the queries, `as_of` for a live context, and `context` for a
- * predictor whose lock takes its context with each request, which only gf serve serves.
- * The environment is the route's `?env=`.
+ * a predictor's payload: the queries, `as_of` for a live context, `precision`, and
+ * `context` for a predictor whose lock takes its context with each request, which only
+ * gf serve serves. The environment is the route's `?env=`.
  */
 export interface Queries {
   queries: Row[];
   as_of?: AsOfRequest;
+  precision?: Precision;
   context?: Row[];
 }
 
@@ -258,12 +292,30 @@ export type ContextKind = "snapshot" | "request" | "live";
  */
 export type AsOf = string | null;
 
+/** the rows each query read, `rows` where it read every one */
+export type ReadRows = number;
+
+/**
+ * how each query's rows were drawn: `whole`, a `core` every query shares, or per query
+ * a core and its nearest rows (`retrieved`)
+ */
+export type ReadHow = "whole" | "core" | "retrieved";
+
+/**
+ * why `read` is fewer than `rows`: the context is past the rows the model reads whole
+ * (`whole_limit`), the call ran out of device memory and was retried with a smaller
+ * retrieved context per query (`device_fallback`), or its selection declared a core or
+ * neighbors (`selection`); null where it read every row
+ */
+export type ReadWhy = "whole_limit" | "device_fallback" | "selection" | null;
+
 /**
  * the context a prediction actually used, the same shape from gf serve and the hosted
  * platform. `source` is the context's kind; `name` names a live context; `version` is a
  * live context's accepted sequence; `digest` is a snapshot's content digest; `rows`
- * counts the rows read; `as_of` is the instant a live context was read as of. Each
- * field a source does not have is null.
+ * counts the context's rows; `as_of` is the instant a live context was read as of. Each
+ * field a source does not have is null. `rows`, `read`, `how` and `why` are the call's
+ * `Reading`.
  */
 export interface ContextInfo {
   source: ContextKind;
@@ -275,6 +327,22 @@ export interface ContextInfo {
   used?: "exact" | "retrieved";
   core?: number | null;
   cells?: number;
+  read?: ReadRows;
+  how?: ReadHow;
+  why?: ReadWhy;
+}
+
+/**
+ * how much of its context a call read, the one record of it: an answer's `context`
+ * carries these fields, and gf-server's `context` event and the telemetry API's
+ * `TelemetryContext` carry the same names and types. `rows` is the context's rows;
+ * `read` those each query read; `how` they were drawn; `why` they are fewer.
+ */
+export interface Reading {
+  rows: number;
+  read: ReadRows;
+  how: ReadHow;
+  why: ReadWhy;
 }
 
 /**
@@ -293,6 +361,7 @@ export interface Prediction {
 export interface Result {
   model: ModelId;
   task: Task;
+  precision: Precision;
   context: ContextInfo;
   predictor?: Name | null;
   revision?: number | null;
@@ -301,6 +370,7 @@ export interface Result {
   usage?: Usage;
   timing?: Timing;
   notes?: string[];
+  warnings?: string[];
 }
 
 export interface ResultReply extends Envelope {
@@ -326,14 +396,59 @@ export interface PredictionAccepted extends Envelope {
 }
 
 /**
- * the context sizes a model was trained and measured to, its own as its catalog entry
- * gives them: a call past them is admitted by the device's memory and carries a note.
- * No count of queries is a limit: a call's queries are decoded in as many model calls
- * as the device needs, which `timing.calls` counts
+ * the most rows one step of a model reads at a table of up to `width` model features
+ */
+export interface StepRows {
+  width: number;
+  rows: number;
+}
+
+/** what a stored context a predictor deploys on may hold */
+export interface AcceptLimits {
+  rows: number;
+  columns: number;
+  cells: number;
+  bytes: number;
+}
+
+/** a bound in rows and in cells, rows times model features; both hold */
+export interface Extent {
+  rows: number;
+  cells: number;
+}
+
+/** what one request carries */
+export interface TransportLimits {
+  bytes: number;
+  json_bytes: number;
+  json_values: number;
+  query_rows: number;
+}
+
+/**
+ * what a context may hold and how a model reads it, the one block the plane, gf serve
+ * and gf-server report from the model catalog, each bound in rows and in cells (rows
+ * times model features), from the model's cache on the pool's GPU. `accept` is what a
+ * stored context a predictor deploys on may hold; `whole` what a predictor's context
+ * reads whole on the device, encoded once when its revision publishes (also
+ * `context_rows`); `inline` what a call's own context holds, encoded in the call. Past
+ * `whole` a stored context is read by `beyond`, a shared stratified core or retrieved
+ * rows per query, and is never refused; an exact selection refuses it instead. `steps`
+ * is the rows one step of the encode maps at each grid width, widest last. `transport`
+ * is what one request carries. A forecaster has `accept` and `transport` alone. A call
+ * or upload past any of it is refused with `CapacityExceeded`, the limit, what was
+ * sent, what they count and what to do instead
  */
 export interface Limits {
   context_rows: number;
   inputs: number;
+  steps?: StepRows[];
+  retrieved_rows?: number;
+  accept: AcceptLimits;
+  whole?: Extent;
+  inline?: Extent;
+  beyond?: "retrieval";
+  transport: TransportLimits;
 }
 
 /** a compiled program's shape */
@@ -1560,6 +1675,7 @@ export interface Resolved {
   context_rows?: number | null;
   inputs: string[];
   types: Record<string, ColumnType>;
+  warnings?: string[];
 }
 
 /** an immutable spec with what it resolved to; the plane keeps its lock beside it */
@@ -2811,6 +2927,7 @@ export interface ExperimentCreate {
   holdout?: Holdout;
   sql?: string;
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 
@@ -2844,6 +2961,124 @@ export interface Entry {
   error: string | null;
 }
 
+export type BatchId = string;
+
+/** a ready snapshot of the project, by name */
+export interface BatchSnapshotQueries {
+  snapshot: Name;
+}
+
+/** a snapshot context's version, the latest when `version` is left out */
+export interface BatchContextQueries {
+  context: Name;
+  version?: number;
+}
+
+/**
+ * `queries` is the table of queries, as `predict` takes them, one a row. `key` is its
+ * column of query ids, unique and never empty, which the results are keyed and ordered
+ * by; left out, each query's row number, as `row`. `env` is the environment whose
+ * revision scores it.
+ */
+export interface BatchCreate {
+  queries: BatchSnapshotQueries | BatchContextQueries;
+  key?: string;
+  env?: Name;
+  precision?: Precision;
+}
+
+export interface BatchCreateRequest extends Envelope {
+  payload: BatchCreate;
+}
+
+/** the queries as the batch was given them, with their rows */
+export interface BatchSource {
+  snapshot?: Name;
+  context?: Name;
+  version?: number;
+  rows: number;
+}
+
+/**
+ * the chunks answered, in flight, and in all; `total` is null while the batch is
+ * planned
+ */
+export interface BatchChunks {
+  done: number;
+  running: number;
+  total: number | null;
+}
+
+export interface BatchRows {
+  done: number;
+  total: number;
+}
+
+export interface BatchProgress {
+  chunks: BatchChunks;
+  rows: BatchRows;
+}
+
+/** what the batch's answered chunks were metered */
+export interface BatchCost {
+  credits: number;
+  usd: number;
+}
+
+/** a chunk's latest failure, the tries it has taken, and the queries it holds */
+export interface BatchChunkError {
+  chunk: number;
+  rows: number;
+  attempts: number;
+  code: ErrorCode;
+  message: string;
+  reason?: string;
+  hint?: string;
+  param?: string;
+}
+
+/**
+ * one Parquet part of a done batch's answers, downloaded from `url` with the same key
+ */
+export interface BatchPart {
+  part: number;
+  rows: number;
+  bytes: number;
+  url: string;
+}
+
+/** a batch job of a predictor's queries */
+export interface Batch {
+  id: BatchId;
+  predictor: Name;
+  environment: Name;
+  state: "planning" | "running" | "assembling" | "done" | "failed" | "cancelled";
+  queries: BatchSource;
+  key: string;
+  precision: Precision;
+  progress: BatchProgress;
+  cost: BatchCost;
+  errors: BatchChunkError[];
+  error: ApiError | null;
+  results: BatchPart[];
+  created: string;
+  finished: string | null;
+  expires: string | null;
+  origin: Origin | null;
+}
+
+export interface BatchReply extends Envelope {
+  result: Batch;
+}
+
+export interface BatchList {
+  batches: Batch[];
+}
+
+export interface BatchListReply extends Envelope {
+  result: BatchList;
+}
+
 /**
  * a run: its models scored on the held-out rows, best first; it pins the context
  * digest, setup digest and model digests, and is `stale` once the setup moved
@@ -2854,6 +3089,7 @@ export interface ExperimentRun {
   state: "queued" | "running" | "finished" | "failed" | "cancelled";
   stale: boolean;
   models: ModelId[];
+  precision: Precision;
   metric: string;
   lower_is_better: boolean;
   held_rows: number;
@@ -2925,6 +3161,7 @@ export interface ExperimentList {
 
 export interface ExperimentRunCreate {
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 
@@ -2948,6 +3185,200 @@ export interface Slice {
 
 export interface SliceList {
   slices: Slice[];
+}
+
+/** one phase of a request or a model's run, in seconds since its origin */
+export interface TelemetrySpan {
+  stage: "start" | "queue" | "load" | "encode" | "decode";
+  phase: string;
+  from: number;
+  to: number;
+  ongoing: boolean;
+}
+
+/**
+ * how a request's context was read, its `Reading`, and whether its encode was a hit
+ */
+export interface TelemetryContext {
+  rows: number;
+  read: ReadRows;
+  how: ReadHow;
+  why: ReadWhy;
+  encode: string | null;
+}
+
+/**
+ * the container that served a request: its GPUs, how it started and how the context was
+ * read
+ */
+export interface TelemetryContainer {
+  id: string | null;
+  gpu: string | null;
+  gpus: number | null;
+  start: string | null;
+  snapshot: string | null;
+  snapshot_seconds: number | null;
+  ready_at: number | null;
+  context: TelemetryContext | null;
+  first_rows: number | null;
+}
+
+/**
+ * why a gfir model's calls ran on XLA: not_built (no gfir compile in the store), arena
+ * (past its arena), schedule (gfir could not schedule it), devices (arguments on
+ * several devices), unavailable (no gfir on the machine), not_loaded (no gfir program
+ * loaded) or failed
+ */
+export type FallbackCode = "not_built" | "arena" | "schedule" | "devices" | "unavailable" | "not_loaded" | "failed";
+
+/**
+ * one stage's calls by the backend that ran them: gfir, xla, or mixed where some ran on
+ * each, and why a gfir model's ran on XLA
+ */
+export interface TelemetryBackend {
+  backend: "gfir" | "xla" | "mixed";
+  gfir_calls: number;
+  xla_calls: number;
+  why: FallbackCode[];
+}
+
+/**
+ * which backend ran each stage of a request's calls, or a run model's, by the stage's
+ * name in the engine (fit, encode, decode and others); empty where the engine said none
+ */
+export type TelemetryBackends = Record<string, TelemetryBackend>;
+
+/**
+ * one event of a run or a request, in seconds since its origin; docs/telemetry.md in
+ * gfi names each
+ */
+export interface TelemetryEvent {
+  id: number;
+  at: number;
+  level: "info" | "warn";
+  source: "plane" | "modal" | "gf-server" | "engine";
+  event: string;
+  model: string | null;
+  container: string | null;
+  request_id: string | null;
+  message: string;
+}
+
+/** one held-out row a model answered: its id, its answer and its truth */
+export interface LatestAnswer {
+  id: string | number | boolean | null;
+  label: string | number | boolean | null;
+  probabilities: Record<string, number> | null;
+  actual: string | number | boolean | null;
+  at: number | null;
+}
+
+/**
+ * the answers so far by their positive class's probability, in twentieths from 0 to 1
+ */
+export interface ProbabilityHistogram {
+  class: string | number | boolean | null;
+  counts: number[];
+}
+
+/** one model of a run: its rows, its stages and the container that served it */
+export interface ModelTelemetry {
+  model: ModelField;
+  short: string | null;
+  state: string;
+  rows: number;
+  total: number;
+  stage: string | null;
+  container: TelemetryContainer | null;
+  stages: TelemetrySpan[];
+  phases: Record<string, number>;
+  stage_seconds: Record<string, number>;
+  first_rows: number | null;
+  backends: TelemetryBackends;
+  seconds: number | null;
+  latest?: LatestAnswer[];
+  histogram?: ProbabilityHistogram | null;
+}
+
+export interface RunTelemetry {
+  number: number;
+  state: string;
+  started: number | null;
+  now: number;
+  elapsed_seconds: number;
+  held_rows: number;
+  models: ModelTelemetry[];
+  events: TelemetryEvent[];
+  next: string;
+}
+
+/** one request as the recent requests list it */
+export interface RequestSummary {
+  request_id: string;
+  environment: string | null;
+  revision: number | null;
+  model: string | null;
+  received: number;
+  status: "answering" | "answered" | "failed";
+  code: string | null;
+  rows: number | null;
+  start: string | null;
+  context_encode: string | null;
+  container: string | null;
+  gpu: string | null;
+  gpus: number | null;
+  first_row_seconds: number | null;
+  latency_seconds: number | null;
+  turned_away: number;
+  seconds: number | null;
+}
+
+export interface RequestsToday {
+  day: string;
+  requests: number;
+  warm_p50_seconds: number | null;
+  cold_p50_seconds: number | null;
+  cold_starts: number;
+  containers: number;
+  containers_state: string | null;
+  recent: RequestSummary[];
+}
+
+/**
+ * one row of a request's answer, as the answer holds it, and when it came in seconds
+ * since the request
+ */
+export interface RowBack {
+  row: Record<string, unknown>;
+  at: number | null;
+}
+
+export interface RequestTelemetry {
+  request_id: string;
+  kind: "predictor" | "experiment";
+  subject: string;
+  environment: string | null;
+  revision: number | null;
+  model: string | null;
+  received: number;
+  status: "answering" | "answered" | "failed";
+  code: string | null;
+  rows: number | null;
+  rows_done: number;
+  start: string | null;
+  context_encode: string | null;
+  container: TelemetryContainer;
+  backends: TelemetryBackends;
+  gpu: string | null;
+  gpus: number | null;
+  first_row_seconds: number | null;
+  latency_seconds: number | null;
+  turned_away: number;
+  seconds: number | null;
+  stage: string | null;
+  stages: TelemetrySpan[];
+  events: TelemetryEvent[];
+  rows_back: RowBack[] | null;
 }
 
 /** the held-out rows with one model's predictions beside them */
@@ -3004,6 +3435,7 @@ export interface Deploy {
   env: Name;
   action: "created" | "updated" | "unchanged";
   changes: Change[];
+  warnings?: string[];
   revision: Revision;
   environment: Environment | null;
 }
@@ -3030,6 +3462,7 @@ export interface EstimateQuery {
   context_rows: number;
   queries: number;
   inputs?: number;
+  precision?: Precision;
 }
 
 export interface SourceCreate {
@@ -3137,6 +3570,18 @@ export interface SliceListReply extends Envelope {
   result: SliceList;
 }
 
+export interface RunTelemetryReply extends Envelope {
+  result: RunTelemetry;
+}
+
+export interface RequestsTodayReply extends Envelope {
+  result: RequestsToday;
+}
+
+export interface RequestTelemetryReply extends Envelope {
+  result: RequestTelemetry;
+}
+
 export interface HeldRowsReply extends Envelope {
   result: HeldRows;
 }
@@ -3220,6 +3665,8 @@ export const ROUTES = {
   "environments.metrics": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/metrics", request: "null", reply: "MetricsReply", body: null },
   "environments.logs": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs", request: "null", reply: "LogsReply", body: null },
   "environments.logs.histogram": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs/histogram", request: "null", reply: "LogHistogramReply", body: null },
+  "environments.requests": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests", request: "null", reply: "RequestsTodayReply", body: null },
+  "environments.request": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests/{request_id}", request: "null", reply: "RequestTelemetryReply", body: null },
   "predictors.delete": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/delete", request: "EmptyRequest", reply: "PredictorDeletedReply", body: "application/json" },
   "contexts.list": { method: "GET", path: "/v1/projects/{project}/contexts", request: "null", reply: "ContextListReply", body: null },
   "contexts.create": { method: "POST", path: "/v1/projects/{project}/contexts", request: "ContextCreateRequest", reply: "ContextReply", body: "application/json" },
@@ -3243,6 +3690,7 @@ export const ROUTES = {
   "experiments.cancel": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
   "experiments.rows": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
   "experiments.slices": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/slices", request: "null", reply: "SliceListReply", body: null },
+  "experiments.telemetry": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/telemetry", request: "null", reply: "RunTelemetryReply", body: null },
   "experiments.delete": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "experiments.code": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/code", request: "null", reply: "CodeReply", body: null },
   "predictors.list": { method: "GET", path: "/v1/projects/{project}/predictors", request: "null", reply: "PredictorInfoListReply", body: null },
@@ -3253,6 +3701,10 @@ export const ROUTES = {
   "revisions.list": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/revisions", request: "null", reply: "RevisionListReply", body: null },
   "revisions.get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/revisions/{number}", request: "null", reply: "RevisionReply", body: null },
   "predictors.code": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/code", request: "null", reply: "CodeReply", body: null },
+  "predictors.batch": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/batches", request: "BatchCreateRequest", reply: "BatchReply", body: "application/json" },
+  "predictors.batches": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/batches", request: "null", reply: "BatchListReply", body: null },
+  "predictors.batch_get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/batches/{batch}", request: "null", reply: "BatchReply", body: null },
+  "predictors.batch_cancel": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/batches/{batch}/cancel", request: "EmptyRequest", reply: "BatchReply", body: "application/json" },
   "estimate": { method: "POST", path: "/v1/projects/{project}/estimate", request: "EstimateQueryRequest", reply: "EstimateReply", body: "application/json" },
   "sources.list": { method: "GET", path: "/v1/projects/{project}/sources", request: "null", reply: "SourceListReply", body: null },
   "sources.create": { method: "POST", path: "/v1/projects/{project}/sources", request: "SourceCreateRequest", reply: "SourceReply", body: "application/json" },

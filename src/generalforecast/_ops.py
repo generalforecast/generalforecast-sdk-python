@@ -19,6 +19,7 @@ import os
 import re
 import socket
 import time
+import warnings
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
@@ -27,6 +28,8 @@ from typing import Any
 from generalforecast import _data, _http
 from generalforecast.errors import (
     AmbiguousReference,
+    Conflict,
+    ContextWarning,
     Error,
     InvalidInput,
     NotFound,
@@ -41,6 +44,7 @@ from generalforecast.types import (
     SOURCE_KINDS,
     STANDARD_PERMISSIONS,
     TASKS,
+    Batch,
     Context,
     ContextUse,
     Deploy,
@@ -449,7 +453,7 @@ def context_create(
         )
         found = load(Context, reply.result)
         if rows is not None and rows.num_rows:
-            yield from _write(state, name, "append", _records(rows), None, {})
+            yield from _append(state, name, rows, None)
             reply = yield _http.contexts_get(name)
             found = load(Context, reply.result)
         return found
@@ -611,15 +615,11 @@ def context_refresh(
     return (yield from _settle(load(Context, reply.result), wait, "Refreshing", poll))
 
 
-def _records(rows: Any) -> list[dict[str, Any]]:
-    return [_jsonable(row) for row in rows.to_pylist()]
-
-
 JSON_PART_VALUES = 60_000
 # The room a write's envelope takes in its request body beside its items.
 ENVELOPE_BYTES = 4096
 # The rows or labels one write to a live context carries at most, as the contract has it.
-WRITE_ITEMS = 100
+WRITE_ITEMS = 10_000
 
 
 def json_parts(
@@ -672,13 +672,38 @@ def _write(
     return WriteReceipt(name, total, base, sequence)
 
 
+def _append(state: State, name: str, data: Any, key: str | None) -> Op:
+    """Appends rows as Arrow streams of at most WRITE_ITEMS rows and one request's bytes each.
+
+    Each part is a write of its own id, `key` or a fresh one, numbered
+    when there are several, so sending a part again adds its rows once.
+    """
+    rows = _data.normalized(_data.table(data))
+    if not rows.num_rows:
+        raise InvalidInput("there are no rows to append", param="data")
+    base = key or f"append-{os.urandom(8).hex()}"
+    limits = yield from upload_limits(state)
+    parts = _data.split(
+        rows, max_bytes=limits.snapshot_bytes - ENVELOPE_BYTES, max_rows=WRITE_ITEMS
+    )
+    total = sequence = 0
+    for index, part in enumerate(parts):
+        write_id = base if len(parts) == 1 else f"{base}-{index + 1}"
+        if len(parts) > 1:
+            yield Say(f"Appending to {name}  part {index + 1} of {len(parts)}")
+        reply = yield _http.contexts_append_arrow(name, {"write_id": write_id}, part)
+        result = reply.result or {}
+        total += int(result.get("rows") or part.num_rows)
+        sequence = int(result.get("sequence") or sequence)
+    return WriteReceipt(name, total, base, sequence)
+
+
 def context_append(
     state: State, context: Any, data: Any, *, idempotency_key: str | None = None
 ) -> Op:
-    """Appends rows to an API-fed live context."""
+    """Appends rows to an API-fed live context, sent as Arrow."""
     name = name_of(context, "context")
-    rows = _records(_data.table(data))
-    return (yield from _write(state, name, "append", rows, idempotency_key, {}))
+    return (yield from _append(state, name, data, idempotency_key))
 
 
 def context_label(
@@ -1065,6 +1090,7 @@ def _deployed(
     deploy: Deploy, wait: bool, timeout: float | None, poll: float | None = None
 ) -> Op:
     yield Reached(deploy)
+    warn(deploy.warnings)
     if not wait or deploy.action == "unchanged":
         return deploy
     number = deploy.revision.number if deploy.revision else None
@@ -1179,11 +1205,60 @@ WAITING = {
 }
 
 
+# How many times a prediction part is sent again, under its request id, after
+# a poll's final answer says sending it again may pass: one with Retry-After,
+# or a 503 or 504 (the service restarted, or the part ran past its deadline).
+# The service attaches a part still running to its earlier try, and starts
+# afresh only one whose final answer was such a failure.
+RESENDS = 3
+RESEND_STATUSES = (503, 504)
+
+
+def warn(texts: Sequence[str]) -> None:
+    """Raises each of an answer's warnings as a `ContextWarning`."""
+    for text in texts:
+        warnings.warn(text, ContextWarning, stacklevel=4)
+
+
+class _Resend(Exception):
+    """A poll's final answer after which the part is sent again."""
+
+    def __init__(self, error: Error) -> None:
+        super().__init__(error.message)
+        self.error = error
+
+
 def _answered(request: _http.Request, label: str, log: str) -> Op:
     """Sends a prediction part and follows a 202 until it is answered.
 
+    Every try carries the part's one request id. A poll's final answer
+    that may pass when sent again sends the part again, at most RESENDS
+    times, rather than polling the answer the service keeps.
+    """
+    if request.request_id is None:
+        request = replace(request, request_id=_http.request_id())
+    resends = 0
+    while True:
+        try:
+            return (yield from _followed(request, label, log))
+        except _Resend as resend:
+            error = resend.error
+            if resends >= RESENDS:
+                raise error from None
+            resends += 1
+            yield Say(f"{label}  sending again after {error.code}", log=log)
+            wait = error.retry_after
+            yield Sleep(wait if wait is not None else _poll(resends))
+
+
+def _followed(request: _http.Request, label: str, log: str) -> Op:
+    """Sends a part once and polls it until it is answered.
+
     The service's Retry-After counts from when it answered; a call or poll
     that waited on the service for that long already polls again at once.
+
+    Raises:
+        _Resend: For a poll's final answer after which the part may pass.
     """
     began = time.monotonic()
     reply = yield request
@@ -1200,7 +1275,12 @@ def _answered(request: _http.Request, label: str, log: str) -> Op:
         if not location:
             raise InvalidInput("the service accepted a prediction without saying where")
         began = time.monotonic()
-        reply = yield _http.prediction_get(location)
+        try:
+            reply = yield _http.prediction_get(location)
+        except Error as error:
+            if error.retry_after is not None or error.status in RESEND_STATUSES:
+                raise _Resend(error) from None
+            raise
     return reply
 
 
@@ -1265,6 +1345,7 @@ def predictions_of(reply: _http.Reply) -> Predictions:
         context=load(ContextUse, context) if isinstance(context, Mapping) else None,
         notes=tuple(str(n) for n in result.get("notes") or ()),
         calls=int(used("calls", 0)),
+        warnings=tuple(str(w) for w in result.get("warnings") or ()),
     )
 
 
@@ -1295,7 +1376,42 @@ def combined(parts: Sequence[Predictions]) -> Predictions:
         else None,
         notes=tuple(dict.fromkeys(n for p in parts for n in p.notes)),
         calls=sum(p.calls for p in parts),
+        warnings=tuple(dict.fromkeys(w for p in parts for w in p.warnings)),
     )
+
+
+def call_id(value: str | None) -> str:
+    """A call's request id: the one given, checked as the service checks one, or a fresh one."""
+    if value is None:
+        return _http.request_id()
+    if not (
+        isinstance(value, str)
+        and 0 < len(value) <= 64
+        and all(33 <= ord(c) <= 126 for c in value)
+    ):
+        raise InvalidInput(
+            f"invalid request id `{value}`: expected up to 64 printable ASCII characters",
+            param="request_id",
+        )
+    return value
+
+
+def _part_id(call: str, index: int, request: _http.Request) -> str:
+    """A part's request id: the call's, its number, and a digest of what it sends.
+
+    Sending the call again with its request id sends each part under the
+    same id, so the service answers a part it already answered from what it
+    kept (an hour) and bills it once; a part whose queries or fields
+    changed gets another id.
+    """
+    import hashlib
+
+    digest = hashlib.sha256(
+        json.dumps(request.payload, sort_keys=True, default=str).encode()
+    )
+    if request.arrow is not None:
+        digest.update(_data.stream(request.arrow))
+    return f"{call}-{index + 1}-{digest.hexdigest()[:16]}"
 
 
 def _scored(
@@ -1303,24 +1419,61 @@ def _scored(
     request: Callable[[Any], _http.Request],
     what: str,
     series: Sequence[str] = (),
+    request_id: str | None = None,
 ) -> Op:
-    """Sends the queries in parts; the progress line says `Predicting N rows {what}`."""
+    """Sends the queries in parts; the progress line says `Predicting N rows {what}`.
+
+    A part that fails after its retries raises with the parts answered
+    before it as the error's `partial`; the same call sent again with the
+    error's `request_id` is answered from them.
+    """
+    call = call_id(request_id)
     rows = _data.table(queries, what="queries")
     parts = _data.split(rows, series=series)
     label = f"Predicting {rows.num_rows:,} rows {what}"
-    answers = []
+    answers: list[Predictions] = []
     for index, part in enumerate(parts):
         shown = (
             label if len(parts) == 1 else f"{label}  part {index + 1} of {len(parts)}"
         )
         yield Say(shown, log=label)
-        reply = yield from _answered(request(part), shown, label)
+        sent = request(part)
+        sent = replace(sent, request_id=_part_id(call, index, sent))
+        try:
+            reply = yield from _answered(sent, shown, label)
+        except Error as error:
+            raise _unanswered(error, call, answers, len(parts)) from None
         answers.append(predictions_of(reply))
-    return combined(answers)
+    found = combined(answers)
+    warn(found.warnings)
+    return found
 
 
-def predictor_predict(predictor: Any, queries: Any, *, env: str, as_of: Any) -> Op:
-    """Scores queries with a predictor, in parts by bytes."""
+def _unanswered(
+    error: Error, call: str, answers: Sequence[Predictions], parts: int
+) -> Error:
+    """A part's error, keeping the parts answered before it and the call's request id."""
+    if parts == 1:
+        return error
+    error.partial = combined(answers) if answers else None
+    done = sum(p.rows for p in answers)
+    answered = (
+        f"{len(answers)} of {parts} parts were answered ({done:,} rows); send the "
+        f'call again with request_id="{call}" to reuse them'
+    )
+    error.note = f"{error.note}; {answered}" if error.note else answered
+    return error
+
+
+def predictor_predict(
+    predictor: Any,
+    queries: Any,
+    *,
+    env: str,
+    as_of: Any,
+    request_id: str | None = None,
+) -> Op:
+    """Scores queries with a predictor, in parts by bytes and rows."""
     name = name_of(predictor, "predictor")
     payload: dict[str, Any] = {}
     if as_of is not None:
@@ -1332,6 +1485,7 @@ def predictor_predict(predictor: Any, queries: Any, *, env: str, as_of: Any) -> 
             queries,
             lambda part: _http.predictors_predict(name, env, payload, part),
             f"with {name} in {env}",
+            request_id=request_id,
         )
     )
 
@@ -1375,10 +1529,206 @@ def predictor_delete(predictor: Any) -> Op:
     yield _http.predictors_delete(name_of(predictor, "predictor"))
 
 
-def snapshot(state: State, data: Any, *, what: str = "context") -> Op:
-    """Uploads a table once as an Arrow snapshot named by its digest; returns the digest.
+def _batch_queries(state: State, queries: Any, key: str | None) -> Op:
+    """What a batch's `queries` names: a training snapshot, a context's version, or rows uploaded as a context.
 
-    Refuses a table past the service's snapshot limits before sending it.
+    Rows (a frame, an Arrow table or a file) go up in resumable chunks as
+    the context `adhoc-<digest>`, as a call's large context does, and the
+    batch names that version; the same rows again send nothing.
+    """
+    if isinstance(queries, Snapshot):
+        return {"snapshot": queries.name}
+    if isinstance(queries, Context):
+        ref: dict[str, Any] = {"context": queries.name}
+        if queries.version:
+            ref["version"] = queries.version
+        return ref
+    if isinstance(queries, Mapping) and (
+        queries.keys() == {"snapshot"}
+        or queries.keys() in ({"context"}, {"context", "version"})
+    ):
+        return dict(queries)
+    rows = _data.normalized(_data.table(queries, what="queries"))
+    if key is not None and key not in rows.column_names:
+        raise InvalidInput(
+            f"the queries have no column `{key}`",
+            hint="name the column that holds each query's id, or leave key out "
+            "to key the results by row number",
+            param="key",
+        )
+    name = adhoc_name(_data.table_digest(rows))
+    found = yield from context_upload(name, rows)
+    return {"context": found.name, "version": found.version}
+
+
+def _batch_of(reply: _http.Reply) -> Batch:
+    found = load(Batch, reply.result or {})
+    return replace(found, request_id=reply.request_id)
+
+
+def predictor_batch(
+    state: State,
+    predictor: Any,
+    queries: Any,
+    *,
+    key: str | None,
+    env: str,
+    precision: str | None,
+    wait: bool,
+    timeout: float | None,
+    poll: float | None,
+    request_id: str | None,
+) -> Op:
+    """Starts a batch job of a predictor's queries; with `wait`, until it ends."""
+    name = name_of(predictor, "predictor")
+    payload: dict[str, Any] = {
+        "queries": (yield from _batch_queries(state, queries, key))
+    }
+    if key is not None:
+        payload["key"] = key
+    if env != "production":
+        payload["env"] = env
+    if precision is not None:
+        payload["precision"] = precision
+    request = _http.predictors_batch(name, payload)
+    reply = yield replace(request, request_id=call_id(request_id))
+    found = _batch_of(reply)
+    yield Reached(found)
+    if not wait:
+        return found
+    return (yield from batch_wait(found, timeout=timeout, poll=poll))
+
+
+def batch_get(predictor: Any, batch: Any) -> Op:
+    """Reads a batch of a predictor's."""
+    name = name_of(predictor, "predictor")
+    reply = yield _http.predictors_batch_get(name, _batch_id(batch))
+    return _batch_of(reply)
+
+
+def _batch_id(batch: Any) -> str:
+    found = batch.id if isinstance(batch, Batch) else batch
+    if not isinstance(found, str) or not found:
+        raise InvalidInput(
+            "a batch is its id, `batch-...`, or the Batch", param="batch"
+        )
+    return found
+
+
+def batch_list(predictor: Any) -> Op:
+    """A predictor's batches still kept, newest first."""
+    reply = yield _http.predictors_batches(name_of(predictor, "predictor"))
+    return [load(Batch, item) for item in (reply.result or {}).get("batches") or ()]
+
+
+def batch_cancel(predictor: Any, batch: Any) -> Op:
+    """Cancels a batch's chunks still to be answered."""
+    name = name_of(predictor, "predictor")
+    reply = yield _http.predictors_batch_cancel(name, _batch_id(batch))
+    return _batch_of(reply)
+
+
+def _batch_progress(found: Batch) -> Say:
+    chunks = (
+        f"  {found.chunks_done:,} of {found.chunks:,} chunks" if found.chunks else ""
+    )
+    text = f"Scoring {found.predictor} batch {found.id}  {found.state}"
+    rows = f"  {found.rows_done:,} of {found.rows:,} rows" if found.rows else ""
+    return Say(text + rows + chunks, log=f"Scoring {found.predictor} batch {found.id}")
+
+
+def batch_wait(
+    batch: Any,
+    *,
+    predictor: Any = None,
+    timeout: float | None = None,
+    poll: float | None = None,
+) -> Op:
+    """Polls a batch until it ends, every `poll` seconds; raises when it failed."""
+    found = (
+        batch if isinstance(batch, Batch) else (yield from batch_get(predictor, batch))
+    )
+    deadline = _deadline(timeout, poll)
+    attempt = 0
+    while not found.done:
+        if _past(deadline):
+            raise _not_done(
+                f"batch {found.id} of {found.predictor}",
+                timeout,
+                f"gf.predictors.wait_batch({found.predictor!r}, {found.id!r}) picks it up again",
+            )
+        yield _batch_progress(found)
+        yield Sleep(_poll(attempt, poll, scale=3.0))
+        attempt += 1
+        found = yield from batch_get(found.predictor, found.id)
+    if found.state == "failed":
+        raise failed(
+            f"batch {found.id} of {found.predictor} failed",
+            found.error,
+            code="BatchFailed",
+            hint=f"{found.rows_done:,} of {found.rows:,} rows were answered and metered",
+        )
+    return found
+
+
+def batch_results(batch: Any, path: Any = None, *, predictor: Any = None) -> Op:
+    """A done batch's answers, its parts in order: one Arrow table, or written to a Parquet file at `path`.
+
+    Raises:
+        Conflict: For a batch that is not done.
+    """
+    import pyarrow as pa
+
+    found = (
+        batch if isinstance(batch, Batch) else (yield from batch_get(predictor, batch))
+    )
+    if found.state != "done":
+        raise Conflict(
+            f"batch {found.id} is {found.state}; its results come once it is done",
+            hint=f"gf.predictors.wait_batch({found.predictor!r}, {found.id!r}) waits for it",
+        )
+    tables = []
+    writer = None
+    target = None if path is None else os.fspath(os.path.expanduser(path))
+    try:
+        for index, part in enumerate(found.parts):
+            yield Say(
+                f"Downloading {found.id}  part {index + 1} of {len(found.parts)}",
+                log=f"Downloading {found.id}",
+            )
+            reply = yield _http.batch_results(part.url)
+            table = _data.read_parquet(reply.content or b"")
+            if target is None:
+                tables.append(table)
+                continue
+            import pyarrow.parquet as pq
+
+            if writer is None:
+                writer = pq.ParquetWriter(target, table.schema, compression="zstd")
+            writer.write_table(table.cast(writer.schema))
+    finally:
+        if writer is not None:
+            writer.close()
+    if target is not None:
+        if writer is None:
+            raise InvalidInput(f"batch {found.id} has no result parts to write")
+        from pathlib import Path
+
+        return Path(target)
+    if not tables:
+        return pa.table({})
+    return pa.concat_tables(tables, promote_options="permissive")
+
+
+def snapshot(state: State, data: Any, *, what: str = "context") -> Op:
+    """Puts a table where a call reads it by digest; returns the digest and its rows.
+
+    The route follows the sizes the service publishes (`auth.status`'s
+    `limits`): a table within one request's `snapshot_rows` and
+    `snapshot_bytes` goes as one Arrow snapshot named by its digest; a
+    larger one is uploaded in resumable chunks as the context
+    `adhoc-<digest>` (`ADHOC`), whose version's digest the call names. A
+    table the service already holds is not sent again.
     """
     rows = _data.normalized(_data.table(data, what=what))
     digest = _data.table_digest(rows)
@@ -1386,25 +1736,36 @@ def snapshot(state: State, data: Any, *, what: str = "context") -> Op:
         return digest, rows.num_rows
     body = _data.stream(rows)
     limits = yield from upload_limits(state)
-    _data.check_table(
-        what,
-        rows.num_rows,
-        len(body),
-        (limits.snapshot_rows, limits.snapshot_bytes),
-        holds="snapshot",
-        hint='store it as a context, `gf.contexts.create("name", data=rows)`, which '
-        "uploads in chunks, and pass that context instead",
-        param=what,
-    )
-    try:
-        yield _http.snapshot_probe(digest)
-    except NotFound:
-        yield Say(
-            f"Uploading the {what}  {rows.num_rows:,} rows, {_data.size(len(body))}"
+    if rows.num_rows <= limits.snapshot_rows and len(body) <= limits.snapshot_bytes:
+        try:
+            yield _http.snapshot_probe(digest)
+        except NotFound:
+            yield Say(
+                f"Uploading the {what}  {rows.num_rows:,} rows, {_data.size(len(body))}"
+            )
+            yield _http.snapshot_put(digest, body)
+    else:
+        _data.check_table(
+            what,
+            rows.num_rows,
+            len(body),
+            (limits.upload_rows, limits.upload_bytes),
+            holds="upload",
+            hint="sample or aggregate it first, or deploy a predictor on a stored context",
+            param=what,
         )
-        yield _http.snapshot_put(digest, body)
+        found = yield from context_upload(adhoc_name(digest), rows)
+        digest = found.digest or digest
     state.snapshots.add(digest)
     return digest, rows.num_rows
+
+
+ADHOC = "adhoc-"
+
+
+def adhoc_name(digest: str) -> str:
+    """The context a call's large table is uploaded as: `adhoc-` and the start of its digest."""
+    return ADHOC + digest.removeprefix("sha256:")[:16]
 
 
 def model_predict(
@@ -1416,8 +1777,9 @@ def model_predict(
     target: str,
     task: str | None,
     fields: Mapping[str, Any],
+    request_id: str | None = None,
 ) -> Op:
-    """Scores queries with a model, its context sent once by digest."""
+    """Scores queries with a model, its context sent once and named by digest (`snapshot`)."""
     for key in fields:
         if key not in PREDICTOR_FIELDS or key in ("context", "model", "target", "task"):
             raise InvalidInput(
@@ -1450,6 +1812,7 @@ def model_predict(
             lambda part: _http.predict(payload, part),
             f"with {model}  {rows:,} context rows",
             series,
+            request_id,
         )
     )
 

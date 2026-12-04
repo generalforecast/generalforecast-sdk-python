@@ -69,7 +69,7 @@ def model(
     *,
     family: str | None = None,
     context_rows: int = 100000,
-    inputs: int = 10000,
+    inputs: int = 512,
 ) -> dict[str, Any]:
     """A catalog entry as the plane serves one, shaped as the contract's `models.list` example.
 
@@ -78,15 +78,16 @@ def model(
     """
     entry = contract.example("models.list")["models"][0]
     pinned = digest(full)
+    limits = {
+        **entry["limits"],
+        "context_rows": context_rows,
+        "inputs": inputs,
+        "whole": {"rows": context_rows, "cells": context_rows * inputs},
+    }
     entry.update(
         model=f"{full}@{pinned}", name=full, short=short, task=task, family=family or short,
-        repository=full, limits={"context_rows": context_rows, "inputs": inputs}, warm_shapes=[],
+        repository=full, limits=limits, warm_shapes=[],
     )  # fmt: skip
-    entry["bounds"] = {
-        **entry["bounds"],
-        "context_rows": context_rows,
-        "features": inputs,
-    }
     entry["artifact"] = {**entry["artifact"], "repository": full, "digest": pinned}
     if task != "classification":
         entry["trained_on"] = None
@@ -137,12 +138,22 @@ def entry(full: str) -> dict[str, Any]:
     return next(m for m in CATALOG if full in (m["name"], m["short"]))
 
 
+def error_class(status: int, code: str, reason: str | None) -> str:
+    """Who acts on an error, as the contract's `x-reasons` table says: capacity, fault or caller."""
+    if status == 503 or reason == "rate_limited":
+        return "capacity"
+    if status >= 500 and status != 501:
+        return "fault"
+    return "caller"
+
+
 class Refusal(Exception):
-    """An error reply."""
+    """An error reply; a capacity answer carries Retry-After, and no other does."""
 
     def __init__(self, status: int, code: str, message: str, **extra: Any) -> None:
         super().__init__(message)
         given = {k: v for k, v in extra.items() if v is not None}
+        given.setdefault("class", error_class(status, code, given.get("reason")))
         self.status, self.body = status, {"code": code, "message": message, **given}
 
 
@@ -188,6 +199,26 @@ class Fake:
     chunk_loss: int = 0
     polls_until_done: int = 2
     accept_predictions: int = 0
+    # The final answers, as statuses, that polls of accepted predictions get
+    # instead of their predictions, one an accepted prediction.
+    final_failures: list[int] = field(default_factory=list)
+    # Each prediction's request id and its stored final answer, as the plane
+    # keeps them: a POST under a kept request id is replayed, unless its final
+    # answer is one a client retries, which starts it afresh.
+    kept: dict[str, tuple[int, Any, dict[str, str]]] = field(default_factory=dict)
+    # Fewer context rows than the context holds that each prediction reads, with a warning.
+    read_rows: int | None = None
+    # Batch jobs by id; a batch is planned, runs, and ends as `batch_ends` says
+    # after `polls_until_done` reads, its results in parts of `batch_part_rows`.
+    jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    batch_ends: str = "done"
+    # What a deploy says its revision's calls will read fewer of.
+    deploy_warnings: list[str] = field(default_factory=list)
+    batch_part_rows: int = 1000
+    # After this many prediction parts answered, every prediction answers a
+    # 504 fault, as a pool that stopped answering does.
+    predictions_before_faults: int | None = None
+    answered: int = 0
     # False answers `available: false` to `sources.list`, as a plane that connects no sources.
     sources_available: bool = True
     # The sizes `auth.status` says the service takes data in, which it refuses past.
@@ -198,7 +229,10 @@ class Fake:
     trains: bool = True
     # The workspace's plan: on `free`, resumable uploads and synthetic batches are refused with 402.
     plan: str = "pro"
+    # How many times a handler answers 503, a capacity answer, before it answers.
     fail: dict[str, int] = field(default_factory=dict)
+    # How many times a handler answers 504, a fault, before it answers.
+    faults: dict[str, int] = field(default_factory=dict)
     # The reasons of the 429s a handler answers, one a call, before it answers.
     throttle: dict[str, list[str]] = field(default_factory=dict)
     pending_logins: int = 1
@@ -255,6 +289,11 @@ class Fake:
                 if self.fail.get(key):
                     self.fail[key] -= 1
                     raise Refusal(503, "Unavailable", "the service is busy")
+                if self.faults.get(key):
+                    self.faults[key] -= 1
+                    raise Refusal(
+                        504, "Unavailable", "the control plane did not answer in time"
+                    )
                 if self.throttle.get(key):
                     reason = self.throttle[key].pop(0)
                     standing = (
@@ -521,6 +560,8 @@ def _receive(fake: Fake, name: str, chunk: bytes) -> int:
         ctx["_versions"].append({"version": upload["version"], "digest": found,
                                  "rows": table.num_rows})  # fmt: skip
         ctx["_rows"] = table.to_pylist()
+        # A context's version is a snapshot of the project's, named by its digest.
+        fake.snapshots[found] = table
     return len(upload["data"])
 
 
@@ -569,9 +610,21 @@ def contexts_rows(fake: Fake, call: Call, name: str) -> Any:
                "next": str(after) if after < len(ctx["_rows"]) else None})  # fmt: skip
 
 
+# The most rows or labels one write takes, as the contract has it.
+WRITE_ITEMS = 10_000
+
+
 def contexts_write(fake: Fake, call: Call, name: str, verb: str) -> Any:
-    fake.writes.append({"context": name, "verb": verb, **call.payload})
-    items = call.payload.get("rows") or call.payload.get("labels") or []
+    payload = dict(call.payload)
+    if call.table is not None:
+        assert verb == "append", "only an append takes Arrow"
+        payload["rows"] = call.table.to_pylist()
+        payload["arrow"] = True
+    fake.writes.append({"context": name, "verb": verb, **payload})
+    items = payload.get("rows") or payload.get("labels") or []
+    if len(items) > WRITE_ITEMS:
+        raise Refusal(422, "CapacityExceeded", f"a write takes at most {WRITE_ITEMS:,} rows; this has {len(items):,}",
+                      limit=WRITE_ITEMS, actual=len(items), unit="rows")  # fmt: skip
     return ok({"context": name, "write_id": call.payload["write_id"], "operation": verb,
                "rows": len(items), "sequence": 1900 + len(fake.writes),
                "accepted_at": 1761400100.0, "durably_accepted": True})  # fmt: skip
@@ -640,7 +693,7 @@ def _run(
     return {
         "experiment": experiment, "number": number, "state": state, "stale": False,
         "models": [entry(m)["name"] for m in models], "metric": "auroc", "lower_is_better": False,
-        "held_rows": 6513, "context_rows": 26048, "repeats": 1,
+        "held_rows": 6513, "context_rows": 26048, "repeats": 1, "precision": "fast",
         "leaderboard": [dict(e, state="queued", score=None, interval=None) for e in _entries(models)],
         "rows": 0, "credits": 0.0, "usd": 0.0, "created": NOW, "started": None, "finished": None,
         "origin": origin(), "error": None, "url": fake.link(f"experiments/{experiment}?run={number}"),
@@ -835,6 +888,7 @@ def _deploy(
     if dry_run:
         environment = (existing or {}).get("environments", {}).get(env)
     return ok({"predictor": name, "env": env, "action": action, "changes": changes,
+               "warnings": list(fake.deploy_warnings),
                "revision": revision, "environment": _shown(environment) if environment else None})  # fmt: skip
 
 
@@ -981,6 +1035,17 @@ def predictors_delete(fake: Fake, call: Call, name: str) -> Any:
 def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
     assert call.table is not None, "queries arrive as Arrow"
     assert call.envelope is not None and call.envelope["api_version"] == "gf/v1"
+    if (
+        fake.predictions_before_faults is not None
+        and fake.answered >= fake.predictions_before_faults
+    ):
+        raise Refusal(
+            504,
+            "Unavailable",
+            "hosted inference did not answer in time",
+            reason="timeout",
+        )
+    fake.answered += 1
     if fake.accept_predictions > 0:
         fake.accept_predictions -= 1
         return ok({"id": "pred-0123456789abcdef01234567", "state": "starting", "created": 1795252324.0,
@@ -1014,13 +1079,18 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
         "model": f"{CATALOG[0]['name']}@{CATALOG[0]['artifact']['digest']}", "task": "classification",
         "predictor": predictor, "revision": 1 if predictor else None,
         "environment": call.query.get("env", "production") if predictor else None,
+        "precision": "fast",
         "context": {"source": "snapshot", "name": None, "version": None,
-                    "digest": held or digest(str(predictor)), "rows": 26048, "as_of": None},
+                    "digest": held or digest(str(predictor)), "rows": 26048, "as_of": None,
+                    "read": fake.read_rows or 26048, "how": "core" if fake.read_rows else "whole",
+                    "why": "whole_limit" if fake.read_rows else None},
         "usage": {"calls": model_calls(rows), "rows": rows, "credits": 0.002 * rows,
                   "usd": 0.000002 * rows, "gpu_seconds": None},
         "timing": {"calls": model_calls(rows), "queued_seconds": 0.1, "cold_start_seconds": 0.0,
                    "compile_seconds": 0.0, "compute_seconds": 0.4},
         "notes": [], "predictions": predictions,
+        "warnings": [(f"mitra-2 read a stratified {fake.read_rows:,} of 26,048 context rows "
+                      f"(its whole-context limit is {fake.read_rows:,} rows)")] if fake.read_rows else [],
     })  # fmt: skip
 
 
@@ -1052,6 +1122,169 @@ def predictions_get(fake: Fake, call: Call, prediction: str) -> Any:
 
 
 LARGE_CONTEXT_ROWS = 31250  # a million cells at 32 inputs
+
+
+def _batch_table(
+    fake: Fake, queries: dict[str, Any]
+) -> tuple[pa.Table | None, int, dict[str, Any]]:
+    """A batch's queries: their table, when the fake keeps one, their rows, and the source as the batch shows it."""
+    if "snapshot" in queries:
+        found = fake.training.get(queries["snapshot"])
+        if found is None:
+            raise Refusal(404, "NotFound", f"no snapshot {queries['snapshot']}")
+        return (
+            None,
+            found["rows"],
+            {"snapshot": queries["snapshot"], "rows": found["rows"]},
+        )
+    name = queries["context"]
+    if name not in fake.contexts:
+        raise Refusal(404, "NotFound", f"no context named `{name}`")
+    ctx = fake.contexts[name]
+    version = queries.get("version") or ctx["version"]
+    held = next(v for v in ctx["_versions"] if v["version"] == version)
+    table = fake.snapshots[held["digest"]]
+    return (
+        table,
+        table.num_rows,
+        {"context": name, "version": version, "rows": table.num_rows},
+    )
+
+
+def _job_json(job: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in job.items() if not k.startswith("_")}
+
+
+def predictors_batch(fake: Fake, call: Call, name: str) -> Any:
+    rid = call.headers["x-gf-request-id"]
+    again = next((j for j in fake.jobs.values() if j["_rid"] == rid), None)
+    if again is not None:
+        return ok(
+            _job_json(again),
+            202,
+            Location=f"{P}/predictors/{name}/batches/{again['id']}",
+        )
+    if name not in fake.predictors:
+        raise Refusal(404, "NotFound", f"no predictor named `{name}`")
+    payload = call.payload
+    table, rows, source = _batch_table(fake, payload["queries"])
+    key = payload.get("key", "row")
+    if key != "row" and (table is None or key not in table.column_names):
+        raise Refusal(
+            422, "ValidationError", f"the queries have no column `{key}`", param="key"
+        )
+    ident = "batch-" + hashlib.sha256(rid.encode()).hexdigest()[:24]
+    fake.jobs[ident] = {
+        "id": ident, "predictor": name, "environment": payload.get("env", "production"),
+        "state": "planning", "queries": source, "key": key,
+        "precision": payload.get("precision", "fast"),
+        "progress": {"chunks": {"done": 0, "running": 0, "total": None},
+                     "rows": {"done": 0, "total": rows}},
+        "cost": {"credits": 0.0, "usd": 0.0}, "errors": [], "error": None, "results": [],
+        "created": NOW, "finished": None, "expires": None, "origin": origin("cli"),
+        "_rid": rid, "_polls": fake.polls_until_done, "_table": table, "_parts": [],
+    }  # fmt: skip
+    return ok(
+        _job_json(fake.jobs[ident]),
+        202,
+        Location=f"{P}/predictors/{name}/batches/{ident}",
+    )
+
+
+def _end_job(fake: Fake, job: dict[str, Any]) -> None:
+    rows = job["progress"]["rows"]["total"]
+    chunks = max(1, -(-rows // 4096))
+    job.update(finished=NOW, expires="2026-11-28T09:12:04Z")
+    if fake.batch_ends == "failed":
+        job.update(state="failed", error={"code": "ValidationError", "message": "the predictor's context changed",
+                                          "class": "caller"},
+                   errors=[{"chunk": 0, "rows": 4096, "attempts": 1, "code": "ValidationError",
+                            "message": "the predictor's context changed"}],
+                   progress={"chunks": {"done": 0, "running": 0, "total": chunks},
+                             "rows": {"done": 0, "total": rows}})  # fmt: skip
+        return
+    table = job["_table"]
+    keys = (
+        table.column(job["key"]).to_pylist()
+        if job["key"] != "row"
+        else list(range(rows))
+    )
+    answers = pa.table(
+        {
+            job["key"]: keys,
+            "label": ["b"] * rows,
+            "p_a": [0.25] * rows,
+            "p_b": [0.75] * rows,
+        }
+    )
+    parts = []
+    for index, start in enumerate(range(0, rows, fake.batch_part_rows)):
+        part = answers.slice(start, fake.batch_part_rows)
+        body = _data.parquet(part)
+        job["_parts"].append(body)
+        parts.append({"part": index, "rows": part.num_rows, "bytes": len(body),
+                      "url": f"{P}/predictors/{job['predictor']}/batches/{job['id']}/results/{index}"})  # fmt: skip
+    job.update(state="done", results=parts,
+               progress={"chunks": {"done": chunks, "running": 0, "total": chunks},
+                         "rows": {"done": rows, "total": rows}},
+               cost={"credits": 0.002 * rows, "usd": 0.000002 * rows})  # fmt: skip
+
+
+def _job(fake: Fake, name: str, batch: str) -> dict[str, Any]:
+    job = fake.jobs.get(batch)
+    if job is None or job["predictor"] != name:
+        raise Refusal(404, "NotFound", f"predictor {name} has no batch {batch}")
+    return job
+
+
+def predictors_batch_get(fake: Fake, call: Call, name: str, batch: str) -> Any:
+    job = _job(fake, name, batch)
+    if job["state"] in ("planning", "running"):
+        job["_polls"] -= 1
+        if job["_polls"] <= 0:
+            _end_job(fake, job)
+        else:
+            rows = job["progress"]["rows"]["total"]
+            job.update(state="running", progress={"chunks": {"done": 1, "running": 1, "total": 4},
+                                                  "rows": {"done": rows // 4, "total": rows}})  # fmt: skip
+    return ok(_job_json(job))
+
+
+def predictors_batches(fake: Fake, call: Call, name: str) -> Any:
+    found = [
+        _job_json(j) for j in reversed(fake.jobs.values()) if j["predictor"] == name
+    ]
+    return ok({"batches": found})
+
+
+def predictors_batch_cancel(fake: Fake, call: Call, name: str, batch: str) -> Any:
+    job = _job(fake, name, batch)
+    if job["state"] not in ("done", "failed", "cancelled"):
+        job.update(state="cancelled", finished=NOW, expires="2026-11-28T09:12:04Z")
+    return ok(_job_json(job))
+
+
+def predictors_batch_results(
+    fake: Fake, call: Call, name: str, batch: str, part: str
+) -> Any:
+    job = _job(fake, name, batch)
+    if job["state"] != "done":
+        raise Refusal(
+            409,
+            "Conflict",
+            f"batch {batch} is {job['state']}; its results come once it is done",
+        )
+    if int(part) >= len(job["_parts"]):
+        raise Refusal(404, "NotFound", f"batch {batch} has no result part {part}")
+    return ok(Download(job["_parts"][int(part)], "application/vnd.apache.parquet"))
+
+
+@dataclass(frozen=True)
+class Download:
+    """A reply that is bytes, not an envelope, such as a batch's Parquet part."""
+
+    body: bytes
+    kind: str
 
 
 def estimate(fake: Fake, call: Call) -> Any:
@@ -1519,6 +1752,11 @@ ROUTES: list[tuple[str, str, Callable[..., Any]]] = [
     ("GET", f"{P}/predictors/{N}/environments/{N}/logs", predictors_logs),
     ("POST", f"{P}/predictors/{N}/delete", predictors_delete),
     ("POST", f"{P}/predictors/{N}/predict", predictors_predict),
+    ("POST", f"{P}/predictors/{N}/batches", predictors_batch),
+    ("GET", f"{P}/predictors/{N}/batches", predictors_batches),
+    ("GET", f"{P}/predictors/{N}/batches/{N}", predictors_batch_get),
+    ("POST", f"{P}/predictors/{N}/batches/{N}/cancel", predictors_batch_cancel),
+    ("GET", f"{P}/predictors/{N}/batches/{N}/results/(\\d+)", predictors_batch_results),
     ("POST", f"{P}/predict", predict),
     ("POST", f"{P}/estimate", estimate),
     ("GET", f"{P}/models", models_list),
@@ -1557,6 +1795,8 @@ RESOURCES: dict[str, tuple[str, str]] = {
     "predictors.deploy": ("predictor", "{name}"),
     "predictors.delete": ("predictor", "{name}"),
     "predictors.predict": ("predictor", "{name}"),
+    "predictors.batch": ("predictor", "{name}"),
+    "predictors.batch_cancel": ("predictor", "{name}"),
     "environments.promote": ("predictor", "{name}"),
     "environments.rollback": ("predictor", "{name}"),
     "predict": ("predictor", "ad-hoc"),
@@ -1629,12 +1869,12 @@ def reply_problems(
     """How a request's body, or the fake's reply to it, departs from the route's schemas."""
     sent = call.envelope if call.envelope is not None else call.payload
     if call.table is not None and sent is not None:
-        # Queries sent as Arrow: the envelope rides in the stream's metadata without them.
+        # Rows sent as Arrow: the envelope rides in the stream's metadata without them.
         sent = {
             **sent,
             "payload": {
                 **sent["payload"],
-                "queries": json.loads(
+                "rows" if op.id == "contexts.append" else "queries": json.loads(
                     json.dumps(call.table.slice(0, 1).to_pylist(), default=str)
                 ),
             },
@@ -1687,7 +1927,7 @@ def _arrow_answer(data: dict[str, Any]) -> bytes:
 
 def serve(fake: Fake) -> Callable[[], None]:
     """Starts the fake on loopback; returns a function that stops it."""
-    pending: dict[str, tuple[int, Any, dict[str, str]]] = {}
+    pending: dict[str, Any] = {}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_: Any) -> None:
@@ -1750,13 +1990,34 @@ def serve(fake: Fake) -> Callable[[], None]:
                     fake.errors.extend(refused)
                     raise Refusal(422, "ValidationError", refused[0])
                 prediction = re.fullmatch(f"{P}/predictions/(.+)", parts.path)
+                predicting = op is not None and op.id in (
+                    "predict",
+                    "predictors.predict",
+                )
+                kept = fake.kept.get(rid) if predicting else None
                 if prediction:
-                    status, result, extra = pending.pop(prediction[1])
+                    found = pending[prediction[1]]
+                    if isinstance(found, Refusal):
+                        raise found
+                    status, result, extra = found
+                elif kept is not None and kept[0] not in (429, 502, 503, 504):
+                    status, result, extra = kept
                 else:
                     status, result, extra = fake.handle(call)
                     if status == 202:
                         held = re.sub(r".*/", "", extra["Location"])
-                        pending[held] = fake.handle(call)
+                        if fake.final_failures:
+                            failure = fake.final_failures.pop(0)
+                            pending[held] = Refusal(
+                                failure, "Unavailable" if failure == 503 else "Internal",
+                                "hosted inference did not answer in time"
+                                if failure == 504 else "the service restarted",
+                            )  # fmt: skip
+                            fake.kept[rid] = (failure, None, {})
+                        else:
+                            pending[held] = fake.kept[rid] = fake.handle(call)
+                    elif predicting:
+                        fake.kept[rid] = (status, result, extra)
                 data = {"api_version": "gf/v1", "project": fake.project, "request_id": rid,
                         "resource": {"kind": "project", "name": "project"}, "result": result}  # fmt: skip
                 if not envelope:
@@ -1770,7 +2031,13 @@ def serve(fake: Fake) -> Callable[[], None]:
                 fake.errors.append(f"{type(error).__name__}: {error}")
                 status, data = (
                     500,
-                    {"error": {"code": "Internal", "message": str(error)}},
+                    {
+                        "error": {
+                            "code": "Internal",
+                            "message": str(error),
+                            "class": "fault",
+                        }
+                    },
                 )
             if op is not None:
                 fake.errors += reply_problems(op, call, status, data)
@@ -1778,10 +2045,16 @@ def serve(fake: Fake) -> Callable[[], None]:
                 fake.errors.append(
                     f"{self.command} {parts.path} is not a route of api/openapi.yaml"
                 )
-            if status == 503:  # the contract: every 503 carries Retry-After
+            error = data.get("error") if isinstance(data, dict) else None
+            if isinstance(error, dict) and error.get("class") == "capacity":
+                # The contract: Retry-After on capacity answers, and on no other.
                 extra = {**extra, "Retry-After": "0"}
+            if isinstance(result, Download) and status == 200:
+                self.send(status, result.body, result.kind, extra)
+                return
             raw, kind = json.dumps(data).encode(), "application/json"
-            if status == 200 and call.table is not None and _accepts_arrow(headers):
+            answers_rows = isinstance(result, dict) and "predictions" in result
+            if status == 200 and answers_rows and _accepts_arrow(headers):
                 raw, kind = _arrow_answer(data), ARROW
             self.send(status, raw, kind, extra)
 

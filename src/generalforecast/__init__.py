@@ -17,6 +17,7 @@ from generalforecast.errors import (
     AmbiguousReference,
     CapacityExceeded,
     Conflict,
+    ContextWarning,
     Error,
     Internal,
     InvalidInput,
@@ -51,6 +52,7 @@ if TYPE_CHECKING:
         Sources,
     )
     from generalforecast.types import STANDARD_PERMISSIONS as STANDARD_PERMISSIONS
+    from generalforecast.types import Batch as Batch
     from generalforecast.types import Holdout as Holdout
     from generalforecast.types import Predictor as Predictor
     from generalforecast.types import Selection as Selection
@@ -69,10 +71,12 @@ __all__ = [
     "STANDARD_PERMISSIONS",
     "AmbiguousReference",
     "AsyncClient",
+    "Batch",
     "CapacityExceeded",
     "Classifier",
     "Client",
     "Conflict",
+    "ContextWarning",
     "Error",
     "Forecaster",
     "Holdout",
@@ -116,6 +120,7 @@ _EXPORTS = {
     "Predictor": ("generalforecast.types", "Predictor"),
     "Holdout": ("generalforecast.types", "Holdout"),
     "Selection": ("generalforecast.types", "Selection"),
+    "Batch": ("generalforecast.types", "Batch"),
     "STANDARD_PERMISSIONS": ("generalforecast.types", "STANDARD_PERMISSIONS"),
     "errors": ("generalforecast.errors", None),
     "types": ("generalforecast.types", None),

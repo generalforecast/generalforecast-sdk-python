@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 QUERY_PART_BYTES = 8 * 1024 * 1024
 """The most Arrow bytes of queries one prediction request carries."""
+QUERY_PART_ROWS = 100_000
+"""The most query rows one prediction request carries, a model's `transport.query_rows`."""
 
 FILE_FORMATS = {
     ".csv": "csv",
@@ -475,24 +477,29 @@ def size(count: int) -> str:
 
 
 def split(
-    data: pa.Table, *, max_bytes: int | None = None, series: Sequence[str] = ()
+    data: pa.Table,
+    *,
+    max_bytes: int | None = None,
+    max_rows: int | None = None,
+    series: Sequence[str] = (),
 ) -> list[pa.Table]:
-    """Queries in parts of at most `max_bytes` Arrow bytes each, in order.
+    """Rows in parts of at most `max_bytes` Arrow bytes and `max_rows` rows each, in order.
 
     A forecast's series stay whole: rows of one series never straddle two
-    parts. A single row, or series, past `max_bytes` is a part on its own.
-    `max_bytes` defaults to `QUERY_PART_BYTES`.
+    parts. A single row, or series, past a bound is a part on its own.
+    The bounds default to `QUERY_PART_BYTES` and `QUERY_PART_ROWS`.
     """
     max_bytes = max_bytes or QUERY_PART_BYTES
+    max_rows = max_rows or QUERY_PART_ROWS
     if data.num_rows == 0:
         return [data]
     if series:
-        return _split_series(data, max_bytes, series)
+        return _split_series(data, max_bytes, max_rows, series)
     parts: list[pa.Table] = []
     start = 0
     per_row = max(1, data.nbytes // max(1, data.num_rows))
     while start < data.num_rows:
-        count = max(1, min(data.num_rows - start, max_bytes // per_row))
+        count = max(1, min(data.num_rows - start, max_bytes // per_row, max_rows))
         while True:
             part = data.slice(start, count)
             if count == 1 or len(stream(part)) <= max_bytes:
@@ -504,7 +511,7 @@ def split(
 
 
 def _split_series(
-    data: pa.Table, max_bytes: int, series: Sequence[str]
+    data: pa.Table, max_bytes: int, max_rows: int, series: Sequence[str]
 ) -> list[pa.Table]:
     missing = [column for column in series if column not in data.column_names]
     if missing:
@@ -517,7 +524,8 @@ def _split_series(
     parts: list[pa.Table] = []
     current: list[int] = []
     for indices in groups.values():
-        if current and (len(current) + len(indices)) * per_row > max_bytes:
+        more = len(current) + len(indices)
+        if current and (more * per_row > max_bytes or more > max_rows):
             parts.append(data.take(current))
             current = []
         current.extend(indices)

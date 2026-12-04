@@ -5,9 +5,14 @@
 
 Every error has `message`, `hint`, `code`, `reason` and `request_id`, and
 `recoverable`: true when the caller can fix the cause (bad input, a missing
-resource, a conflict, a login, a payment), false for real failures
-(`Internal`, `Unavailable`, a failed run, training or deploy). The CLI
-colours by it.
+resource, a conflict, a login, a payment) or waiting lets it pass (the
+service is busy or starting), false for real failures (the service failed,
+or a run, training or deploy did). The service says which with each error's
+`class`: `caller`, `capacity` or `fault`. The CLI colours by it.
+
+A request past a limit is one record: `limit` and `actual`, what they count
+(`unit`), the model whose limit it is (`model`), and where a table past it
+is uploaded instead (`upload_route`).
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ __all__ = [
     "AmbiguousReference",
     "CapacityExceeded",
     "Conflict",
+    "ContextWarning",
     "Error",
     "Internal",
     "InvalidInput",
@@ -46,6 +52,57 @@ def printable(message: str) -> str:
     ).strip()
 
 
+class ContextWarning(UserWarning):
+    """A prediction read fewer context rows than it was given, or a deploy's calls will.
+
+    The SDK raises it through `warnings.warn` for each of an answer's
+    `warnings`, so `warnings.filterwarnings("error", category=gf.ContextWarning)`
+    makes a truncated read fail and `"ignore"` silences it; the warnings stay
+    on `Predictions.warnings` either way.
+    """
+
+
+UNITS = ("rows", "cells", "columns", "bytes", "items")
+
+
+def amount(value: Any, unit: str | None) -> str:
+    """A limit's or an actual value's text: `1,048,576 rows`, `32.0 MiB`, `40 items`."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return str(value)
+    if unit == "bytes":
+        size = float(value)
+        for name in ("B", "KiB", "MiB", "GiB", "TiB"):
+            if size < 1024 or name == "TiB":
+                return f"{value:,} B" if name == "B" else f"{size:.1f} {name}"
+            size /= 1024
+    word = unit or ""
+    if value == 1 and word.endswith("s"):
+        word = word[:-1]
+    return f"{value:,} {word}".rstrip()
+
+
+# The upload routes a refusal names, as the SDK and the CLI write them.
+UPLOADS = {
+    "contexts": (
+        'gf.contexts.create("NAME", data=...)',
+        "gf contexts create NAME --file F",
+    ),
+    "snapshots": (
+        'gf.snapshots.create("NAME", data, target=..., task=...)',
+        "gf snapshots create NAME --file F",
+    ),
+}
+
+
+def upload_text(route: str, *, cli: bool) -> str:
+    """Where a table past a limit goes instead, as a call or a command, from the error's `upload_route`."""
+    tail = route.rstrip("/").rsplit("/", 1)[-1]
+    known = UPLOADS.get(tail)
+    if known is None:
+        return f"upload the table at `{route}`, then name it in the call"
+    return f"upload the table with `{known[1] if cli else known[0]}`, then predict with it by name"
+
+
 def reason_of(code: str) -> str:
     """A code's snake case `reason`, as the service spells it."""
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", code).lower()
@@ -65,6 +122,15 @@ class Error(Exception):
         param: The field or column the error is about, if any.
         limit: The bound a capacity error enforces, if any.
         actual: The value past that bound, if any.
+        unit: What `limit` and `actual` count: rows, cells, columns, bytes or items.
+        model: The model whose limit it is, when it is a model's.
+        upload_route: Where a table past the limit is uploaded instead.
+        error_class: Who acts on it, as the service says: `caller` (change the
+            request), `capacity` (wait and send it again) or `fault` (the
+            service failed); None when the service did not say.
+        retry_after: The seconds the service asked to wait, on a capacity answer.
+        partial: For a prediction sent in parts, the parts answered before
+            this one failed, as `Predictions`; None otherwise.
         recoverable: Whether the caller can fix it and try again.
     """
 
@@ -86,9 +152,14 @@ class Error(Exception):
         param: str | None = None,
         limit: Any = None,
         actual: Any = None,
+        unit: str | None = None,
+        model: str | None = None,
+        upload_route: str | None = None,
+        error_class: str | None = None,
+        retry_after: float | None = None,
         recoverable: bool | None = None,
     ) -> None:
-        """Keeps every field; `code` and `recoverable` default to the class's."""
+        """Keeps every field; `code` defaults to the class's, `recoverable` to what `error_class` says, else the class's."""
         super().__init__(message)
         self.message = printable(str(message))
         self.hint = hint
@@ -100,16 +171,38 @@ class Error(Exception):
         self.param = param
         self.limit = limit
         self.actual = actual
+        self.unit = unit
+        self.model = model
+        self.upload_route = upload_route
+        self.error_class = error_class
+        self.retry_after = retry_after
+        self.partial: Any = None
+        if recoverable is None and error_class is not None:
+            recoverable = error_class != "fault"
         if recoverable is not None:
             self.recoverable = recoverable
 
+    @property
+    def bound(self) -> str | None:
+        """`limit 1,048,576 rows, actual 1,200,000 rows (mitra-2)`, for an error with a limit."""
+        if self.limit is None:
+            return None
+        text = f"limit {amount(self.limit, self.unit)}"
+        if self.actual is not None:
+            text += f", actual {amount(self.actual, self.unit)}"
+        return text + (f" ({self.model})" if self.model else "")
+
     def __str__(self) -> str:
-        """The message, then its note and hint on their own lines."""
+        """The message, then its notes and help on their own lines."""
         lines = [self.message]
         if self.note:
             lines.append(f"note: {self.note}")
+        if self.bound:
+            lines.append(f"note: {self.bound}")
         if self.hint:
             lines.append(f"help: {self.hint}")
+        if self.upload_route:
+            lines.append(f"help: {upload_text(self.upload_route, cli=False)}")
         if self.request_id:
             lines.append(f"request: {self.request_id}")
         return "\n".join(lines)
@@ -129,6 +222,11 @@ class Error(Exception):
             "param": self.param,
             "limit": self.limit,
             "actual": self.actual,
+            "unit": self.unit,
+            "model": self.model,
+            "upload_route": self.upload_route,
+            "class": self.error_class,
+            "retry_after": self.retry_after,
             "request_id": self.request_id,
             "recoverable": self.recoverable,
         }
@@ -171,7 +269,11 @@ class Unauthorized(Error):
 
 
 class CapacityExceeded(Error):
-    """Past a size the service or this client holds, or a rate limit."""
+    """Past a size the service or this client holds, a quota, or a rate limit.
+
+    A refusal past a limit carries `limit`, `actual`, `unit`, and `model`
+    when the limit is a model's; a rate limit carries `retry_after`.
+    """
 
     code = "CapacityExceeded"
     _default_status = 429
@@ -291,7 +393,7 @@ def from_wire(
     cls = category(code, status)
     text = {
         key: body[key] if isinstance(body.get(key), str) else None
-        for key in ("hint", "reason", "param")
+        for key in ("hint", "reason", "param", "unit", "model", "upload_route", "class")
     }
     note = body.get("note", body.get("because"))
     return cls(
@@ -307,6 +409,12 @@ def from_wire(
         param=text["param"],
         limit=body.get("limit"),
         actual=body.get("actual"),
+        unit=text["unit"],
+        model=text["model"],
+        upload_route=text["upload_route"],
+        error_class=text["class"]
+        if text["class"] in ("caller", "capacity", "fault")
+        else None,
     )
 
 

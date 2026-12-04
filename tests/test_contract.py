@@ -12,18 +12,20 @@ import pytest
 import generalforecast as gf
 from generalforecast import _http, _ops
 from generalforecast.types import (
+    AcceptLimits,
     Context,
     Deploy,
     Environment,
     Experiment,
+    Extent,
     Key,
-    Limits,
     LogEntry,
     PredictorInfo,
     Revision,
     Slice,
     Source,
     SourceTable,
+    TransportLimits,
     UploadLimits,
     load,
     loads,
@@ -82,7 +84,17 @@ def test_the_sdk_reads_a_model_and_a_prediction_as_the_contract_writes_them():
         model.id == "general-forecast/tabicl-v2-classifier"
         and model.short == "tabicl-v2"
     )
-    assert model.digest.startswith("sha256:") and model.limits == Limits(100000, 10000)
+    assert model.digest.startswith("sha256:")
+    limits = model.limits
+    assert (limits.context_rows, limits.inputs, limits.beyond) == (
+        1048576,
+        512,
+        "retrieval",
+    )
+    assert limits.whole == Extent(1048576, 536870912)
+    assert limits.inline == Extent(262144, 51200000)
+    assert limits.accept == AcceptLimits(10000000, 512, 5120000000, 17179869184)
+    assert limits.transport == TransportLimits(33554432, 1048576, 65536, 100000)
     result = contract.example("predictions.get")
     reply = _ops._http.Reply(200, result, {}, "r-1")
     predictions = _ops.predictions_of(reply)
@@ -95,7 +107,7 @@ def test_the_sdk_reads_the_services_limits_and_what_each_environment_serves():
     me = _ops.me_of(contract.example("auth.status"), fake.CONSOLE)
     assert me.trains is True
     assert me.limits == UploadLimits(
-        snapshot_bytes=33554432, snapshot_rows=100000, upload_bytes=8589934592,
+        snapshot_bytes=33554432, snapshot_rows=10000000, upload_bytes=8589934592,
         upload_rows=10000000, csv_bytes=268435456, chunk_bytes=8388608,
         request_bytes=1048576,
     )  # fmt: skip
