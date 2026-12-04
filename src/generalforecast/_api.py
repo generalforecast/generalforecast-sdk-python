@@ -462,24 +462,34 @@ class Selection(Payload):
     """The Selection schema.
 
     which context rows a query sees; fractions below 1 are of the model's row cap,
-    integers are rows; `core: null` is the whole table
+    integers are rows; `core: null` is the whole table. `seed` draws the core.
+    `group_by` names a column whose value keys each query's context: a query reads the
+    core and up to `neighbors` rows of its key (its latest where the context has
+    times), and queries of one key share one context. A predictor deployed to the
+    hosted platform reads contexts by key; an ad hoc call and gf serve refuse
+    `group_by`
     """
 
     core: float | None = None
     neighbors: float | None = None
     kind: Literal["stratified", "random"] | None = None
     recent: int | None = None
+    seed: int | None = None
+    group_by: str | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("core", "core", False, _union(_number, _null)),
         Field("neighbors", "neighbors", False, _number),
         Field("kind", "kind", False, _literal("stratified", "random")),
         Field("recent", "recent", False, _union(_integer, _null)),
+        Field("seed", "seed", False, _integer),
+        Field("group_by", "group_by", False, _text),
     )
     DEFAULTS: ClassVar[dict[str, Any]] = {
         "core": 0.25,
         "neighbors": 0.75,
         "kind": "stratified",
+        "seed": 0,
     }
 
 

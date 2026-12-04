@@ -627,19 +627,25 @@ class Estimate:
 
 @dataclass(frozen=True)
 class Selection:
-    """How a predictor draws each query's context from a large one: a core plus neighbors."""
+    """How a predictor draws each query's context from a large one: a core plus neighbors.
+
+    `group_by` names a column whose value keys each query's context: a query
+    reads the core and up to `neighbors` rows of its key, and queries of one
+    key share one context. Only a deployed predictor reads contexts by key.
+    """
 
     core: float | int | None = None
     neighbors: float | int | None = None
     kind: Literal["stratified", "random"] | None = None
     recent: int | None = None
     seed: int = 0
+    group_by: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         """The selection as a spec sends it."""
         out = {
             k: getattr(self, k)
-            for k in ("core", "neighbors", "kind", "recent")
+            for k in ("core", "neighbors", "kind", "recent", "group_by")
             if getattr(self, k) is not None
         }
         if self.seed:

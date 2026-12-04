@@ -138,13 +138,19 @@ export type ColumnType = "number" | "category" | "text" | "boolean" | "date" | "
 
 /**
  * which context rows a query sees; fractions below 1 are of the model's row cap,
- * integers are rows; `core: null` is the whole table
+ * integers are rows; `core: null` is the whole table. `seed` draws the core. `group_by`
+ * names a column whose value keys each query's context: a query reads the core and up
+ * to `neighbors` rows of its key (its latest where the context has times), and queries
+ * of one key share one context. A predictor deployed to the hosted platform reads
+ * contexts by key; an ad hoc call and gf serve refuse `group_by`
  */
 export interface Selection {
   core?: number | null;
   neighbors?: number;
   kind?: "stratified" | "random";
   recent?: number | null;
+  seed?: number;
+  group_by?: string;
 }
 
 /**
