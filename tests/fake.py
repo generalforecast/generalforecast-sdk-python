@@ -32,6 +32,9 @@ from tests import contract
 TOKEN = "gf_test_0123456789abcdefghijklmnopqrstuv"
 CONSOLE = "https://app.generalforecast.com"
 NOW = "2026-11-21T09:12:04Z"
+# The key's organization, which auth/status and a device login's token name,
+# and by its old name, `workspace`, for one release.
+ORGANIZATION = {"id": "acme", "display_name": "Acme Analytics"}
 EPOCH = 1795252324.0  # NOW, in Unix seconds
 DAY = 86400.0
 ARROW = "application/vnd.apache.arrow.stream"
@@ -362,7 +365,7 @@ def auth_status(fake: Fake, call: Call) -> Any:
     status.update(
         principal={"kind": "api-key", "id": fake.key["id"], "project": fake.project},
         key={**fake.key, "project": fake.project}, email="maya@acme.com", machine="maya-mbp",
-        workspace={"id": "acme", "display_name": "Acme Analytics"}, url=fake.link(),
+        organization=ORGANIZATION, workspace=ORGANIZATION, url=fake.link(),
         trains=fake.trains, limits=fake.limits,
     )  # fmt: skip
     return ok(status)
@@ -398,7 +401,7 @@ def device_token(fake: Fake, call: Call) -> Any:
         access_token=TOKEN, expires_at=expires, project=fake.project,
         key={"id": "key-0f1e2d3c4b5a69788796", "name": f"{login['client']}-{login['machine']}",
              "project": fake.project, "expires_at": expires, "ephemeral": notebook},
-        email="maya@acme.com", workspace={"id": "acme", "display_name": "Acme Analytics"},
+        email="maya@acme.com", organization=ORGANIZATION, workspace=ORGANIZATION,
         url=fake.link(),
     )  # fmt: skip
     return ok(token)
@@ -1517,18 +1520,15 @@ N = r"([^/]+)"
 
 
 def implied(method: str, path: str) -> str:
-    """The route a path is for: `/v1/contexts` is the key's project's, `{P}/contexts`.
+    """The project form of a path: `/v1/contexts` is the key's project's, `{P}/contexts`.
 
-    The plane reads a product route without the project prefix as the
-    caller's key's (gfi's `routes.implied`); a path that is a route of its
-    own, such as `/v1/auth/status`, never is.
+    The plane answers a product route without the project prefix in the
+    caller's key's project (gfi's `routes.implied`), the contract's `org.`
+    twin of the project form; a route of its own, such as `/v1/auth/status`,
+    has no project form.
     """
-    if (
-        not path.startswith("/v1/")
-        or path.startswith("/v1/projects/")
-        or contract.operation(method, path) is not None
-        or contract.operation(method, P + path[3:]) is None
-    ):
+    op = contract.operation(method, path)
+    if path.startswith("/v1/projects/") or op is None or op.id == op.base:
         return path
     return P + path[3:]
 
@@ -1650,9 +1650,9 @@ def resource_problems(
     op: contract.Operation, path: str, envelope: dict[str, Any]
 ) -> list[str]:
     """How a request envelope's `resource` departs from what the route binds (`RESOURCES`)."""
-    if op.id not in RESOURCES:
+    if op.base not in RESOURCES:
         return [f"{op.id}: the fake names no resource for the route's envelope"]
-    kind, rule = RESOURCES[op.id]
+    kind, rule = RESOURCES[op.base]
     if rule == PAYLOAD:
         named = envelope["payload"].get("name")
     elif rule.startswith("{"):
@@ -1687,7 +1687,7 @@ def request_problems(
             problems.append(
                 f"{op.id}: project path/envelope mismatch, {sent.get('project')!r}"
             )
-        problems += resource_problems(op, call.path, sent)
+        problems += resource_problems(op, call.sent, sent)
     return [f"{op.id} request: {p}" for p in problems]
 
 
@@ -1786,7 +1786,7 @@ def serve(fake: Fake) -> Callable[[], None]:
             rid = headers.get("x-gf-request-id", "r-none")
             status, result, extra = 500, None, {}
             upload = parts.path.startswith("/uploads/")
-            op = None if upload else contract.operation(self.command, path)
+            op = None if upload else contract.operation(self.command, parts.path)
             envelope = not upload and not parts.path.startswith("/v1/device-logins")
             if path != parts.path or not path.startswith(P + "/"):
                 old = {}
@@ -1814,9 +1814,9 @@ def serve(fake: Fake) -> Callable[[], None]:
                         call.envelope, call.payload = value, value.get("payload")
                     else:
                         call.payload = value
-                if path != parts.path and kind == "application/json" and call.envelope:
-                    # The plane fills in the project a JSON envelope leaves
-                    # out; an Arrow stream's it reads as sent.
+                if call.envelope is not None and "project" not in call.envelope:
+                    # The plane fills in the project an envelope leaves out,
+                    # the key's, on every route and in an Arrow stream too.
                     call.envelope = {"project": fake.project, **call.envelope}
                 fake.calls.append(call)
                 if op is None and not upload:

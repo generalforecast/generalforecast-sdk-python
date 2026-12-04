@@ -48,6 +48,11 @@ class Operation:
     def id(self) -> str:
         return self.body["operationId"]
 
+    @property
+    def base(self) -> str:
+        """The id without `org.`: an organization's route and its project form share it."""
+        return self.id.removeprefix("org.")
+
     def bound(self, path: str) -> dict[str, str]:
         """The path's parameters by name, as the template binds them."""
         found = self.pattern.match(path)

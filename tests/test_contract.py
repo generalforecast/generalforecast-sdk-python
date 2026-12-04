@@ -135,9 +135,9 @@ def test_the_contracts_examples_keep_to_its_schemas():
 def test_the_fakes_envelope_resources_are_the_contracts():
     """Each route's resource in `fake.RESOURCES` is what the contract's request examples send."""
     for op in contract.operations():
-        if op.id not in fake.RESOURCES:
+        if op.base not in fake.RESOURCES:
             continue
-        kind, rule = fake.RESOURCES[op.id]
+        kind, rule = fake.RESOURCES[op.base]
         examples = op.media().get("application/json", {}).get("examples", {})
         for name, example in examples.items():
             sent = example["value"]
