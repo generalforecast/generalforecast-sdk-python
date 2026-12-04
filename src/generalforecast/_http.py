@@ -126,23 +126,6 @@ class Request:
     respond_async: bool = False
     accept: frozenset[int] = frozenset()
 
-    @property
-    def names_project(self) -> bool:
-        """Whether the envelope must name the key's project, which the service does not fill in.
-
-        The service fills in the project of a JSON envelope sent to a route
-        of the organization's own. It reads an Arrow request's envelope, in
-        the stream's metadata, as sent, and so a JSON one sent to a route
-        outside the organization's, such as `auth/logout`.
-        """
-        return (
-            self.url is None
-            and self.envelope
-            and (
-                self.arrow is not None or (not self.scoped and self.payload is not None)
-            )
-        )
-
     def safe(self, replays: bool) -> bool:
         """Whether a try that may have reached the service may be sent again.
 
@@ -875,8 +858,6 @@ class Connection:
     The service acts in the organization the credential belongs to. A
     `project` named the deprecated way goes in `X-GF-Project` and the
     envelope, which the service checks against the credential's own.
-    `namespace` is the key's own project, once an auth status said it, for
-    the envelopes that must name it (`Request.names_project`).
     """
 
     url: str
@@ -888,7 +869,6 @@ class Connection:
     trust_env: bool = True
     user_agent: str = "generalforecast-python"
     replays: bool = False
-    namespace: str | None = None
 
     def learn(self, request: Request, status: int, headers: Mapping[str, str]) -> None:
         """Keeps whether the plane replays every write, from a reply it gave.
@@ -898,18 +878,6 @@ class Connection:
         """
         if request.url is None and status < 500:
             self.replays = headers.get(REPLAY_HEADER, "").strip() == "request-id"
-
-    def unnamed(self, request: Request) -> bool:
-        """Whether `request` must name the key's project, and none is known yet."""
-        return request.names_project and not (self.project or self.namespace)
-
-    def read(self, request: Request, reply: Reply) -> Reply:
-        """A reply, after keeping the key's own project from an auth status."""
-        if request.url is None and request.path == AUTH_STATUS:
-            result = reply.result if isinstance(reply.result, Mapping) else {}
-            key, principal = result.get("key") or {}, result.get("principal") or {}
-            self.namespace = key.get("project") or principal.get("project")
-        return reply
 
     def prepare(
         self, request: Request, rid: str
@@ -963,11 +931,10 @@ class Connection:
     def envelope(self, request: Request, rid: str) -> dict[str, Any]:
         """The `gf/v1` envelope around a request's payload.
 
-        The service fills in the project an envelope leaves out, but for one
-        it reads as sent (`Request.names_project`).
+        The service fills in the project an envelope leaves out, the
+        credential's, on every route and in an Arrow stream's metadata too.
         """
-        project = self.project or (self.namespace if request.names_project else None)
-        named = {"project": project} if project else {}
+        named = {"project": self.project} if self.project else {}
         return {
             "api_version": API_VERSION,
             **named,
@@ -1173,8 +1140,6 @@ class Transport:
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        if self.connection.unnamed(request):
-            self.send(auth_status())
         rid = self.last_request_id = request_id()
         tries = Tries(self.connection, request)
         while True:
@@ -1204,11 +1169,8 @@ class Transport:
                 continue
             if response.status_code in request.accept:
                 return Reply(response.status_code, None, response.headers, rid)
-            return self.connection.read(
-                request,
-                interpret(
-                    response.status_code, response.headers, response.content, rid
-                ),
+            return interpret(
+                response.status_code, response.headers, response.content, rid
             )
 
 
@@ -1242,8 +1204,6 @@ class AsyncTransport:
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        if self.connection.unnamed(request):
-            await self.send(auth_status())
         rid = self.last_request_id = request_id()
         tries = Tries(self.connection, request)
         while True:
@@ -1273,9 +1233,6 @@ class AsyncTransport:
                 continue
             if response.status_code in request.accept:
                 return Reply(response.status_code, None, response.headers, rid)
-            return self.connection.read(
-                request,
-                interpret(
-                    response.status_code, response.headers, response.content, rid
-                ),
+            return interpret(
+                response.status_code, response.headers, response.content, rid
             )

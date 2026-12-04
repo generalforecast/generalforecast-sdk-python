@@ -29,18 +29,17 @@ def test_the_key_names_the_organization_and_every_request_says_its_origin(fake, 
     assert capsys.readouterr().err == ""
 
 
-def test_an_envelope_the_service_reads_as_sent_names_the_keys_project(fake):
-    # An Arrow request's envelope rides in the stream's metadata, which the
-    # plane does not fill in: one auth status says the key's project, once.
+def test_an_arrow_envelope_names_no_project_either(fake):
+    # It rides in the stream's metadata, which the plane fills in as it
+    # fills in a JSON one.
     frame = pd.DataFrame({"a": [1.0, 2, 3, 4], "y": ["n", "y", "n", "y"]})
-    for _ in range(2):
-        gf.models.predict(
-            "tabicl-v2", context=frame, queries=frame.drop(columns="y"), target="y"
-        )
-    predictions = fake.calls_to("POST", r".*/predict")
-    assert [c.sent for c in predictions] == ["/v1/predict", "/v1/predict"]
-    assert [c.envelope["project"] for c in predictions] == ["acme", "acme"]
-    assert len(fake.calls_to("GET", "/v1/auth/status")) == 1
+    gf.models.predict(
+        "tabicl-v2", context=frame, queries=frame.drop(columns="y"), target="y"
+    )
+    (prediction,) = fake.calls_to("POST", r".*/predict")
+    assert prediction.sent == "/v1/predict" and prediction.table is not None
+    sent = prediction.table.schema.metadata[b"gf.request"]
+    assert "project" not in json.loads(sent)
 
 
 def test_a_project_named_the_deprecated_way_is_sent_for_the_service_to_check(

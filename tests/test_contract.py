@@ -197,12 +197,12 @@ def test_the_fake_refuses_what_the_plane_refuses(fake):
             content_type="text/plain",
         ),
     )  # fmt: skip
-    # The service fills in an organization route's project; an envelope it
-    # reads as sent names the key's own, once an auth status said it.
-    connection = _http.Connection(fake.url, TOKEN, None, "test", namespace="acme")
+    # The service fills in the project an envelope leaves out, on every
+    # route; one that names none it refuses.
+    connection = _http.Connection(fake.url, TOKEN, None, "test")
     made = _http.Request("POST", "/contexts", "context", "adult", payload={})
     assert "project" not in connection.envelope(made, "r-1")
-    assert connection.envelope(_http.auth_logout(), "r-1")["project"] == "acme"
+    assert "project" not in connection.envelope(_http.auth_logout(), "r-1")
     answer = httpx.post(
         f"{fake.url}/v1/auth/logout",
         headers={"Authorization": f"Bearer {TOKEN}", "X-GF-Request-ID": "r-1",
