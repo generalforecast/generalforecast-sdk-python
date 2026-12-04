@@ -91,6 +91,17 @@ def test_the_sdk_reads_a_model_and_a_prediction_as_the_contract_writes_them():
     assert predictions.calls == 1
 
 
+def test_the_sdk_reads_the_keys_organization_and_its_old_name():
+    # auth/status and a device login's token name it, and by `workspace`,
+    # its old name, which a plane from before organizations alone sends.
+    for result in (contract.example("auth.status"), contract.example("device.token")):
+        result["workspace"] = {"id": "old", "display_name": "Old Name"}
+        named = result["organization"]["display_name"]
+        assert _ops.me_of(result, fake.CONSOLE).organization == named != "Old Name"
+        del result["organization"]
+        assert _ops.me_of(result, fake.CONSOLE).organization == "Old Name"
+
+
 def test_the_sdk_reads_the_services_limits_and_what_each_environment_serves():
     me = _ops.me_of(contract.example("auth.status"), fake.CONSOLE)
     assert me.trains is True

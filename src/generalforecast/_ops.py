@@ -469,7 +469,7 @@ def me_of(result: Mapping[str, Any], server: str, expires: Any = None) -> Me:
     """A `Me` from an auth status or a device login's token reply."""
     principal = result.get("principal") or {}
     key = result.get("key") or {}
-    # The service still calls the key's organization its workspace.
+    # A plane from before organizations names the key's by its old name.
     organization = result.get("organization") or result.get("workspace")
     if isinstance(organization, Mapping):
         organization = organization.get("display_name") or organization.get("id")
