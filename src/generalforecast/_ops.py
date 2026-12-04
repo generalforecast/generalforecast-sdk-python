@@ -1710,12 +1710,29 @@ def snapshot_create(
     """
     _checked_name(name, "snapshot")
     meta = _metadata(metadata)
-    rows = _data.normalized(_data.table(data))
+    # Written to a file a batch at a time and sent from it: a large table is
+    # never in memory as rows and as Parquet at once.
+    spooled = _data.spooled(data)
+    try:
+        return (yield from _snapshot_upload(state, name, spooled, meta, tags, wait))
+    finally:
+        spooled.close()
+
+
+def _snapshot_upload(
+    state: State,
+    name: str,
+    spooled: _data.Spooled,
+    meta: dict[str, Any],
+    tags: Sequence[str] | None,
+    wait: bool,
+) -> Op:
+    """Sends a spooled snapshot's Parquet in chunks (`snapshot_create`)."""
     limits = yield from upload_limits(state)
-    parquet = _data.parquet(rows)
+    parquet = spooled.body
     _data.check_table(
         "snapshot",
-        rows.num_rows,
+        spooled.rows,
         len(parquet),
         (limits.upload_rows, limits.upload_bytes),
         holds="upload",
@@ -1732,7 +1749,7 @@ def snapshot_create(
         payload["tags"] = list(tags)
     reply = yield _http.snapshots_open(payload)
     opened = reply.result or {}
-    yield Say(f"Uploading {name}  {rows.num_rows:,} rows, {_data.size(len(parquet))}")
+    yield Say(f"Uploading {name}  {spooled.rows:,} rows, {_data.size(len(parquet))}")
     yield from _chunks(
         name,
         parquet,

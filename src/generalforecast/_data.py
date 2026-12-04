@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import hashlib
 import io
+import mmap
 import os
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -302,6 +304,99 @@ def parquet(data: pa.Table) -> bytes:
     sink = io.BytesIO()
     pq.write_table(data, sink, compression="zstd")
     return sink.getvalue()
+
+
+SPOOL_ROWS = 65_536
+"""The most rows a spooled upload normalizes at a time."""
+
+
+class Spooled:
+    """Normalized rows in a temporary Parquet file, whose `body` is sent from the file a slice at a time.
+
+    Attributes:
+        rows: The rows.
+        columns: The columns.
+        body: The file's bytes, mapped: sliced and measured as bytes are,
+            never read into memory whole.
+    """
+
+    def __init__(self, file: Any, rows: int, columns: int) -> None:
+        """Rows written to `file`, an open temporary file it closes."""
+        self._file, self.rows, self.columns = file, rows, columns
+        file.flush()
+        self.body: Any = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
+
+    def close(self) -> None:
+        """Unmaps and deletes the file."""
+        self.body.close()
+        self._file.close()
+
+
+def _batches(data: Any, what: str) -> tuple[pa.Schema, Any]:
+    """Rows a batch at a time: a Parquet file's read as stored, anything else read whole first."""
+    if isinstance(data, (str, os.PathLike)):
+        path = Path(os.fspath(data)).expanduser()
+        if FILE_FORMATS.get(path.suffix.lower()) == "parquet" and path.is_file():
+            import pyarrow.parquet as pq
+
+            try:
+                # Pre-buffering would keep each row group read until the
+                # file closes: a pass would come to hold the whole file.
+                file = pq.ParquetFile(path, pre_buffer=False)
+                schema = file.schema_arrow
+                batches = file.iter_batches(batch_size=SPOOL_ROWS, use_threads=False)
+            except (pa.ArrowException, OSError) as error:
+                raise InvalidInput(f"cannot read `{path}`: {error}") from None
+            return schema, batches
+    whole = table(data, what=what)
+    return whole.schema, iter(whole.to_batches(max_chunksize=SPOOL_ROWS))
+
+
+def spooled(data: Any, *, what: str = "data") -> Spooled:
+    """Rows as `normalized` and `parquet` give them, written to a temporary file a batch at a time.
+
+    A Parquet file is read a batch at a time, so no more than a batch of
+    its rows is in memory however many it has; other data is read whole
+    first, as `table` reads it, but its Parquet is never held in memory.
+
+    Raises:
+        InvalidInput: As `table` and `normalized` do.
+    """
+    import pyarrow.parquet as pq
+
+    schema, batches = _batches(data, what)
+    # Open past this call: `Spooled.close` closes it.
+    file = tempfile.TemporaryFile(prefix="gf-upload-", suffix=".parquet")  # noqa: SIM115
+    rows = 0
+    writer = None
+    try:
+        try:
+            for batch in batches:
+                part = normalized(
+                    table(pa.Table.from_batches([batch], schema), what=what)
+                )
+                if writer is None:
+                    writer = pq.ParquetWriter(file, part.schema, compression="zstd")
+                elif part.schema != writer.schema:
+                    part = part.cast(writer.schema)
+                writer.write_table(part)
+                rows += part.num_rows
+            if writer is None:
+                empty = normalized(table(schema.empty_table(), what=what))
+                writer = pq.ParquetWriter(file, empty.schema, compression="zstd")
+                writer.write_table(empty)
+            columns = len(writer.schema)
+        except (pa.ArrowException, OSError) as error:
+            raise InvalidInput(
+                f"{what} cannot be read as a table: {error}", param=what
+            ) from None
+        finally:
+            if writer is not None:
+                writer.close()
+        return Spooled(file, rows, columns)
+    except BaseException:
+        file.close()
+        raise
 
 
 def read_parquet(body: bytes) -> pa.Table:
