@@ -4,7 +4,7 @@
 # committer on the branch, assistants' bots included; a message given explicitly has none.
 #
 # MERGE_APP_ID + MERGE_APP_PRIVATE_KEY belong to the org-owned gf-merge-bot GitHub App (contents,
-# pull requests and workflows, read and write), falling back to MERGE_TOKEN while repos cut over:
+# pull requests and workflows, read and write):
 # a merge made with the workflow's own token doesn't start the workflows that run on pushes to main.
 # The workflow's own token reads the checks, which the merge token doesn't need to.
 # pull_request_target runs this file and the script from main, never the pull request's code, since
@@ -47,21 +47,16 @@ jobs:
         env:
           MERGE_APP_ID: ${{ secrets.MERGE_APP_ID }}
           MERGE_APP_PRIVATE_KEY: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
-          LEGACY_MERGE_TOKEN: ${{ secrets.MERGE_TOKEN }}
           CHECKS_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
         run: |
           set -euo pipefail
-          if { [ -z "$MERGE_APP_ID" ] || [ -z "$MERGE_APP_PRIVATE_KEY" ]; } && [ -z "$LEGACY_MERGE_TOKEN" ]; then
-            echo "::error::Add MERGE_APP_ID and MERGE_APP_PRIVATE_KEY (or legacy MERGE_TOKEN) secrets so this workflow can merge."
+          if [ -z "$MERGE_APP_ID" ] || [ -z "$MERGE_APP_PRIVATE_KEY" ]; then
+            echo "::error::Add MERGE_APP_ID and MERGE_APP_PRIVATE_KEY secrets so this workflow can merge."
             exit 1
           fi
           mint_merge_token() {
-            if [ -z "$MERGE_APP_ID" ] || [ -z "$MERGE_APP_PRIVATE_KEY" ]; then
-              printf '%s' "$LEGACY_MERGE_TOKEN"
-              return
-            fi
             python3 - <<'PY'
           import base64, json, os, subprocess, tempfile, time, urllib.request
           def b64(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
