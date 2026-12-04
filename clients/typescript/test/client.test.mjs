@@ -208,7 +208,8 @@ function mockFetch(log = []) {
       }
       envelope = {
         api_version: "gf/v1",
-        project: pathname.split("/")[3],
+        // The project form names it; an organization's route is the key's project's.
+        project: pathname.startsWith("/v1/projects/") ? pathname.split("/")[3] : "acme",
         request_id: init.headers["X-GF-Request-ID"],
         resource: chosen.value.resource,
       };
@@ -221,7 +222,8 @@ function mockFetch(log = []) {
       chosen = candidates.find((e) => e.section === "response" && e.name === request.name);
       envelope = {
         api_version: sent.api_version,
-        project: sent.project,
+        // The hosted plane fills in the project an envelope leaves out.
+        project: sent.project ?? "acme",
         request_id: sent.request_id,
         resource: sent.resource,
       };
@@ -236,10 +238,11 @@ function mockFetch(log = []) {
   };
 }
 
-function client(log) {
+/** A client of the hosted plane, or with `project`, of a `gf serve`. */
+function client(log, project) {
   return new GeneralForecast({
     apiKey: "gf_test",
-    project: "acme",
+    ...(project === undefined ? {} : { project }),
     baseUrl: "http://mock.local",
     fetch: mockFetch(log),
   });
@@ -256,24 +259,43 @@ test("the spec has request examples for every POST route and a reply for each", 
 test("predictors.predict sends the envelope and unwraps the result", async () => {
   const log = [];
   const gf = client(log);
-  const example = paired(ROUTES["predictors.predict"].path, "POST").find((p) => p.request.name === "scored");
+  const example = paired(ROUTES["org.predictors.predict"].path, "POST").find((p) => p.request.name === "scored");
   const result = await gf.predictors.predict("churn", { queries: example.request.value.payload.queries });
   assert.deepEqual(result, example.response.value.result);
   const sent = JSON.parse(log[0].init.body);
   assert.equal(sent.api_version, "gf/v1");
-  assert.equal(sent.project, "acme");
+  // The key names its organization: the route and the envelope name no project.
+  assert.equal("project" in sent, false);
+  assert.equal("X-GF-Project" in log[0].init.headers, false);
   assert.deepEqual(sent.resource, { kind: "predictor", name: "churn" });
   assert.match(sent.request_id, /^r-[0-9a-f]{32}$/);
   assert.equal(log[0].init.headers.Authorization, "Bearer gf_test");
-  assert.equal(log[0].pathname, "/v1/projects/acme/predictors/churn/predict");
+  assert.equal(log[0].pathname, "/v1/predictors/churn/predict");
+});
+
+test("a client with a project sends the project form a gf serve answers", async () => {
+  const log = [];
+  const gf = client(log, "acme");
+  const example = paired(ROUTES["predictors.predict"].path, "POST").find((p) => p.request.name === "scored");
+  const result = await gf.predictors.predict("churn", { queries: example.request.value.payload.queries });
+  assert.deepEqual(result, example.response.value.result);
+  await gf.predict(paired(ROUTES.predict.path, "POST")[0].request.value.payload);
+  await gf.models.list();
+  assert.deepEqual(
+    log.map((call) => call.pathname),
+    ["/v1/projects/acme/predictors/churn/predict", "/v1/projects/acme/predict", "/v1/projects/acme/models"],
+  );
+  assert.equal(JSON.parse(log[0].init.body).project, "acme");
+  assert.equal(log[0].init.headers["X-GF-Project"], "acme");
+  assert.throws(() => new GeneralForecast({ project: "" }), TypeError);
 });
 
 test("a declared field is a typed 422 with param and hint", async () => {
   const gf = client();
-  const example = paired(ROUTES["predictors.predict"].path, "POST").find((p) => p.request.name === "declared");
+  const example = paired(ROUTES["org.predictors.predict"].path, "POST").find((p) => p.request.name === "declared");
   await assert.rejects(
     // The client cannot send `target`; replay the raw payload through `call`.
-    gf.call(ROUTES["predictors.predict"], { project: "acme", name: "churn" }, { kind: "predictor", name: "churn" }, example.request.value.payload),
+    gf.call(ROUTES["org.predictors.predict"], { name: "churn" }, { kind: "predictor", name: "churn" }, example.request.value.payload),
     (error) => {
       assert.ok(error instanceof GFError);
       assert.equal(error.code, "ValidationError");
@@ -289,7 +311,7 @@ test("a declared field is a typed 422 with param and hint", async () => {
 
 test("an unknown predictor is NotFound", async () => {
   const gf = client();
-  const example = paired(ROUTES["predictors.predict"].path, "POST").find((p) => p.request.name === "missing");
+  const example = paired(ROUTES["org.predictors.predict"].path, "POST").find((p) => p.request.name === "missing");
   await assert.rejects(
     gf.predictors.predict("nothing", { queries: example.request.value.payload.queries }),
     (error) => error instanceof GFError && error.code === "NotFound" && error.status === 404,
@@ -298,7 +320,7 @@ test("an unknown predictor is NotFound", async () => {
 
 test("predict sends the manifest fragment and gets a result", async () => {
   const gf = client();
-  for (const { request, response } of paired(ROUTES.predict.path, "POST")) {
+  for (const { request, response } of paired(ROUTES["org.predict"].path, "POST")) {
     if (response.status === 200) {
       const result = await gf.predict(request.value.payload);
       assert.deepEqual(result, response.value.result);
@@ -315,11 +337,10 @@ test("predict sends the manifest fragment and gets a result", async () => {
 
 test("a refusal carries limit and actual", async () => {
   const gf = new GeneralForecast({
-    project: "acme",
     baseUrl: "http://mock.local",
     fetch: async (_url, init) => {
       const sent = JSON.parse(init.body);
-      const example = EXAMPLES.find((e) => e.path === ROUTES.predict.path && e.name === "selection");
+      const example = EXAMPLES.find((e) => e.path === ROUTES["org.predict"].path && e.name === "selection");
       return new Response(
         JSON.stringify({
           api_version: sent.api_version,
@@ -376,7 +397,6 @@ test("live resolves while the server answers, and the default server is the spec
   assert.deepEqual(log.map((call) => call.pathname), ["/livez"]);
   const asked = [];
   const hosted = new GeneralForecast({
-    project: "acme",
     fetch: async (url) => {
       asked.push(url);
       return new Response(JSON.stringify({ status: "ok" }), { status: 200 });
@@ -399,25 +419,32 @@ test("health resolves on 200 and throws ModelNotReady on 503", async () => {
 });
 
 test("a reply that does not echo the request is refused", async () => {
-  const gf = new GeneralForecast({
-    project: "acme",
-    baseUrl: "http://mock.local",
-    fetch: async () =>
-      new Response(
-        JSON.stringify({ api_version: "gf/v1", project: "other", request_id: "r-x", resource: { kind: "predictor", name: "churn" }, result: {} }),
-        { status: 200 },
-      ),
-  });
-  await assert.rejects(gf.predictors.predict("churn", { queries: [{ x: 1 }] }), (error) => error instanceof GFError && error.code === "Internal");
+  const answering = (project, requestId) =>
+    new GeneralForecast({
+      ...(project === undefined ? {} : { project }),
+      baseUrl: "http://mock.local",
+      requestId: () => requestId,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({ api_version: "gf/v1", project: "other", request_id: "r-x", resource: { kind: "predictor", name: "churn" }, result: {} }),
+          { status: 200 },
+        ),
+    });
+  const refused = (error) => error instanceof GFError && error.code === "Internal";
+  const queries = { queries: [{ x: 1 }] };
+  await assert.rejects(answering(undefined, "r-y").predictors.predict("churn", queries), refused);
+  // A gf serve's reply names the client's project; the hosted plane's the key's, which the client is not told.
+  await assert.rejects(answering("acme", "r-x").predictors.predict("churn", queries), refused);
+  assert.deepEqual(await answering(undefined, "r-x").predictors.predict("churn", queries), {});
 });
 
 test("contexts list, show, append and label through the envelope", async () => {
   const log = [];
   const gf = client(log);
-  const append = paired(ROUTES["contexts.append"].path, "POST")[0];
-  const label = paired(ROUTES["contexts.label"].path, "POST")[0];
+  const append = paired(ROUTES["org.contexts.append"].path, "POST")[0];
+  const label = paired(ROUTES["org.contexts.label"].path, "POST")[0];
   const name = append.request.value.resource.name;
-  const shown = EXAMPLES.find((e) => e.path === ROUTES["contexts.get"].path && e.status === 200);
+  const shown = EXAMPLES.find((e) => e.path === ROUTES["org.contexts.get"].path && e.status === 200);
   const stored = shown.value.resource.name;
   const contexts = await gf.contexts.list();
   assert.ok(contexts.length > 0);
@@ -436,10 +463,10 @@ test("contexts list, show, append and label through the envelope", async () => {
   assert.deepEqual(
     log.map((call) => `${call.method} ${call.pathname}`),
     [
-      "GET /v1/projects/acme/contexts",
-      `GET /v1/projects/acme/contexts/${stored}`,
-      `POST /v1/projects/acme/contexts/${name}/append`,
-      `POST /v1/projects/acme/contexts/${name}/label`,
+      "GET /v1/contexts",
+      `GET /v1/contexts/${stored}`,
+      `POST /v1/contexts/${name}/append`,
+      `POST /v1/contexts/${name}/label`,
     ],
   );
 });
@@ -448,21 +475,19 @@ test("predictors.predict names the environment in the query", async () => {
   const asked = [];
   const mock = mockFetch();
   const gf = new GeneralForecast({
-    project: "acme",
     baseUrl: "http://mock.local",
     fetch: async (url, init) => {
       asked.push(new URL(url).search);
       return mock(url, init);
     },
   });
-  const example = paired(ROUTES["predictors.predict"].path, "POST").find((p) => p.request.name === "scored");
+  const example = paired(ROUTES["org.predictors.predict"].path, "POST").find((p) => p.request.name === "scored");
   await gf.predictors.predict("churn", { queries: example.request.value.payload.queries, env: "staging" });
   assert.deepEqual(asked, ["?env=staging"]);
 });
 
 test("an error keeps the service's reason", async () => {
   const gf = new GeneralForecast({
-    project: "acme",
     baseUrl: "http://mock.local",
     fetch: async () =>
       new Response(
@@ -481,7 +506,6 @@ test("an error keeps the service's reason", async () => {
 test("asOf is sent as given text or seconds, and a Date as RFC 3339 UTC", async () => {
   const sent = [];
   const gf = new GeneralForecast({
-    project: "acme",
     baseUrl: "http://mock.local",
     fetch: async (_url, init) => {
       sent.push(JSON.parse(init.body).payload.as_of);

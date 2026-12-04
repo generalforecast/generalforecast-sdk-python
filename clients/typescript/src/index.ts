@@ -3,6 +3,12 @@
 
 // The General Forecast API client. Dependency-free: `fetch` from Node 20+ or
 // the browser, the envelope every route carries, and typed errors.
+//
+// The hosted plane acts in the organization the API key belongs to: its routes
+// name no project (`/v1/predictors/{name}/predict`, the spec's `org.*`
+// operations). A `gf serve` answers only the project form of each route
+// (`/v1/projects/{project}/...`) and takes the project in every envelope, so a
+// client given a `project` sends that form.
 
 import type {
   ApiError,
@@ -29,8 +35,12 @@ export * from "./types.js";
 export interface Options {
   /** an API key from `gf keys create`; omit for an unauthenticated gf serve */
   apiKey?: string;
-  /** the project every route is scoped to */
-  project: string;
+  /**
+   * the project a `gf serve` scopes its routes to; leave it out for the hosted plane,
+   * where the API key names its organization (given there, the client sends each
+   * route's deprecated project form)
+   */
+  project?: string;
   /** `https://app.generalforecast.com` (the default) or a `gf serve` address */
   baseUrl?: string;
   /** replaces the global `fetch`, for tests and custom transports */
@@ -122,8 +132,17 @@ function isApiError(value: unknown): value is ApiError {
 
 type Reply<T> = Envelope & { result: T };
 
+type Routes = typeof ROUTES;
+
+/** The id of a route the hosted plane answers as `org.<id>`, and a `gf serve` as `<id>`. */
+type Twinned = Extract<
+  { [K in keyof Routes]: K extends `org.${infer Id}` ? Id : never }[keyof Routes],
+  keyof Routes
+>;
+
 export class GeneralForecast {
-  readonly project: string;
+  /** the project a `gf serve` scopes its routes to; undefined for the hosted plane */
+  readonly project: string | undefined;
   readonly baseUrl: string;
   private readonly apiKey: string | undefined;
   private readonly fetchImpl: typeof fetch;
@@ -134,7 +153,9 @@ export class GeneralForecast {
   readonly contexts: Contexts;
 
   constructor(options: Options) {
-    if (!options.project) throw new TypeError("project is required");
+    if (options.project === "") {
+      throw new TypeError("project is empty: leave it out for the hosted plane");
+    }
     this.project = options.project;
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.apiKey = options.apiKey;
@@ -148,8 +169,8 @@ export class GeneralForecast {
   /** Score queries with an ad hoc predictor: a manifest fragment plus `context` and `queries` rows. */
   async predict(manifest: ManifestFragment): Promise<Result> {
     return this.call<Result>(
-      ROUTES.predict,
-      { project: this.project },
+      this.route("predict"),
+      {},
       { kind: "predictor", name: "ad-hoc" },
       manifest,
     );
@@ -165,6 +186,11 @@ export class GeneralForecast {
     return this.probe(ROUTES.live.path);
   }
 
+  /** A route by its project form's id: that form for a `gf serve`, else its `org.` twin. */
+  route(id: Twinned): { method: string; path: string } {
+    return this.project === undefined ? ROUTES[`org.${id}`] : ROUTES[id];
+  }
+
   /** A probe outside the envelope: resolves on 200, else throws the error the server sent. */
   private async probe(path: string): Promise<void> {
     const response = await this.fetchImpl(this.baseUrl + path, { method: "GET" });
@@ -178,7 +204,10 @@ export class GeneralForecast {
     );
   }
 
-  /** Send one enveloped request and unwrap its reply; `query` goes in the URL. */
+  /**
+   * Send one enveloped request and unwrap its reply; `query` goes in the URL. The client's
+   * `project`, when it has one, fills in a route's `{project}` and goes in the envelope.
+   */
   async call<T>(
     route: { method: string; path: string },
     params: Record<string, string>,
@@ -187,25 +216,28 @@ export class GeneralForecast {
     query?: Record<string, string>,
   ): Promise<T> {
     const requestId = this.requestId();
+    const project = this.project;
+    const bound: Record<string, string> = project === undefined ? params : { project, ...params };
     const search = query === undefined ? "" : new URLSearchParams(query).toString();
     const path =
       route.path.replace(/\{([a-z_]+)\}/g, (_, key: string) => {
-        const value = params[key];
+        const value = bound[key];
         if (value === undefined) throw new TypeError(`route needs ${key}`);
         return encodeURIComponent(value);
       }) + (search ? "?" + search : "");
     const headers: Record<string, string> = {
       Accept: "application/json",
       "X-GF-Request-ID": requestId,
-      "X-GF-Project": this.project,
     };
+    if (project !== undefined) headers["X-GF-Project"] = project;
     if (this.apiKey !== undefined) headers.Authorization = `Bearer ${this.apiKey}`;
     const init: RequestInit = { method: route.method, headers };
     if (route.method !== "GET") {
       headers["Content-Type"] = "application/json";
+      // The hosted plane fills in the project an envelope leaves out.
       init.body = JSON.stringify({
         api_version: VERSION,
-        project: this.project,
+        ...(project === undefined ? {} : { project }),
         request_id: requestId,
         resource,
         payload: payload ?? {},
@@ -229,7 +261,7 @@ export class GeneralForecast {
     if (
       response.status !== 200 ||
       envelope.api_version !== VERSION ||
-      envelope.project !== this.project ||
+      (project !== undefined && envelope.project !== project) ||
       envelope.request_id !== requestId ||
       envelope.resource?.kind !== resource.kind ||
       envelope.resource?.name !== resource.name ||
@@ -255,8 +287,8 @@ export class Predictors {
       payload.as_of = options.asOf instanceof Date ? options.asOf.toISOString() : options.asOf;
     }
     return this.client.call<Result>(
-      ROUTES["predictors.predict"],
-      { project: this.client.project, name },
+      this.client.route("predictors.predict"),
+      { name },
       { kind: "predictor", name },
       payload,
       options.env === undefined ? undefined : { env: options.env },
@@ -265,8 +297,8 @@ export class Predictors {
 
   async list(): Promise<PredictorInfo[]> {
     const result = await this.client.call<PredictorInfoList>(
-      ROUTES["predictors.list"],
-      { project: this.client.project },
+      this.client.route("predictors.list"),
+      {},
       { kind: "predictor", name: "predictors" },
     );
     return result.predictors;
@@ -274,8 +306,8 @@ export class Predictors {
 
   async get(name: string): Promise<PredictorInfo> {
     return this.client.call<PredictorInfo>(
-      ROUTES["predictors.get"],
-      { project: this.client.project, name },
+      this.client.route("predictors.get"),
+      { name },
       { kind: "predictor", name },
     );
   }
@@ -286,8 +318,8 @@ export class Models {
 
   async list(): Promise<Model[]> {
     const result = await this.client.call<ModelList>(
-      ROUTES["models.list"],
-      { project: this.client.project },
+      this.client.route("models.list"),
+      {},
       { kind: "model", name: "models" },
     );
     return result.models;
@@ -296,8 +328,8 @@ export class Models {
   /** One model by its short name, such as `tabicl-v2`, or its name, such as `tabicl-v2-classifier`. */
   async get(name: string): Promise<Model> {
     return this.client.call<Model>(
-      ROUTES["models.get"],
-      { project: this.client.project, model: name },
+      this.client.route("models.get"),
+      { model: name },
       { kind: "model", name },
     );
   }
@@ -309,8 +341,8 @@ export class Contexts {
 
   async list(): Promise<Context[]> {
     const result = await this.client.call<ContextList>(
-      ROUTES["contexts.list"],
-      { project: this.client.project },
+      this.client.route("contexts.list"),
+      {},
       { kind: "context", name: "contexts" },
     );
     return result.contexts;
@@ -318,8 +350,8 @@ export class Contexts {
 
   async get(name: string): Promise<Context> {
     return this.client.call<Context>(
-      ROUTES["contexts.get"],
-      { project: this.client.project, name },
+      this.client.route("contexts.get"),
+      { name },
       { kind: "context", name },
     );
   }
@@ -327,8 +359,8 @@ export class Contexts {
   /** Append rows; the receipt is durable acceptance, not yet serving visibility. */
   async append(name: string, options: AppendOptions): Promise<Receipt> {
     return this.client.call<Receipt>(
-      ROUTES["contexts.append"],
-      { project: this.client.project, name },
+      this.client.route("contexts.append"),
+      { name },
       { kind: "context", name },
       { write_id: options.writeId, rows: options.rows },
     );
@@ -337,8 +369,8 @@ export class Contexts {
   /** Attach one target's values to rows already in the context. */
   async label(name: string, options: LabelOptions): Promise<Receipt> {
     return this.client.call<Receipt>(
-      ROUTES["contexts.label"],
-      { project: this.client.project, name },
+      this.client.route("contexts.label"),
+      { name },
       { kind: "context", name },
       { write_id: options.writeId, target: options.target, labels: options.labels },
     );
