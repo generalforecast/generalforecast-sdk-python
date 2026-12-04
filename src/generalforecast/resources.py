@@ -249,7 +249,7 @@ class Contexts(_Sync):
         return self._run(_ops.context_get(context, version=version))
 
     def list(self) -> builtins.list[Context]:
-        """The project's contexts."""
+        """The organization's contexts."""
         return self._run(_ops.context_list())
 
     def rows(
@@ -371,7 +371,7 @@ class Experiments(_Sync):
     def list(
         self, *, context: str | Context | None = None
     ) -> builtins.list[Experiment]:
-        """The project's experiments, or those on one context."""
+        """The organization's experiments, or those on one context."""
         return self._run(_ops.experiment_list(context))
 
     def wait(
@@ -485,7 +485,7 @@ class Predictors(_Sync):
         return self._run(_ops.predictor_get(predictor))
 
     def list(self) -> builtins.list[PredictorInfo]:
-        """The project's predictors."""
+        """The organization's predictors."""
         return self._run(_ops.predictor_list())
 
     def revisions(self, predictor: str | PredictorInfo) -> builtins.list[Revision]:
@@ -567,10 +567,10 @@ class Predictors(_Sync):
 
 
 class Sources(_Sync):
-    """Sources: workspace connections to warehouses and buckets."""
+    """Sources: the organization's connections to warehouses and buckets."""
 
     def list(self) -> SourceList:
-        """The workspace's sources; `available` is False where the service connects none."""
+        """The organization's sources; `available` is False where the service connects none."""
         return self._run(_ops.source_list())
 
     def get(self, source: str | Source) -> Source:
@@ -611,7 +611,7 @@ class Keys(_Sync):
     """API keys: by id, by name, or the `Key` itself."""
 
     def list(self) -> builtins.list[Key]:
-        """The project's keys."""
+        """The organization's keys."""
         return self._run(_ops.key_list())
 
     def create(
@@ -638,7 +638,7 @@ class Keys(_Sync):
 
 
 class Models(_Sync):
-    """Models: the catalog and the project's published fine-tune versions."""
+    """Models: the catalog and the organization's published fine-tune versions."""
 
     def list(
         self, *, task: Task | None = None, all: bool = False
@@ -685,7 +685,7 @@ class Models(_Sync):
 class Snapshots(_Sync):
     """Named, immutable training tables: uploaded in chunks, streamed as Arrow, or generated in synthetic batches.
 
-    A name is unique in the project and never reused, even once its
+    A name is unique in the organization and never reused, even once its
     snapshot is deleted. Runs read snapshots by name; the same name with
     the same table again returns the snapshot, and with another table is
     refused with `Conflict`.
@@ -787,7 +787,7 @@ class Snapshots(_Sync):
         return self._run(_ops.synthetic_get(name))
 
     def list(self, *, tag: str | None = None) -> builtins.list[Snapshot]:
-        """The project's snapshots that are not deleted, oldest first; with `tag`, those carrying it."""
+        """The organization's snapshots that are not deleted, oldest first; with `tag`, those carrying it."""
         return self._run(_ops.snapshot_list(tag))
 
     def get(self, name: str | Snapshot) -> Snapshot:
@@ -866,7 +866,7 @@ class Runs(_Sync):
         data_digest: str | None = None,
         tag: str | None = None,
     ) -> builtins.list[FineTuneRun]:
-        """The project's runs by name and version, only those matching what is given."""
+        """The organization's runs by name and version, only those matching what is given."""
         params = {"state": state, "data_digest": data_digest, "tag": tag}
         return self._run(_ops.run_list(params))
 

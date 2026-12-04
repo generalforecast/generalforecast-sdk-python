@@ -21,6 +21,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     monkeypatch.setenv("GF_KEYCHAIN", "0")
     monkeypatch.setattr(_auth, "SESSION", None)
+    monkeypatch.setattr(_auth, "_warned", False)
     client.reset()
     yield monkeypatch
     client.reset()

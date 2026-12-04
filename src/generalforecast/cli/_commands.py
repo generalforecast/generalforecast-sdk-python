@@ -316,7 +316,7 @@ COMMANDS_LIST = [
     _command("logout", "Forget this machine's login, revoking a key `gf login` made", _login.logged_out,
              run=_login.logout, sdk="logout",
              flags=(Flag("url", "The server (default: GF_URL)", to=None, metavar="URL"),)),
-    _command("whoami", "Show who the login acts for, and in which project", _login.whoami_view,
+    _command("whoami", "Show who the login acts for, and in which organization", _login.whoami_view,
              run=_login.whoami, sdk="whoami"),
     _command("contexts create", "Create a context from a file, a source's table or query, or the API",
              _views.contexts_created, NAME, flags=(
@@ -343,7 +343,7 @@ COMMANDS_LIST = [
                                 _flag("idempotency-key", "Make the write safe to repeat", metavar="K"))),
     _command("contexts get", "Show a context and its columns", _views.contexts_get, NAME,
              flags=(_flag("version", "Show this version (default: the latest)", WHOLE),)),
-    _command("contexts list", "List the project's contexts", _views.contexts_list),
+    _command("contexts list", "List the organization's contexts", _views.contexts_list),
     _command("contexts rows", "Show a context's first rows", _views.rows_table, NAME, flags=(
         _flag("limit", "How many rows (default: 20)", WHOLE), _flag("version", "Read this version", WHOLE))),
     _command("contexts delete", "Delete a context", _views.deleted("context"), NAME, flags=(YES_FLAG,),
@@ -407,7 +407,7 @@ COMMANDS_LIST = [
         Flag("follow", "Keep printing entries as they are written", YES, to=None))),
     _command("predictors delete", "Delete a predictor and its revisions", _views.deleted("predictor"), NAME,
              flags=(YES_FLAG,), before=predictor_and_revisions, ask=_views.predictor_question),
-    _command("sources list", "List the workspace's sources", _views.sources_list),
+    _command("sources list", "List the organization's sources", _views.sources_list),
     _command("sources get", "Show a source", _views.sources_get, NAME),
     _command("sources test", "Test a source's connection now", _views.source_tested, NAME),
     _command("sources create", "Connect a warehouse or bucket", _views.source_created, NAME, flags=(
@@ -420,7 +420,7 @@ COMMANDS_LIST = [
              flags=(_flag("table", "The table", metavar="T"), _flag("sql", "A query", metavar="Q"))),
     _command("sources delete", "Delete a source", _views.deleted("source"), NAME, flags=(YES_FLAG,),
              ask=_ask("source")),
-    _command("keys list", "List the project's keys", _views.keys_list),
+    _command("keys list", "List the organization's keys", _views.keys_list),
     _command("keys create", "Create a key; its token is shown once",
              _views.key_created("Created", "{permissions} permissions, {expires}"), NAME, flags=(
                  _flag("permissions", "The permissions (default: the standard set)", NAMES, metavar="P,..."),
@@ -521,5 +521,5 @@ GROUPS: dict[tuple[str, ...], str] = {
     ): "Fine-tuning runs: each run of a name publishes its next version, NAME@ftN",
     ("sources",): "Workspace connections to warehouses and buckets",
     ("keys",): "API keys",
-    ("models",): "The catalog, and the project's published fine-tune versions",
+    ("models",): "The catalog, and the organization's published fine-tune versions",
 }

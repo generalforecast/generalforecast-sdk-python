@@ -270,7 +270,9 @@ class Flag:
     """A flag: one keyword argument of the SDK method, or `to=None` for one the CLI keeps.
 
     `to` defaults to the name with `-` as `_`; a dotted `to` (`plan.steps`)
-    is one field of the dict the keyword takes, nested at each dot.
+    is one field of the dict the keyword takes, nested at each dot. A
+    `hidden` flag is read but left out of help and suggestions: a
+    deprecated one that old scripts still pass.
     """
 
     name: str
@@ -280,6 +282,7 @@ class Flag:
     metavar: str | None = None
     repeat: bool = False
     short: str | None = None
+    hidden: bool = False
 
     @property
     def option(self) -> str:
@@ -371,7 +374,7 @@ class Parser(argparse.ArgumentParser):
         if unknown:
             word = unknown[1]
             if word.startswith("-"):
-                near = suggest(word, [f.option for f in self.flags])
+                near = suggest(word, [f.option for f in self.flags if not f.hidden])
                 raise Usage(
                     f"`{self.prog}` has no flag `{word}`",
                     tip=f"a similar flag exists: `{near}`" if near else None,

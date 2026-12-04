@@ -167,7 +167,12 @@ def no_column(context: str, column: str, names: list[str]) -> Refusal:
 
 @dataclass
 class Call:
-    """One request as the fake saw it."""
+    """One request as the fake saw it.
+
+    `path` is the route's, under the project as the contract writes it;
+    `sent` is the path the client sent, `/v1/contexts` for a product route
+    whose project the key names.
+    """
 
     method: str
     path: str
@@ -177,6 +182,7 @@ class Call:
     body: bytes = b""
     table: pa.Table | None = None
     envelope: dict[str, Any] | None = None
+    sent: str = ""
 
 
 @dataclass
@@ -1508,6 +1514,25 @@ def runs_cancel(fake: Fake, call: Call, segment: str) -> Any:
 
 P = "/v1/projects/acme"
 N = r"([^/]+)"
+
+
+def implied(method: str, path: str) -> str:
+    """The route a path is for: `/v1/contexts` is the key's project's, `{P}/contexts`.
+
+    The plane reads a product route without the project prefix as the
+    caller's key's (gfi's `routes.implied`); a path that is a route of its
+    own, such as `/v1/auth/status`, never is.
+    """
+    if (
+        not path.startswith("/v1/")
+        or path.startswith("/v1/projects/")
+        or contract.operation(method, path) is not None
+        or contract.operation(method, P + path[3:]) is None
+    ):
+        return path
+    return P + path[3:]
+
+
 ROUTES: list[tuple[str, str, Callable[..., Any]]] = [
     ("GET", "/v1/auth/status", auth_status),
     ("POST", "/v1/auth/logout", auth_logout),
@@ -1756,18 +1781,24 @@ def serve(fake: Fake) -> Callable[[], None]:
             if parts.path in PAGES:
                 self.send(*_page(self.command, parts.path, query))
                 return
-            call = Call(self.command, parts.path, query, headers, body=body)
+            path = implied(self.command, parts.path)
+            call = Call(self.command, path, query, headers, body=body, sent=parts.path)
             rid = headers.get("x-gf-request-id", "r-none")
             status, result, extra = 500, None, {}
             upload = parts.path.startswith("/uploads/")
-            op = None if upload else contract.operation(self.command, parts.path)
+            op = None if upload else contract.operation(self.command, path)
             envelope = not upload and not parts.path.startswith("/v1/device-logins")
+            if path != parts.path or not path.startswith(P + "/"):
+                old = {}
+            else:
+                # The old form of a product route, as the plane answers it.
+                successor = "/v1" + path.removeprefix(P)
+                old = {"Deprecation": "true",
+                       "Link": f'<{successor}>; rel="successor-version"'}  # fmt: skip
             try:
-                if (
-                    parts.path.startswith(P)
-                    and headers.get("x-gf-project") != fake.project
-                ):
-                    raise Refusal(400, "ValidationError", "X-GF-Project is missing")
+                named = headers.get("x-gf-project")
+                if named is not None and named != fake.project:
+                    raise Refusal(422, "ValidationError", "project key/header mismatch")
                 if envelope and headers.get("authorization") != f"Bearer {TOKEN}":
                     raise Refusal(401, "Unauthorized", "not logged in")
                 kind = headers.get("content-type", "")
@@ -1783,6 +1814,9 @@ def serve(fake: Fake) -> Callable[[], None]:
                         call.envelope, call.payload = value, value.get("payload")
                     else:
                         call.payload = value
+                if path != parts.path and call.envelope is not None:
+                    # The plane fills in the project an envelope leaves out.
+                    call.envelope = {"project": fake.project, **call.envelope}
                 fake.calls.append(call)
                 if op is None and not upload:
                     raise Refusal(
@@ -1792,7 +1826,7 @@ def serve(fake: Fake) -> Callable[[], None]:
                 if refused:
                     fake.errors.extend(refused)
                     raise Refusal(422, "ValidationError", refused[0])
-                prediction = re.fullmatch(f"{P}/predictions/(.+)", parts.path)
+                prediction = re.fullmatch(f"{P}/predictions/(.+)", path)
                 if prediction:
                     status, result, extra = pending.pop(prediction[1])
                 else:
@@ -1825,6 +1859,7 @@ def serve(fake: Fake) -> Callable[[], None]:
                 extra = {**extra, "Retry-After": "0"}
             if fake.replays and status < 500:
                 extra = {**extra, "X-GF-Replay": "request-id"}
+            extra = {**extra, **old}
             raw, kind = json.dumps(data).encode(), "application/json"
             if status == 200 and call.table is not None and _accepts_arrow(headers):
                 raw, kind = _arrow_answer(data), ARROW

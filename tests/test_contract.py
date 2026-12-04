@@ -197,11 +197,12 @@ def test_the_fake_refuses_what_the_plane_refuses(fake):
             content_type="text/plain",
         ),
     )  # fmt: skip
-    # An envelope without the project, which no client sends.
-    with pytest.raises(gf.InvalidInput, match="no project chosen"):
-        _http.Connection(fake.url, TOKEN, None, "test").envelope(
-            _http.auth_logout(), "r-1"
-        )
+    # The service fills in an organization route's project; a route outside
+    # it, read before the key, names the key's own.
+    connection = _http.Connection(fake.url, TOKEN, None, "test")
+    listing = _http.Request("GET", "/contexts", "context", "contexts")
+    assert "project" not in connection.envelope(listing, "r-1")
+    assert connection.envelope(_http.auth_logout("acme"), "r-1")["project"] == "acme"
     answer = httpx.post(
         f"{fake.url}/v1/auth/logout",
         headers={"Authorization": f"Bearer {TOKEN}", "X-GF-Request-ID": "r-1",

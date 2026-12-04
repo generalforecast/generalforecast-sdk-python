@@ -5,12 +5,13 @@
 
 An upload to a signed resumable URL keeps its session on the object store
 for days. While its bytes go up, gf keeps the session's URL in a private
-file under `~/.config/gf/uploads/`, named by a hash of the server, project,
-what is uploaded (`context adult`), the table's digest and its size. The
-next upload of the same rows there finds it, asks the session how many
-bytes it holds, and sends the rest. The file goes once the upload is done,
-or when it is older than KEEP_SECONDS. Where private files are not
-supported nothing is kept, and an upload starts again from its first byte.
+file under `~/.config/gf/uploads/`, named by a hash of the client's server
+and credential, what is uploaded (`context adult`), the table's digest and
+its size. The next upload of the same rows there finds it, asks the
+session how many bytes it holds, and sends the rest. The file goes once the
+upload is done, or when it is older than KEEP_SECONDS. Where private files
+are not supported nothing is kept, and an upload starts again from its
+first byte.
 """
 
 from __future__ import annotations

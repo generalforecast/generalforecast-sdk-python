@@ -132,9 +132,9 @@ class Notify:
 class State:
     """What a client remembers between calls: snapshots it knows the service holds, and the sizes it takes data in.
 
-    `scope` names where the client sends (its server and project, or its
-    credential while the project is not known), so an upload left open is
-    resumed only where it was opened.
+    `scope` names where the client sends (its server, its credential and
+    any project named), so an upload left open is resumed only where it was
+    opened.
     """
 
     snapshots: set[str] = field(default_factory=set)
@@ -457,6 +457,17 @@ def whoami(server: str) -> Op:
     return me_of(reply.result or {}, server)
 
 
+def logout(server: str) -> Op:
+    """Revokes the key making the call.
+
+    `auth/logout` is a route outside the organization's, whose envelope the
+    service reads before the key, so it names the key's project, which an
+    auth status says.
+    """
+    me = yield from whoami(server)
+    yield _http.auth_logout(me.project)
+
+
 def upload_limits(state: State) -> Op:
     """The sizes the service takes data in, as `auth.status` says them; asked once a client."""
     if state.limits is None:
@@ -469,9 +480,10 @@ def me_of(result: Mapping[str, Any], server: str, expires: Any = None) -> Me:
     """A `Me` from an auth status or a device login's token reply."""
     principal = result.get("principal") or {}
     key = result.get("key") or {}
-    workspace = result.get("workspace")
-    if isinstance(workspace, Mapping):
-        workspace = workspace.get("display_name") or workspace.get("id")
+    # The service still calls the key's organization its workspace.
+    organization = result.get("organization") or result.get("workspace")
+    if isinstance(organization, Mapping):
+        organization = organization.get("display_name") or organization.get("id")
     project = result.get("project") or key.get("project") or principal.get("project")
     found = load(Key, key) if key else None
     token_expires = instant(expires) if expires is not None else None
@@ -483,7 +495,7 @@ def me_of(result: Mapping[str, Any], server: str, expires: Any = None) -> Me:
     limits = result.get("limits")
     return Me(
         email=result.get("email"),
-        workspace=workspace,
+        organization=organization,
         project=project,
         key=found,
         token_expires=token_expires,
@@ -1062,7 +1074,7 @@ def context_get(context: Any, *, version: int | None = None) -> Op:
 
 
 def context_list() -> Op:
-    """Lists the project's contexts."""
+    """Lists the organization's contexts."""
     reply = yield _http.contexts_list()
     return loads(Context, (reply.result or {}).get("contexts"))
 
@@ -1987,7 +1999,7 @@ def key_id(key: Any) -> Op:
 
 
 def key_list() -> Op:
-    """Lists the project's keys."""
+    """Lists the organization's keys."""
     reply = yield _http.keys_list()
     return loads(Key, (reply.result or {}).get("keys"))
 

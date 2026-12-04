@@ -67,7 +67,7 @@ def test_every_command_of_the_spec_is_in_the_table_and_mirrors_an_sdk_method(env
         if line.strip()
     }
     assert set(_commands.COMMANDS) == wanted
-    client = Client(api_key="gf_test", project="acme")
+    client = Client(api_key="gf_test")
     for command in _commands.COMMANDS.values():
         if command.run is not None and command.words[0] in (
             "login",
@@ -389,9 +389,10 @@ def test_login_with_a_piped_key_keeps_it_and_logout_forgets_it(monkeypatch, fake
 
     monkeypatch.delenv("GF_API_KEY")
     code, _, err = gf_cli(monkeypatch, "login", "--key", stdin=fake_token())
-    assert code == 0 and "Logged in maya@acme.com, project acme" in err
+    assert code == 0 and "Logged in maya@acme.com to Acme Analytics" in err
     stored = _auth.CredentialStore().load(fake.url)
     assert stored.key == fake_token().strip() and not stored.minted
+    assert stored.organization == "Acme Analytics"
     assert gf_cli(monkeypatch, "contexts", "list")[0] == 0
     code, _, err = gf_cli(monkeypatch, "logout")
     assert code == 0 and "removed the key notebook-maya-mbp" in err
@@ -399,6 +400,20 @@ def test_login_with_a_piped_key_keeps_it_and_logout_forgets_it(monkeypatch, fake
         "a pasted key is forgotten, not revoked"
     )
     assert "no login was kept" in gf_cli(monkeypatch, "logout")[2]
+
+
+def test_project_is_hidden_from_help_and_still_read_with_one_warning(monkeypatch, fake):
+    assert "--project" not in gf_cli(monkeypatch, "--help")[1]
+    assert "--project" not in gf_cli(monkeypatch, "contexts", "list", "--help")[1]
+    code, _, err = gf_cli(monkeypatch, "contexts", "list", "--project", "acme")
+    warned = "`--project` is deprecated: the API key names its organization"
+    assert code == 0 and err.splitlines() == [f"warning: {warned}, so leave it out"]
+    listing = fake.calls[-1]
+    assert listing.sent == "/v1/contexts" and listing.headers["x-gf-project"] == "acme"
+    # A project the key does not belong to is the service's to refuse.
+    code, _, err = gf_cli(monkeypatch, "contexts", "list", "--project", "beta")
+    assert code == 1 and "mismatch" in err
+    fake.errors.clear()
 
 
 def test_whoami_shows_a_key_that_never_expires_without_a_date(monkeypatch, fake):
@@ -526,7 +541,9 @@ def test_a_broken_credentials_file_is_reported_as_what_it_is(monkeypatch, env):
 
     env.setenv("GF_URL", "http://127.0.0.1:9")
     store = _auth.CredentialStore()
-    store.save(_auth.Stored("http://127.0.0.1:9", "key-1", project="acme", key="k"))
+    store.save(
+        _auth.Stored("http://127.0.0.1:9", "key-1", organization="Acme", key="k")
+    )
     path = store.path
     shown = _files.shown(path)
     path.chmod(0o644)

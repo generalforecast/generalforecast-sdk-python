@@ -744,7 +744,10 @@ def sources_get(call: Call, source: Source) -> None:
     fields(call, rows)
 
 
-ACCESS = {"service_account": "the workspace's service account", "secret": "its secret"}
+ACCESS = {
+    "service_account": "the organization's service account",
+    "secret": "its secret",
+}
 
 
 def words(state: str) -> str:

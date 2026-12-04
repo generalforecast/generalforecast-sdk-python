@@ -93,13 +93,16 @@ LOG = logging.getLogger("generalforecast.http")
 
 @dataclass(frozen=True)
 class Request:
-    """One HTTP request, before the connection's project and credential are added.
+    """One HTTP request, before the connection's credential is added.
 
-    `path` is under `/v1/projects/{project}` when `scoped`, else from the
-    server's root; `url` instead sends to another origin (a signed upload
-    URL) with no credential. `payload` goes in the envelope, or as plain
-    JSON when `envelope` is false; `arrow` sends a table with the envelope
-    in its schema metadata; `body` sends bytes as they are.
+    `path` is under `/v1` when `scoped`, a product route of the organization
+    the credential belongs to, else from the server's root; `url` instead
+    sends to another origin (a signed upload URL) with no credential.
+    `payload` goes in the envelope, or as plain JSON when `envelope` is
+    false; `arrow` sends a table with the envelope in its schema metadata;
+    `body` sends bytes as they are. `project` is the one an envelope names
+    for a route outside the organization's own, which the service reads
+    before the credential.
 
     `retry` says whether a try that may have reached the service may be
     sent again: true for a route that is idempotent or that the plane
@@ -124,6 +127,7 @@ class Request:
     retry: bool | None = None
     respond_async: bool = False
     accept: frozenset[int] = frozenset()
+    project: str | None = None
 
     def safe(self, replays: bool) -> bool:
         """Whether a try that may have reached the service may be sent again.
@@ -161,10 +165,16 @@ def auth_status() -> Request:
     return Request("GET", AUTH_STATUS, "workspace", "auth", scoped=False)
 
 
-def auth_logout() -> Request:
-    """Revokes the key making the call."""
+def auth_logout(project: str | None) -> Request:
+    """Revokes the key making the call, whose envelope names the key's project."""
     return Request(
-        "POST", "/v1/auth/logout", "workspace", "auth", payload={}, scoped=False
+        "POST",
+        "/v1/auth/logout",
+        "workspace",
+        "auth",
+        payload={},
+        scoped=False,
+        project=project,
     )
 
 
@@ -294,7 +304,7 @@ def contexts_get(name: str, version: int | None = None) -> Request:
 
 
 def contexts_list() -> Request:
-    """Lists the project's contexts."""
+    """Lists the organization's contexts."""
     return Request("GET", "/contexts", "context", "contexts")
 
 
@@ -759,7 +769,7 @@ def sources_tables(name: str, prefix: str | None) -> Request:
 
 
 def keys_list() -> Request:
-    """Lists the project's keys."""
+    """Lists the organization's keys."""
     return Request("GET", "/keys", "api-key", "keys")
 
 
@@ -776,7 +786,7 @@ def keys_action(key: str, verb: str) -> Request:
 
 
 def models_list(task: str | None, all: bool) -> Request:
-    """Lists catalog models and the project's published fine-tune versions."""
+    """Lists catalog models and the organization's published fine-tune versions."""
     return Request(
         "GET",
         "/models",
@@ -852,7 +862,12 @@ def request_id() -> str:
 
 @dataclass
 class Connection:
-    """Where requests go and what they carry: server, credential, project, origin."""
+    """Where requests go and what they carry: server, credential, origin.
+
+    The service acts in the organization the credential belongs to. A
+    `project` named the deprecated way goes in `X-GF-Project` and the
+    envelope, which the service checks against the credential's own.
+    """
 
     url: str
     token: str | None
@@ -872,18 +887,6 @@ class Connection:
         """
         if request.url is None and status < 500:
             self.replays = headers.get(REPLAY_HEADER, "").strip() == "request-id"
-
-    def chosen(self) -> str:
-        """The project a scoped route's path and every envelope name.
-
-        Raises:
-            InvalidInput: When no project was chosen.
-        """
-        if not self.project:
-            raise InvalidInput(
-                "no project chosen", hint="pass project= or set GF_PROJECT"
-            )
-        return self.project
 
     def prepare(
         self, request: Request, rid: str
@@ -907,7 +910,7 @@ class Connection:
             url = request.url
             authorize = False
         elif request.scoped:
-            url = f"{self.url}/v1/projects/{_segment(self.chosen())}{request.path}"
+            url = f"{self.url}/v1{request.path}"
             authorize = True
         else:
             url = self.url + request.path
@@ -935,10 +938,12 @@ class Connection:
         return request.method, url, headers, body, dict(request.params) or None
 
     def envelope(self, request: Request, rid: str) -> dict[str, Any]:
-        """The `gf/v1` envelope around a request's payload, which names the project."""
+        """The `gf/v1` envelope around a request's payload; the service fills in `project`."""
+        project = request.project or self.project
+        named = {"project": project} if project else {}
         return {
             "api_version": API_VERSION,
-            "project": self.chosen(),
+            **named,
             "request_id": rid,
             "resource": {"kind": request.kind, "name": request.name},
             "payload": request.payload if request.payload is not None else {},

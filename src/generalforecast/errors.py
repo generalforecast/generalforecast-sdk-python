@@ -157,7 +157,7 @@ class InvalidInput(Error):
 
 
 class NotFound(Error):
-    """No resource by that name in the project."""
+    """No resource by that name in the organization."""
 
     code = "NotFound"
     _default_status = 404
@@ -214,7 +214,7 @@ class Unsupported(Error):
 
 
 class PaymentRequired(Error):
-    """The workspace's plan or credits do not cover the call."""
+    """The organization's plan or credits do not cover the call."""
 
     code = "PaymentRequired"
     _default_status = 402

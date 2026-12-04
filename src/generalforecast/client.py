@@ -3,7 +3,7 @@
 
 """`Client`, `AsyncClient`, the module's default client, and login.
 
-A client resolves its server, credential and project once (see
+A client resolves its server and credential once (see
 `generalforecast._auth`), sends every request with `X-GF-Origin`, and runs
 the operations in `generalforecast._ops`: `Client` in the calling thread,
 `AsyncClient` on an event loop. While a call waits it shows one updating
@@ -135,8 +135,8 @@ class _Base:
         self._line: Progress = _Line(
             _origin.interactive() if progress is None else progress
         )
-        # A key with no project given names one, so the server, the project
-        # given and the credential together say where an upload was opened.
+        # A key names its organization, so the server, any project given and
+        # the credential together say where an upload was opened.
         credential = hashlib.sha256((resolved.token or "").encode()).hexdigest()[:16]
         self._state = _ops.State(
             scope=f"{resolved.url} {resolved.project or ''} {credential}"
@@ -154,39 +154,32 @@ class _Base:
 
     @property
     def project(self) -> str | None:
-        """The project; for a key with no project given, known after the first call."""
+        """The project named with the deprecated `project=` or `GF_PROJECT`, else None.
+
+        The key names its organization, and the service acts in it.
+        """
         return self._connection.project
 
-    def _check(self, request: _http.Request) -> bool:
-        """Whether the project must be learned from the key before sending."""
-        if request.url is not None or (not request.envelope and not request.scoped):
-            return False
-        if not self._connection.token:
+    def _check(self, request: _http.Request) -> None:
+        """Refuses a request to the service when there is no credential to send."""
+        sends = request.url is None and (request.envelope or request.scoped)
+        if sends and not self._connection.token:
             raise _not_logged_in()
-        return request.scoped and not self._connection.project
 
     def _learned(self, reply: _http.Reply) -> None:
-        """Keeps what an auth status says: the sizes the service takes data in, and a key's project when none was given."""
-        me = _ops.me_of(reply.result or {}, self._connection.url)
-        self._state.limits = me.limits
-        self._connection.project = self._connection.project or me.project
-
-    def _scoped(self, reply: _http.Reply) -> None:
-        """Learns the project from the key's auth status, before a request under it."""
-        self._learned(reply)
-        if not self._connection.project:
-            raise InvalidInput(
-                "this key names no project", hint="pass project= or set GF_PROJECT"
-            )
+        """Keeps what an auth status says: the sizes the service takes data in."""
+        self._state.limits = _ops.me_of(reply.result or {}, self._connection.url).limits
 
 
 class Client(_Base):
     """A connection to General Forecast; its resources make every call.
 
     Credentials resolve in order: `api_key=`, `gf.login()` in this process,
-    `GF_API_KEY`, then the credentials file `gf login` writes. `GF_PROJECT`
-    and `GF_URL` override the project and server. Requests honour
-    `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. A
+    `GF_API_KEY`, then the credentials file `gf login` writes, and `GF_URL`
+    overrides the server. The key names its organization: `project=` and
+    `GF_PROJECT` are deprecated, sent for the service to check against the
+    key's own, with a warning. Requests honour `HTTPS_PROXY` and the
+    system CA bundle unless `trust_env=False`. A
     request is retried after a transient failure (a lost connection, a 502,
     503 or 504, or a 429 that passes, but not a 429 for a standing limit
     such as `run_limit_reached`), up to `retries` times over about a
@@ -244,12 +237,11 @@ class Client(_Base):
         self._transport.close()
 
     def __repr__(self) -> str:
-        """The server and project."""
-        return f"Client(url={self.url!r}, project={self.project!r})"
+        """The server."""
+        return f"Client(url={self.url!r})"
 
     def _send(self, request: _http.Request) -> _http.Reply:
-        if self._check(request):
-            self._scoped(self._transport.send(_http.auth_status()))
+        self._check(request)
         reply = self._transport.send(request)
         if request.path == _http.AUTH_STATUS:
             self._learned(reply)
@@ -362,12 +354,11 @@ class AsyncClient(_Base):
         await self._transport.close()
 
     def __repr__(self) -> str:
-        """The server and project."""
-        return f"AsyncClient(url={self.url!r}, project={self.project!r})"
+        """The server."""
+        return f"AsyncClient(url={self.url!r})"
 
     async def _send(self, request: _http.Request) -> _http.Reply:
-        if self._check(request):
-            self._scoped(await self._transport.send(_http.auth_status()))
+        self._check(request)
         reply = await self._transport.send(request)
         if request.path == _http.AUTH_STATUS:
             self._learned(reply)
@@ -501,7 +492,9 @@ def login(
     Without `key`, runs the device flow: prints a link and a code to
     approve in a signed-in browser, waits, and keeps a token that lasts 12
     hours. If the wait is interrupted or the code expires, asks for an API
-    key instead. Nothing is written to disk.
+    key instead. Nothing is written to disk. The login acts in the
+    organization of the person who approved it, or of the key; `project` is
+    deprecated.
 
     Raises:
         Unauthorized: When the login is denied or the key is refused.
@@ -509,6 +502,8 @@ def login(
     import os
 
     server = _http.server(url or os.environ.get(_auth.URL_ENV) or _http.DEFAULT_URL)
+    if project:
+        _auth.deprecated("project=")
     expires: Any = None
     minted = False
     if key is None:
@@ -524,7 +519,6 @@ def login(
             )
             key = str(granted.get("access_token") or "")
             expires = granted.get("expires_at")
-            project = project or granted.get("project")
             minted = True
         except (KeyboardInterrupt, Timeout):
             print()
@@ -546,16 +540,13 @@ def login(
         from generalforecast.types import instant
 
         me = replace(me, token_expires=instant(expires))
-    project = project or me.project
-    if project != me.project:
-        from dataclasses import replace
-
-        me = replace(me, project=project, url=f"{server}/?project={project}")
     _auth.SESSION = _auth.Session(
         server, key, project, me.email, me.token_expires, minted
     )
     reset()
-    line = f"Logged in as {me.email or 'this key'}, project {project}."
+    line = f"Logged in as {me.email or 'this key'}" + (
+        f" to {me.organization}." if me.organization else "."
+    )
     if me.token_expires is not None:
         holder = "notebook" if _origin.detect().surface == "notebook" else "session"
         until = me.token_expires.astimezone().strftime("%H:%M")
@@ -578,7 +569,7 @@ def logout() -> None:
         return
     transport = _http.Transport(connection(session.url, session.token, session.project))
     try:
-        transport.send(_http.auth_logout())
+        _drive(transport, _ops.logout(session.url))
     finally:
         transport.close()
 

@@ -72,8 +72,16 @@ def _pasted(call: Call) -> str:
 
 
 def login(call: Call) -> Me:
-    """Logs this machine in and keeps the key in the credentials file."""
+    """Logs this machine in and keeps the key in the credentials file.
+
+    The key belongs to the organization of the person who approved the
+    login, or is the one pasted in; a project named with `--project` is
+    deprecated, and only sent for the service to check.
+    """
+    from generalforecast.cli import deprecations
+
     url = server(call)
+    deprecations(call)
     project = call.options.get("project")
     if call.options.get("key"):
         token, minted = _pasted(call), False
@@ -106,9 +114,8 @@ def login(call: Call) -> Me:
         _auth.Stored(
             server=url,
             key_id=key.id if key else "",
-            project=project or me.project,
             email=me.email,
-            workspace=me.workspace,
+            organization=me.organization,
             expires=expires.isoformat() if expires else None,
             key=token,
             name=key.name if key else None,
@@ -134,13 +141,12 @@ def where(stored: _auth.Stored) -> str:
 
 
 def logged_in(call: Call, me: Me) -> None:
-    """`Logged in maya@acme.com, project acme`, then where the key is kept and until when."""
+    """`Logged in maya@acme.com to Acme`, then where the key is kept and until when."""
     from generalforecast.cli._views import day
 
     stored = call.state["stored"]
-    call.out.status(
-        "Logged in", f"{me.email or 'with this key'}, project {stored.project}"
-    )
+    organization = f" to {me.organization}" if me.organization else ""
+    call.out.status("Logged in", f"{me.email or 'with this key'}{organization}")
     expires = day(me.token_expires or (me.key.expires if me.key else None))
     call.out.status(
         "",
@@ -157,9 +163,9 @@ def logout(call: Call) -> _auth.Stored | None:
     if stored is None:
         return None
     if stored.minted and stored.key:
-        transport = _transport(url, stored.key, stored.project)
+        transport = _transport(url, stored.key, None)
         try:
-            transport.send(_http.auth_logout())
+            _drive(transport, _ops.logout(url))
         except Error as error:
             call.out.warning(
                 f"could not revoke the key {stored.name or stored.key_id}: {error.message}",
@@ -189,7 +195,7 @@ def whoami(call: Call) -> Me:
 
 
 def whoami_view(call: Call, me: Me) -> None:
-    """Email, workspace, project, key, and whether the service fine-tunes."""
+    """Email, organization, key, and whether the service fine-tunes."""
     from generalforecast.cli._views import day
 
     key = ""
@@ -201,8 +207,7 @@ def whoami_view(call: Call, me: Me) -> None:
         fine_tuning = "offered" if me.trains else "not offered by this service"
     fields = [
         ("Email", me.email),
-        ("Workspace", me.workspace),
-        ("Project", me.project),
+        ("Organization", me.organization),
         ("Key", key),
         ("Fine-tuning", fine_tuning),
     ]

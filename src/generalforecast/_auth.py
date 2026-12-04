@@ -1,13 +1,17 @@
 # SPDX-FileCopyrightText: General Forecast, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Where a client's credential, project and server come from.
+"""Where a client's credential and server come from.
 
 In order: `api_key=` given to the client, `gf.login()` in this process,
 `GF_API_KEY`, then the credentials file `gf login` writes
 (`~/.config/gf/credentials.toml`, its key in the macOS keychain when there).
-`GF_PROJECT` and `GF_URL` override the project and the server. Nothing
-else is read.
+`GF_URL` overrides the server. Nothing else is read.
+
+A key belongs to one organization, and the service acts in it, so a client
+names no project. `project=` and `GF_PROJECT` are deprecated: still read,
+and sent as the `X-GF-Project` header the service checks, with a warning
+once a process.
 """
 
 from __future__ import annotations
@@ -17,7 +21,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
@@ -37,11 +41,17 @@ PROJECT_ENV = "GF_PROJECT"
 URL_ENV = "GF_URL"
 KEYCHAIN_SERVICE = "generalforecast"
 _LIMIT = 65536
+# Whether this process has warned that naming a project is deprecated: once
+# is enough, however many clients name one, and by whichever spelling.
+_warned = False
 
 
 @dataclass
 class Session:
-    """A login held in this process's memory by `gf.login()`; never written to disk."""
+    """A login held in this process's memory by `gf.login()`; never written to disk.
+
+    `project` is one named with the deprecated `gf.login(project=...)`.
+    """
 
     url: str
     token: str
@@ -54,19 +64,39 @@ class Session:
 SESSION: Session | None = None
 
 
+def deprecated(name: str, say: Callable[[str], None] | None = None) -> None:
+    """Warns once a process that naming a project, here by `name`, is deprecated.
+
+    `say` writes the one line; by default a `warning:` on stderr
+    (`generalforecast.diagnostics`).
+    """
+    global _warned
+    if _warned:
+        return
+    _warned = True
+    action = "unset it" if name == PROJECT_ENV else "leave it out"
+    text = f"`{name}` is deprecated: the API key names its organization, so {action}"
+    if say is None:
+        from generalforecast.diagnostics import report
+
+        report("warning", text)
+    else:
+        say(text)
+
+
 @dataclass
 class Stored:
     """A login the credentials file holds for one server.
 
     `name` is the key's name; `minted` says `gf login` made the key, so
     `gf logout` revokes it, where a key pasted in is only forgotten.
+    `organization` is the name of the key's organization.
     """
 
     server: str
     key_id: str
-    project: str | None = None
     email: str | None = None
-    workspace: str | None = None
+    organization: str | None = None
     expires: str | None = None
     store: str = "file"
     key: str | None = None
@@ -153,9 +183,9 @@ class CredentialStore:
         return Stored(
             server=server,
             key_id=str(values["key_id"]),
-            project=values.get("project"),
             email=values.get("email"),
-            workspace=values.get("workspace"),
+            # A login from before organizations named it its workspace.
+            organization=values.get("organization") or values.get("workspace"),
             expires=values.get("expires"),
             store=store,
             key=key,
@@ -236,7 +266,7 @@ class CredentialStore:
 
 @dataclass(frozen=True)
 class Resolved:
-    """A client's connection: server, credential and where it came from, and the project."""
+    """A client's connection: server, credential and where it came from, and any project named."""
 
     url: str
     token: str | None
@@ -250,7 +280,11 @@ def resolve(
     url: str | None,
     environ: Mapping[str, str] | None = None,
 ) -> Resolved:
-    """The server, credential and project a new client uses."""
+    """The server, credential and any project a new client uses.
+
+    A project named with `project=` or `GF_PROJECT` is deprecated, and
+    warned of once (`deprecated`).
+    """
     env = os.environ if environ is None else environ
     session = SESSION
     server = _http.server(
@@ -259,6 +293,10 @@ def resolve(
         or (session.url if session else None)
         or _http.DEFAULT_URL
     )
+    if project:
+        deprecated("project=")
+    elif env.get(PROJECT_ENV):
+        deprecated(PROJECT_ENV)
     project = project or env.get(PROJECT_ENV) or None
     if api_key:
         return Resolved(server, api_key, project, "api_key")
@@ -268,5 +306,5 @@ def resolve(
         return Resolved(server, env[KEY_ENV], project, KEY_ENV)
     stored = CredentialStore(env).load(server)
     if stored is not None and stored.key:
-        return Resolved(server, stored.key, project or stored.project, "credentials")
+        return Resolved(server, stored.key, project, "credentials")
     return Resolved(server, None, project, "none")

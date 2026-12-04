@@ -22,7 +22,7 @@ import pandas as pd
 
 gf.login()
 # Open https://app.generalforecast.com/device and enter the code WXHG-PTRB
-# Logged in as maya@acme.com, project acme. This notebook holds a token until 21:14.
+# Logged in as maya@acme.com to Acme Analytics. This notebook holds a token until 21:14.
 
 cols = ["age", "workclass", "fnlwgt", "education", "education_num", "marital_status",
         "occupation", "relationship", "race", "sex", "capital_gain", "capital_loss",
@@ -70,10 +70,12 @@ The experiment appears in the console under Experiments with origin
 ## Logging in
 
 `gf.login()` holds a 12-hour token in memory and never writes a file. Outside
-a notebook, set `GF_API_KEY` (and `GF_PROJECT` if the key spans projects).
-Credentials resolve in this order: `gf.Client(api_key=...)`, `gf.login()` in
-this process, `GF_API_KEY`, then the credentials file `gf login` writes;
-`GF_PROJECT` and `GF_URL` override the project and the server.
+a notebook, set `GF_API_KEY`. Credentials resolve in this order:
+`gf.Client(api_key=...)`, `gf.login()` in this process, `GF_API_KEY`, then the
+credentials file `gf login` writes; `GF_URL` overrides the server. A key
+belongs to your organization, and every call acts in it: `project=`,
+`GF_PROJECT` and `--project` are deprecated, still accepted with a warning,
+and can be left out.
 
 Requests honour `HTTPS_PROXY` and the system CA bundle, so the SDK works behind
 a corporate proxy; `gf.Client(trust_env=False)` opts out.

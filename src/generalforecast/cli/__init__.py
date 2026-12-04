@@ -72,7 +72,8 @@ GLOBALS = (
     Flag("quiet", "Print only results and errors", YES, to=None, short="-q"),
     Flag("verbose", "Print every column and name, and request ids", YES, to=None, short="-v"),
     Flag("timeout", f"Seconds to wait for each request (default: {DEFAULT_TIMEOUT:g})", SECONDS, to=None),
-    Flag("project", "The project to use (default: GF_PROJECT, else the login's)", TEXT, to=None, metavar="NAME"),
+    # Deprecated: the key names its organization. Read, and warned of, for old scripts.
+    Flag("project", "The project to use", TEXT, to=None, metavar="NAME", hidden=True),
     Flag("help", "Print help", switch(), to=None, short="-h"),
 )  # fmt: skip
 
@@ -293,10 +294,11 @@ class Watcher:
 
 
 def _connect(call: Call) -> Client:
-    """The client a command calls: the cli origin, its project and timeout, and a `Watcher`."""
+    """The client a command calls: the cli origin, its timeout, and a `Watcher`."""
     from generalforecast._origin import Detected
     from generalforecast.client import Client
 
+    deprecations(call)
     client = Client(
         project=call.options.get("project"),
         timeout=call.options.get("timeout") or DEFAULT_TIMEOUT,
@@ -309,6 +311,20 @@ def _connect(call: Call) -> Client:
         (lambda value: reached(call, value)) if reached else (lambda value: None),
     )
     return client
+
+
+def deprecations(call: Call) -> None:
+    """Warns, as the CLI warns, of a project named with `--project` or `GF_PROJECT`.
+
+    The client would warn of it too, as `project=`; this names the flag the
+    person typed, and keeps to `-q`.
+    """
+    from generalforecast import _auth
+
+    if call.options.get("project"):
+        _auth.deprecated("--project", say=call.out.warning)
+    elif os.environ.get(_auth.PROJECT_ENV):
+        _auth.deprecated(_auth.PROJECT_ENV, say=call.out.warning)
 
 
 def as_json(call: Call, result: Any) -> Any:

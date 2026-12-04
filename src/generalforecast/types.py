@@ -871,7 +871,7 @@ class Environment:
 class Resolved:
     """A spec as the service resolved it: full model id and digest, context version, task, inputs.
 
-    `base_digest` is, for a derived model (a project's fine-tune), the
+    `base_digest` is, for a derived model (an organization's fine-tune), the
     digest of the base it was trained from; None for a catalog model.
     """
 
@@ -1084,13 +1084,13 @@ SOURCE_STATES: tuple[str, ...] = typing.get_args(SourceState)
 
 @dataclass(frozen=True)
 class Source:
-    """A workspace connection to a warehouse or bucket.
+    """An organization's connection to a warehouse or bucket.
 
-    `access` says how the service reads it: as the workspace's
+    `access` says how the service reads it: as the organization's
     `service_account`, or with the source's `secret`. `state` is what the
     last test found: `connected`, or why not (`unauthorized`, `not_found`,
     `unavailable`, `expired`), and `untested` before any test. `tables` is
-    how many tables that test found, `contexts` how many of the project's
+    how many tables that test found, `contexts` how many of the organization's
     contexts were made from it.
     """
 
@@ -1110,7 +1110,7 @@ class Source:
 
 
 class SourceList(builtins.list[Source]):
-    """The project's sources; `available` is False on a service that connects none."""
+    """The organization's sources; `available` is False on a service that connects none."""
 
     available: bool = True
 
@@ -1290,15 +1290,16 @@ class UploadLimits:
 
 @dataclass(frozen=True)
 class Me:
-    """Who the credential acts for.
+    """Who the credential acts for: a person, and the organization the key belongs to.
 
-    `trains` says whether the service fine-tunes models at all, and
-    `limits` the sizes it takes data in; a device login's reply says
-    neither, so they are None there.
+    `project` is the organization's namespace, which its fine-tuned models'
+    ids start with (`acme/credit-default@ft3`). `trains` says whether the
+    service fine-tunes models at all, and `limits` the sizes it takes data
+    in; a device login's reply says neither, so they are None there.
     """
 
     email: str | None
-    workspace: str | None
+    organization: str | None
     project: str | None
     key: Key | None
     token_expires: datetime | None
