@@ -13408,7 +13408,7 @@ paths:
                         - {name: api-keys, state: supported}
                         - {name: enterprise-sso, state: unsupported, code: EnterpriseSSOUnavailable, reason: per-company IdP connections are not implemented}
                       permission_inventory:
-                        - {name: predictors:predict, description: Predict with predictors, enforced: true, key_grantable: true, roles: [admin, editor, member, scorer]}
+                        - {name: predictors:predict, description: Predict with predictors, enforced: true, key_grantable: true, roles: [admin, member]}
                         - {name: sso:read, description: Read the organization's single sign-on, enforced: true, key_grantable: false, roles: [admin]}
                         - {name: sso:write, description: Reserved; SSO changes need an account admin, enforced: false, key_grantable: false, roles: [admin]}
                       bootstrap: consumed
@@ -14152,7 +14152,7 @@ paths:
                     result:
                       members:
                         - {issuer: "https://accounts.google.com", subject: "109876543210987654321", email: ana@acme.com, name: Ana Silva, scope_kind: account, scope_id: ws-3f9a1c2b4d5e6f70, role: admin}
-                        - {issuer: "https://accounts.google.com", subject: "112233445566778899001", email: sam@acme.com, name: Sam Rivera, scope_kind: project, scope_id: acme, role: viewer}
+                        - {issuer: "https://accounts.google.com", subject: "112233445566778899001", email: sam@acme.com, name: Sam Rivera, scope_kind: project, scope_id: acme, role: member}
   /v1/workspaces/{workspace}/members/role:
     post:
       operationId: members.update
@@ -16092,8 +16092,7 @@ components:
         `snapshots:read` reads snapshots, `snapshots:write` uploads and
         deletes them, `runs:read` reads runs and their lineage, and
         `runs:write` creates and cancels runs; `models:read` reads the
-        fine-tunes runs publish. The admin and editor roles hold all four;
-        the viewer role holds `snapshots:read` and `runs:read`.
+        fine-tunes runs publish. The admin and member roles hold all five.
         `sources:manage` adds, tests, rotates and deletes data sources and
         prepares the workspace's identity for them (`sources.prepare`); only
         the admin role holds it, so only an admin can create a key that
@@ -18847,7 +18846,7 @@ components:
         key_grantable: {type: boolean}
         roles:
           type: array
-          items: {type: string, enum: [admin, member, editor, viewer, scorer]}
+          items: {type: string, enum: [admin, member]}
 
     KeyIdentity:
       type: object
@@ -19143,12 +19142,11 @@ components:
 
     WorkspaceRole:
       type: string
-      enum: [admin, member, editor, viewer, scorer]
+      enum: [admin, member]
       description: >-
         an organization member's role: `admin` is an owner, who manages the
         organization; `member` does the product work and keeps their own
-        keys. `editor`, `viewer` and `scorer` are legacy roles that existing
-        members keep; nothing grants them any more
+        keys
     GrantableRole:
       type: string
       enum: [member, admin]

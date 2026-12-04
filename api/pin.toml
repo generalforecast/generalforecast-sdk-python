@@ -1,4 +1,4 @@
 # api/openapi.yaml is gfi's gf/api/openapi.yaml at this commit.
 # Written by api/sync.py; tests/test_spec_pin.py checks the copy against it.
-commit = "af42bee147e24e255ac68d7128f91031365e3477"
-sha256 = "6f65b311e3bfb4f330c31b7e8f7d3d1488d66852fecafda96b5b22bcce2c02d6"
+commit = "70155025d9bc7f92362a750a833d90a592c06167"
+sha256 = "721fe4b7cdcb7a1a157800805d27953453169f45459844f34daa79ceeda7e72d"

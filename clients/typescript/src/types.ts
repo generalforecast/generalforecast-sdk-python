@@ -665,13 +665,12 @@ export interface ProjectCreateRequest extends Envelope {
  * A project permission a key or role holds. Fine-tuning's: `snapshots:read` reads
  * snapshots, `snapshots:write` uploads and deletes them, `runs:read` reads runs and
  * their lineage, and `runs:write` creates and cancels runs; `models:read` reads the
- * fine-tunes runs publish. The admin and editor roles hold all four; the viewer role
- * holds `snapshots:read` and `runs:read`. `sources:manage` adds, tests, rotates and
- * deletes data sources and prepares the workspace's identity for them
- * (`sources.prepare`); only the admin role holds it, so only an admin can create a key
- * that carries it. `GET /auth/status` lists every permission with the roles that hold
- * it. The service may grant permissions this list does not name yet, so a client keeps
- * any `<group>:<action>` name it does not know as it is.
+ * fine-tunes runs publish. The admin and member roles hold all five. `sources:manage`
+ * adds, tests, rotates and deletes data sources and prepares the workspace's identity
+ * for them (`sources.prepare`); only the admin role holds it, so only an admin can
+ * create a key that carries it. `GET /auth/status` lists every permission with the
+ * roles that hold it. The service may grant permissions this list does not name yet, so
+ * a client keeps any `<group>:<action>` name it does not know as it is.
  */
 export type Permission = "predictors:read" | "predictors:write" | "predictors:predict" | "contexts:read" | "contexts:write" | "contexts:history" | "sources:read" | "sources:write" | "sources:manage" | "models:read" | "snapshots:read" | "snapshots:write" | "runs:read" | "runs:write" | "keys:read" | "keys:write" | "secrets:read" | "secrets:write" | "members:read" | "members:write" | "sso:read" | "sso:write" | "audit:read" | "operators:read" | "operators:write" | "projects:read" | string;
 
@@ -1892,7 +1891,7 @@ export interface PermissionGrant {
   description: string;
   enforced: boolean;
   key_grantable: boolean;
-  roles: Array<"admin" | "member" | "editor" | "viewer" | "scorer">;
+  roles: Array<"admin" | "member">;
 }
 
 export interface KeyIdentity {
@@ -2070,10 +2069,9 @@ export interface LoginErrorReply {
 
 /**
  * an organization member's role: `admin` is an owner, who manages the organization;
- * `member` does the product work and keeps their own keys. `editor`, `viewer` and
- * `scorer` are legacy roles that existing members keep; nothing grants them any more
+ * `member` does the product work and keeps their own keys
  */
-export type WorkspaceRole = "admin" | "member" | "editor" | "viewer" | "scorer";
+export type WorkspaceRole = "admin" | "member";
 
 /** the role an invitation, approval or role change gives */
 export type GrantableRole = "member" | "admin";

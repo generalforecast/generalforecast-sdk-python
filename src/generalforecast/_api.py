@@ -4825,19 +4825,14 @@ class PermissionGrant(Payload):
     description: str
     enforced: bool
     key_grantable: bool
-    roles: tuple[Literal["admin", "member", "editor", "viewer", "scorer"], ...]
+    roles: tuple[Literal["admin", "member"], ...]
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("name", "name", True, _decode_Permission),
         Field("description", "description", True, _text),
         Field("enforced", "enforced", True, _boolean),
         Field("key_grantable", "key_grantable", True, _boolean),
-        Field(
-            "roles",
-            "roles",
-            True,
-            _items(_literal("admin", "member", "editor", "viewer", "scorer")),
-        ),
+        Field("roles", "roles", True, _items(_literal("admin", "member"))),
     )
 
 
@@ -5349,14 +5344,8 @@ class LoginErrorReply(Payload):
     )
 
 
-WorkspaceRole = Literal["admin", "member", "editor", "viewer", "scorer"]
-_decode_WorkspaceRole: Decoder = _literal(
-    "admin",
-    "member",
-    "editor",
-    "viewer",
-    "scorer",
-)
+WorkspaceRole = Literal["admin", "member"]
+_decode_WorkspaceRole: Decoder = _literal("admin", "member")
 
 
 GrantableRole = Literal["member", "admin"]
