@@ -489,10 +489,15 @@ class Selection(Payload):
     """The Selection schema.
 
     which context rows a query sees; fractions below 1 are of the model's row cap,
-    integers are rows; `core: null` is the whole table. `strategy: exact`, alone, reads
-    every context row or refuses the call (`CapacityExceeded`, `unit: rows`) where the
-    context is past the rows the model reads whole: never a core or retrieved rows, nor
-    a smaller retry after the device runs out of memory
+    integers are rows; `core: null` is the whole table. `seed` draws the core.
+    `strategy: exact`, alone, reads every context row or refuses the call
+    (`CapacityExceeded`, `unit: rows`) where the context is past the rows the model
+    reads whole: never a core or retrieved rows, nor a smaller retry after the device
+    runs out of memory. `group_by` names a column whose value keys each query's
+    context: a query reads the core and up to `neighbors` rows of its key (its latest
+    where the context has times), and queries of one key share one context. A predictor
+    deployed to the hosted platform reads contexts by key; an ad hoc call and gf serve
+    refuse `group_by`
     """
 
     strategy: Literal["exact"] | None = None
@@ -500,6 +505,8 @@ class Selection(Payload):
     neighbors: float | None = None
     kind: Literal["stratified", "random"] | None = None
     recent: int | None = None
+    seed: int | None = None
+    group_by: str | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("strategy", "strategy", False, _literal("exact")),
@@ -507,11 +514,14 @@ class Selection(Payload):
         Field("neighbors", "neighbors", False, _number),
         Field("kind", "kind", False, _literal("stratified", "random")),
         Field("recent", "recent", False, _union(_integer, _null)),
+        Field("seed", "seed", False, _integer),
+        Field("group_by", "group_by", False, _text),
     )
     DEFAULTS: ClassVar[dict[str, Any]] = {
         "core": 0.25,
         "neighbors": 0.75,
         "kind": "stratified",
+        "seed": 0,
     }
 
 
@@ -799,6 +809,7 @@ class ContextInfo(Payload):
     read: ReadRows | None = None
     how: ReadHow | None = None
     why: ReadWhy | None = None
+    contexts: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("source", "source", True, _decode_ContextKind),
@@ -813,6 +824,7 @@ class ContextInfo(Payload):
         Field("read", "read", False, _decode_ReadRows),
         Field("how", "how", False, _decode_ReadHow),
         Field("why", "why", False, _decode_ReadWhy),
+        Field("contexts", "contexts", False, _integer),
     )
 
 

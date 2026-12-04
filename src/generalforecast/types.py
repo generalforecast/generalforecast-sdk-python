@@ -639,10 +639,13 @@ SELECTION_STRATEGIES = ("exact",)
 class Selection:
     """How a predictor draws each query's context from a large one: a core plus neighbors.
 
-    `strategy="exact"`, alone, reads every context row or refuses the call
-    with `CapacityExceeded` where the context is past the rows the model
-    reads whole: never a core or retrieved rows. `seed` is no field of the
-    service's selection and is not sent.
+    `seed` draws the core. `group_by` names a column whose value keys each
+    query's context: a query reads the core and up to `neighbors` rows of
+    its key, and queries of one key share one context; only a predictor
+    deployed to the hosted platform reads contexts by key, and an ad hoc
+    call refuses it. `strategy="exact"`, alone, reads every context row or
+    refuses the call with `CapacityExceeded` where the context is past the
+    rows the model reads whole: never a core or retrieved rows.
     """
 
     core: float | int | None = None
@@ -651,22 +654,22 @@ class Selection:
     recent: int | None = None
     seed: int = 0
     strategy: Literal["exact"] | None = None
+    group_by: str | None = None
 
     def __post_init__(self) -> None:
-        """Refuses a strategy the service does not take, or one with a core or neighbors.
+        """Refuses a strategy the service does not take, or `exact` with anything that draws rows.
 
         Raises:
-            InvalidInput: For such a strategy.
+            InvalidInput: For such a selection.
         """
+        if self.group_by is not None and (
+            not isinstance(self.group_by, str) or not self.group_by
+        ):
+            raise InvalidInput(
+                "invalid selection `group_by`: expected a column name",
+                param="selection.group_by",
+            )
         if self.strategy is None:
-            if self.seed:
-                import warnings
-
-                warnings.warn(
-                    "Selection(seed=) is not sent: the service's selection takes no seed",
-                    DeprecationWarning,
-                    stacklevel=3,
-                )
             return
         if self.strategy not in SELECTION_STRATEGIES:
             raise InvalidInput(
@@ -675,9 +678,9 @@ class Selection:
             )
         drawn = [
             k
-            for k in ("core", "neighbors", "kind", "recent")
+            for k in ("core", "neighbors", "kind", "recent", "group_by")
             if getattr(self, k) is not None
-        ]
+        ] + (["seed"] if self.seed else [])
         if drawn:
             raise InvalidInput(
                 f"selection strategy `exact` reads every row, so it takes no `{drawn[0]}`",
@@ -686,12 +689,15 @@ class Selection:
             )
 
     def to_json(self) -> dict[str, Any]:
-        """The selection as a spec sends it."""
-        return {
+        """The selection as a spec sends it, defaults left out."""
+        out = {
             k: getattr(self, k)
-            for k in ("strategy", "core", "neighbors", "kind", "recent")
+            for k in ("strategy", "core", "neighbors", "kind", "recent", "group_by")
             if getattr(self, k) is not None
         }
+        if self.seed:
+            out["seed"] = self.seed
+        return out
 
 
 PREDICTOR_FIELDS = (
@@ -1054,7 +1060,9 @@ class ContextUse:
     core and its nearest rows (`retrieved`). `why` says why `read` is fewer
     than `rows`: `whole_limit` (past the rows the model reads whole),
     `device_fallback` (out of device memory, retried smaller) or `selection`
-    (the selection declared it); None where it read every row. `used`,
+    (the selection declared it); None where it read every row. `contexts`
+    is the distinct contexts encoded for the call, one a `group_by` key or
+    a query reading its nearest rows. `used`,
     `core` and `cells` are the older fields beside them; a service that
     sends no `read` read the whole context.
     """
@@ -1066,6 +1074,7 @@ class ContextUse:
     read: int | None = None
     how: Literal["whole", "core", "retrieved"] | None = None
     why: Literal["whole_limit", "device_fallback", "selection"] | None = None
+    contexts: int | None = None
 
     @property
     def truncated(self) -> bool:

@@ -86,20 +86,25 @@ def test_a_deploy_says_how_its_calls_will_read_fewer_rows(monkeypatch, adult):
     assert code == 0 and f"warning: {said}" in err
 
 
-def test_an_exact_selection_is_sent_and_a_seed_is_not(adult):
+def test_an_exact_selection_is_sent_alone_and_a_selection_by_key_too(adult):
     exact = gf.Selection(strategy="exact")
     assert exact.to_json() == {"strategy": "exact"}
     gf.predictors.update("adult-income", selection=exact)
     sent = adult.calls_to("POST", r".*/predictors/adult-income/update")[0].payload
     assert sent["spec"]["selection"] == {"strategy": "exact"}
-    with pytest.warns(DeprecationWarning, match="not sent"):
-        seeded = gf.Selection(core=0.5, seed=7)
-    assert seeded.to_json() == {"core": 0.5}
-    with pytest.raises(gf.InvalidInput) as error:
-        gf.Selection(strategy="exact", core=0.5)
-    assert error.value.param == "selection.core"
+    keyed = gf.Selection(core=0.5, seed=7, group_by="age")
+    assert keyed.to_json() == {"core": 0.5, "group_by": "age", "seed": 7}
+    gf.predictors.update("adult-income", selection=keyed)
+    sent = adult.calls_to("POST", r".*/predictors/adult-income/update")[1].payload
+    assert sent["spec"]["selection"] == {"core": 0.5, "group_by": "age", "seed": 7}
+    for drawn in ({"core": 0.5}, {"group_by": "age"}, {"seed": 7}):
+        with pytest.raises(gf.InvalidInput) as error:
+            gf.Selection(strategy="exact", **drawn)
+        assert error.value.param == f"selection.{next(iter(drawn))}"
     with pytest.raises(gf.InvalidInput):
         gf.Selection(strategy="nearest")
+    with pytest.raises(gf.InvalidInput):
+        gf.Selection(group_by="")
 
 
 def test_a_poll_that_answers_a_final_503_or_504_sends_the_part_again_under_its_id(

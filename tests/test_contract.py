@@ -3,6 +3,7 @@
 
 """The SDK and the fake keep to `api/openapi.yaml`, the engine's contract."""
 
+import dataclasses
 import re
 
 import httpx
@@ -22,6 +23,7 @@ from generalforecast.types import (
     LogEntry,
     PredictorInfo,
     Revision,
+    Selection,
     Slice,
     Source,
     SourceTable,
@@ -93,7 +95,7 @@ def test_the_sdk_reads_a_model_and_a_prediction_as_the_contract_writes_them():
     )
     assert limits.whole == Extent(1048576, 536870912)
     assert limits.inline == Extent(262144, 51200000)
-    assert limits.accept == AcceptLimits(10000000, 512, 5120000000, 17179869184)
+    assert limits.accept == AcceptLimits(10000000, 512, 5120000000, 40960000000)
     assert limits.transport == TransportLimits(33554432, 1048576, 65536, 100000)
     result = contract.example("predictions.get")
     reply = _ops._http.Reply(200, result, {}, "r-1")
@@ -233,3 +235,16 @@ def test_every_console_link_opens_a_page(fake):
     assert fake_links_unreachable({f"{fake.url}/?project=acme&page=2"}) == [
         f"the link {fake.url}/?project=acme&page=2 answers 422"
     ]
+
+
+def test_a_selection_takes_exactly_the_contracts_fields():
+    # One selection: the spec's, field for field, which gf-server and a
+    # predictor's spec take alike.
+    fields = set(contract.spec()["components"]["schemas"]["Selection"]["properties"])
+    assert {field.name for field in dataclasses.fields(Selection)} == fields
+    drawn = Selection(
+        core=10, neighbors=20, kind="random", recent=5, seed=7, group_by="card"
+    )
+    assert set(drawn.to_json()) | {"strategy"} == fields
+    assert Selection(strategy="exact").to_json() == {"strategy": "exact"}
+    assert Selection(group_by="card").to_json() == {"group_by": "card"}

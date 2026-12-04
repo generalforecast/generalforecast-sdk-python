@@ -4413,7 +4413,7 @@ paths:
                             - {name: classification, state: supported}
                             - {name: hosted-predictor, state: supported}
                             - {name: request-context, state: supported}
-                          limits: {context_rows: 1048576, inputs: 512, steps: [{width: 512, rows: 8192}], retrieved_rows: 8192, accept: {rows: 10000000, columns: 512, cells: 5120000000, bytes: 17179869184}, whole: {rows: 1048576, cells: 536870912}, inline: {rows: 262144, cells: 51200000}, beyond: retrieval, transport: {bytes: 33554432, json_bytes: 1048576, json_values: 65536, query_rows: 100000}}
+                          limits: {context_rows: 1048576, inputs: 512, steps: [{width: 512, rows: 8192}], retrieved_rows: 8192, accept: {rows: 10000000, columns: 512, cells: 5120000000, bytes: 40960000000}, whole: {rows: 1048576, cells: 536870912}, inline: {rows: 262144, cells: 51200000}, beyond: retrieval, transport: {bytes: 33554432, json_bytes: 1048576, json_values: 65536, query_rows: 100000}}
                           warm_shapes: [{context_rows: 4096, queries: 128, inputs: 3, classes: 2}]
 
   /v1/projects/{project}/models/{model}:
@@ -4487,7 +4487,7 @@ paths:
                         - {name: classification, state: supported}
                         - {name: hosted-predictor, state: supported}
                         - {name: request-context, state: supported}
-                      limits: {context_rows: 1048576, inputs: 512, steps: [{width: 512, rows: 8192}], retrieved_rows: 8192, accept: {rows: 10000000, columns: 512, cells: 5120000000, bytes: 17179869184}, whole: {rows: 1048576, cells: 536870912}, inline: {rows: 262144, cells: 51200000}, beyond: retrieval, transport: {bytes: 33554432, json_bytes: 1048576, json_values: 65536, query_rows: 100000}}
+                      limits: {context_rows: 1048576, inputs: 512, steps: [{width: 512, rows: 8192}], retrieved_rows: 8192, accept: {rows: 10000000, columns: 512, cells: 5120000000, bytes: 40960000000}, whole: {rows: 1048576, cells: 536870912}, inline: {rows: 262144, cells: 51200000}, beyond: retrieval, transport: {bytes: 33554432, json_bytes: 1048576, json_values: 65536, query_rows: 100000}}
                       warm_shapes: [{context_rows: 4096, queries: 128, inputs: 3, classes: 2}]
                 fine_tune:
                   summary: a fine-tune by its name, with its versions
@@ -4544,7 +4544,7 @@ paths:
                         - {name: classification, state: supported}
                         - {name: hosted-predictor, state: supported}
                         - {name: request-context, state: supported}
-                      limits: {context_rows: 1048576, inputs: 512, steps: [{width: 512, rows: 8192}], retrieved_rows: 8192, accept: {rows: 10000000, columns: 512, cells: 5120000000, bytes: 17179869184}, whole: {rows: 1048576, cells: 536870912}, inline: {rows: 262144, cells: 51200000}, beyond: retrieval, transport: {bytes: 33554432, json_bytes: 1048576, json_values: 65536, query_rows: 100000}}
+                      limits: {context_rows: 1048576, inputs: 512, steps: [{width: 512, rows: 8192}], retrieved_rows: 8192, accept: {rows: 10000000, columns: 512, cells: 5120000000, bytes: 40960000000}, whole: {rows: 1048576, cells: 536870912}, inline: {rows: 262144, cells: 51200000}, beyond: retrieval, transport: {bytes: 33554432, json_bytes: 1048576, json_values: 65536, query_rows: 100000}}
                       warm_shapes: [{context_rows: 4096, queries: 128, inputs: 3, classes: 2}]
         "404":
           description: the server serves no model of that name
@@ -8995,11 +8995,16 @@ components:
       type: object
       description: |
         which context rows a query sees; fractions below 1 are of the model's
-        row cap, integers are rows; `core: null` is the whole table.
-        `strategy: exact`, alone, reads every context row or refuses the
-        call (`CapacityExceeded`, `unit: rows`) where the context is past
-        the rows the model reads whole: never a core or retrieved rows, nor
-        a smaller retry after the device runs out of memory
+        row cap, integers are rows; `core: null` is the whole table. `seed`
+        draws the core. `strategy: exact`, alone, reads every context row or
+        refuses the call (`CapacityExceeded`, `unit: rows`) where the context
+        is past the rows the model reads whole: never a core or retrieved
+        rows, nor a smaller retry after the device runs out of memory.
+        `group_by` names a column whose value keys each query's context: a
+        query reads the core and up to `neighbors` rows of its key (its
+        latest where the context has times), and queries of one key share
+        one context. A predictor deployed to the hosted platform reads
+        contexts by key; an ad hoc call and gf serve refuse `group_by`
       additionalProperties: false
       properties:
         strategy: {type: string, enum: [exact]}
@@ -9007,6 +9012,8 @@ components:
         neighbors: {type: number, default: 0.75}
         kind: {type: string, enum: [stratified, random], default: stratified}
         recent: {type: [integer, "null"]}
+        seed: {type: integer, minimum: 0, maximum: 4294967295, default: 0}
+        group_by: {type: string, minLength: 1}
 
     Manifest:
       type: object
@@ -9249,6 +9256,14 @@ components:
         read: {$ref: "#/components/schemas/ReadRows"}
         how: {$ref: "#/components/schemas/ReadHow"}
         why: {$ref: "#/components/schemas/ReadWhy"}
+        contexts:
+          type: integer
+          minimum: 0
+          description: |
+            the distinct contexts encoded to answer the call: one its queries
+            share, one a `selection.group_by` key, one a query reading its
+            nearest rows, or one a forecast series; each once however many
+            queries read it, and none the device held already
 
     Reading:
       type: object
