@@ -457,17 +457,6 @@ def whoami(server: str) -> Op:
     return me_of(reply.result or {}, server)
 
 
-def logout(server: str) -> Op:
-    """Revokes the key making the call.
-
-    `auth/logout` is a route outside the organization's, whose envelope the
-    service reads before the key, so it names the key's project, which an
-    auth status says.
-    """
-    me = yield from whoami(server)
-    yield _http.auth_logout(me.project)
-
-
 def upload_limits(state: State) -> Op:
     """The sizes the service takes data in, as `auth.status` says them; asked once a client."""
     if state.limits is None:

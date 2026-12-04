@@ -1814,8 +1814,9 @@ def serve(fake: Fake) -> Callable[[], None]:
                         call.envelope, call.payload = value, value.get("payload")
                     else:
                         call.payload = value
-                if path != parts.path and call.envelope is not None:
-                    # The plane fills in the project an envelope leaves out.
+                if path != parts.path and kind == "application/json" and call.envelope:
+                    # The plane fills in the project a JSON envelope leaves
+                    # out; an Arrow stream's it reads as sent.
                     call.envelope = {"project": fake.project, **call.envelope}
                 fake.calls.append(call)
                 if op is None and not upload:

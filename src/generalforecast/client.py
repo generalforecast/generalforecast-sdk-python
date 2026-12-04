@@ -569,7 +569,7 @@ def logout() -> None:
         return
     transport = _http.Transport(connection(session.url, session.token, session.project))
     try:
-        _drive(transport, _ops.logout(session.url))
+        transport.send(_http.auth_logout())
     finally:
         transport.close()
 

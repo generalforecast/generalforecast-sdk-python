@@ -165,7 +165,7 @@ def logout(call: Call) -> _auth.Stored | None:
     if stored.minted and stored.key:
         transport = _transport(url, stored.key, None)
         try:
-            _drive(transport, _ops.logout(url))
+            transport.send(_http.auth_logout())
         except Error as error:
             call.out.warning(
                 f"could not revoke the key {stored.name or stored.key_id}: {error.message}",
