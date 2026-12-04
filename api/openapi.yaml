@@ -3759,6 +3759,7 @@ paths:
                         metric: auroc
                         runs:
                         - number: 1
+                          title: null
                           state: finished
                           models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                           best: null
@@ -3772,6 +3773,7 @@ paths:
                         run:
                           experiment: adult-income
                           number: 1
+                          title: null
                           state: finished
                           stale: false
                           models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -3893,6 +3895,7 @@ paths:
                       metric: auroc
                       runs:
                       - number: 1
+                        title: null
                         state: queued
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                         best: null
@@ -3906,6 +3909,7 @@ paths:
                       run:
                         experiment: adult-income
                         number: 1
+                        title: null
                         state: queued
                         stale: false
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4049,6 +4053,7 @@ paths:
                         metric: auroc
                         runs:
                         - number: 1
+                          title: null
                           state: finished
                           models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                           best: null
@@ -4062,6 +4067,7 @@ paths:
                         run:
                           experiment: adult-income
                           number: 1
+                          title: null
                           state: finished
                           stale: false
                           models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4186,6 +4192,7 @@ paths:
                       metric: auroc
                       runs:
                       - number: 1
+                        title: null
                         state: queued
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                         best: null
@@ -4199,6 +4206,7 @@ paths:
                       run:
                         experiment: adult-income
                         number: 1
+                        title: null
                         state: queued
                         stale: false
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4331,6 +4339,7 @@ paths:
                       metric: auroc
                       runs:
                       - number: 1
+                        title: null
                         state: finished
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                         best: tabicl-v2
@@ -4344,6 +4353,7 @@ paths:
                       run:
                         experiment: adult-income
                         number: 1
+                        title: null
                         state: finished
                         stale: false
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4477,6 +4487,7 @@ paths:
                       metric: auroc
                       runs:
                       - number: 1
+                        title: null
                         state: finished
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                         best: tabicl-v2
@@ -4490,6 +4501,7 @@ paths:
                       run:
                         experiment: adult-income
                         number: 1
+                        title: null
                         state: finished
                         stale: false
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4632,6 +4644,7 @@ paths:
                       metric: auroc
                       runs:
                       - number: 1
+                        title: null
                         state: finished
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                         best: tabicl-v2
@@ -4645,6 +4658,7 @@ paths:
                       run:
                         experiment: adult-income
                         number: 1
+                        title: null
                         state: finished
                         stale: true
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4771,6 +4785,7 @@ paths:
                       metric: auroc
                       runs:
                       - number: 1
+                        title: null
                         state: finished
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
                         best: tabicl-v2
@@ -4784,6 +4799,7 @@ paths:
                       run:
                         experiment: adult-income
                         number: 1
+                        title: null
                         state: finished
                         stale: true
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4881,6 +4897,7 @@ paths:
                       runs:
                       - experiment: adult-income
                         number: 1
+                        title: null
                         state: finished
                         stale: false
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -4992,6 +5009,7 @@ paths:
                     result:
                       experiment: adult-income
                       number: 2
+                      title: null
                       state: queued
                       stale: false
                       models: [general-forecast/kumo-tabular-large-classifier]
@@ -5058,6 +5076,7 @@ paths:
                       runs:
                       - experiment: adult-income
                         number: 1
+                        title: null
                         state: finished
                         stale: false
                         models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -5171,6 +5190,7 @@ paths:
                     result:
                       experiment: adult-income
                       number: 2
+                      title: null
                       state: queued
                       stale: false
                       models: [general-forecast/kumo-tabular-large-classifier]
@@ -5235,6 +5255,7 @@ paths:
                     result:
                       experiment: adult-income
                       number: 1
+                      title: null
                       state: finished
                       stale: false
                       models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -5326,6 +5347,7 @@ paths:
                     result:
                       experiment: adult-income
                       number: 1
+                      title: null
                       state: finished
                       stale: false
                       models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -5429,6 +5451,78 @@ paths:
                     result:
                       experiment: adult-income
                       number: 2
+                      title: null
+                      state: cancelled
+                      stale: false
+                      models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
+                      precision: fast
+                      metric: auroc
+                      lower_is_better: false
+                      held_rows: 6513
+                      context_rows: 26048
+                      repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
+                      leaderboard: []
+                      rows: 0
+                      credits: 0.0
+                      usd: 0.0
+                      created: "2026-11-21T09:14:00Z"
+                      started: null
+                      finished: "2026-11-21T09:20:00Z"
+                      origin:
+                        surface: notebook
+                        notebook: jupyter
+                        client: generalforecast/1.0.0
+                        by: "maya@acme.com"
+                      error: null
+                      url: "https://app.generalforecast.com/?project=acme#/experiments/adult-income?run=2"
+  /v1/experiments/{name}/runs/{number}/update:
+    post:
+      operationId: org.experiments.rename
+      tags: [hosted]
+      summary: "name a run, or take its name away with a null or empty title"
+      parameters:
+      - $ref: "#/components/parameters/experiment"
+      - $ref: "#/components/parameters/number"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExperimentRunRenameRequest"
+            examples:
+              named:
+                value:
+                  api_version: gf/v1
+                  project: acme
+                  request_id: r-95f664be17be087f05bc52014b814638
+                  resource: {kind: experiment, name: adult-income}
+                  payload: {title: "Stratified holdout"}
+      responses:
+        "200":
+          description: "the run, with its name"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExperimentRunReply"
+              examples:
+                named:
+                  value:
+                    api_version: gf/v1
+                    project: acme
+                    request_id: r-95f664be17be087f05bc52014b814638
+                    resource: {kind: experiment, name: adult-income}
+                    result:
+                      experiment: adult-income
+                      number: 2
+                      title: "Stratified holdout"
                       state: cancelled
                       stale: false
                       models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -5501,6 +5595,80 @@ paths:
                     result:
                       experiment: adult-income
                       number: 2
+                      title: null
+                      state: cancelled
+                      stale: false
+                      models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
+                      precision: fast
+                      metric: auroc
+                      lower_is_better: false
+                      held_rows: 6513
+                      context_rows: 26048
+                      repeats: 1
+                      setup:
+                        context_version: 1
+                        target: income
+                        task: classification
+                        id: null
+                        time: null
+                        inputs: [age, workclass]
+                        holdout: {kind: random, fraction: 0.2}
+                      leaderboard: []
+                      rows: 0
+                      credits: 0.0
+                      usd: 0.0
+                      created: "2026-11-21T09:14:00Z"
+                      started: null
+                      finished: "2026-11-21T09:20:00Z"
+                      origin:
+                        surface: notebook
+                        notebook: jupyter
+                        client: generalforecast/1.0.0
+                        by: "maya@acme.com"
+                      error: null
+                      url: "https://app.generalforecast.com/?project=acme#/experiments/adult-income?run=2"
+  /v1/projects/{project}/experiments/{name}/runs/{number}/update:
+    post:
+      operationId: experiments.rename
+      deprecated: true
+      tags: [hosted]
+      summary: "name a run, or take its name away with a null or empty title"
+      parameters:
+      - $ref: "#/components/parameters/project"
+      - $ref: "#/components/parameters/experiment"
+      - $ref: "#/components/parameters/number"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExperimentRunRenameRequest"
+            examples:
+              named:
+                value:
+                  api_version: gf/v1
+                  project: acme
+                  request_id: r-95f664be17be087f05bc52014b814638
+                  resource: {kind: experiment, name: adult-income}
+                  payload: {title: "Stratified holdout"}
+      responses:
+        "200":
+          description: "the run, with its name"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExperimentRunReply"
+              examples:
+                named:
+                  value:
+                    api_version: gf/v1
+                    project: acme
+                    request_id: r-95f664be17be087f05bc52014b814638
+                    resource: {kind: experiment, name: adult-income}
+                    result:
+                      experiment: adult-income
+                      number: 2
+                      title: "Stratified holdout"
                       state: cancelled
                       stale: false
                       models: [general-forecast/tabicl-v2-classifier, general-forecast/kumo-tabular-medium-classifier, general-forecast/mitra-2-classifier]
@@ -20744,12 +20912,14 @@ components:
     ExperimentRun:
       type: object
       description: "a run: its models scored on the held-out rows, best first; it pins the context digest, setup digest and model digests, and is `stale` once the setup moved"
-      required: [experiment, number, state, stale, models, precision, metric, lower_is_better, held_rows, context_rows, repeats, setup, leaderboard, rows, credits, usd, created, started, finished, origin, error, url]
+      required: [experiment, number, title, state, stale, models, precision, metric, lower_is_better, held_rows, context_rows, repeats, setup, leaderboard, rows, credits, usd, created, started, finished, origin, error, url]
       additionalProperties: false
       properties:
         experiment:
           $ref: "#/components/schemas/Name"
         number: {type: integer, minimum: 1}
+        title:
+          $ref: "#/components/schemas/RunTitle"
         state:
           type: string
           enum: [queued, running, finished, failed, cancelled]
@@ -20816,12 +20986,20 @@ components:
         holdout:
           $ref: "#/components/schemas/Holdout"
 
+    RunTitle:
+      type:
+      - string
+      - "null"
+      maxLength: 120
+      description: "the name the run was given, or null for none; it is a label, and the run is still named by its number"
     ExperimentRunSummary:
       type: object
-      required: [number, state, models, best, score, origin, created]
+      required: [number, title, state, models, best, score, origin, created]
       additionalProperties: false
       properties:
         number: {type: integer, minimum: 1}
+        title:
+          $ref: "#/components/schemas/RunTitle"
         state:
           type: string
           enum: [queued, running, finished, failed, cancelled]
@@ -20938,6 +21116,15 @@ components:
           minItems: 1
         precision: {$ref: "#/components/schemas/Precision"}
         dry_run: {type: boolean}
+        title:
+          $ref: "#/components/schemas/RunTitle"
+    ExperimentRunRename:
+      type: object
+      required: [title]
+      additionalProperties: false
+      properties:
+        title:
+          $ref: "#/components/schemas/RunTitle"
 
     ExperimentRunEstimate:
       type: object
@@ -21915,6 +22102,15 @@ components:
         properties:
           payload:
             $ref: "#/components/schemas/ExperimentRunCreate"
+
+    ExperimentRunRenameRequest:
+      allOf:
+      - $ref: "#/components/schemas/Envelope"
+      - type: object
+        required: [payload]
+        properties:
+          payload:
+            $ref: "#/components/schemas/ExperimentRunRename"
 
     PredictorUpdateRequest:
       allOf:

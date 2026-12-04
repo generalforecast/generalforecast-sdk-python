@@ -691,7 +691,7 @@ def _run(
     setup = {"context_version": exp["context_version"], **{k: exp[k] for k in ("target", "task", "id", "time")},
              "inputs": list(exp["inputs"]), "holdout": dict(exp["holdout"])}  # fmt: skip
     return {
-        "experiment": experiment, "number": number, "state": state, "stale": False,
+        "experiment": experiment, "number": number, "title": None, "state": state, "stale": False,
         "models": [entry(m)["name"] for m in models], "precision": "fast", "metric": "auroc",
         "lower_is_better": False,
         "held_rows": 6513, "context_rows": 26048, "repeats": 1, "setup": setup,
@@ -721,7 +721,7 @@ def _experiment_json(fake: Fake, name: str, number: int | None) -> dict[str, Any
     out["run"] = (
         {k: v for k, v in run.items() if not k.startswith("_")} if run else None
     )
-    out["runs"] = [{"number": r["number"], "state": r["state"], "models": r["models"],
+    out["runs"] = [{"number": r["number"], "title": r.get("title"), "state": r["state"], "models": r["models"],
                     "best": r.get("_best", "tabicl-v2"), "score": r.get("_score", 0.931),
                     "origin": origin(), "created": NOW} for r in runs]  # fmt: skip
     return out

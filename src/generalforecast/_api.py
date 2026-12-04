@@ -7797,6 +7797,10 @@ class Entry(Payload):
     )
 
 
+RunTitle = str | None
+_decode_RunTitle: Decoder = _union(_text, _null)
+
+
 @dataclass(frozen=True, kw_only=True)
 class RunSetup(Payload):
     """The RunSetup schema.
@@ -7834,6 +7838,7 @@ class ExperimentRun(Payload):
 
     experiment: Name
     number: int
+    title: RunTitle
     state: Literal["queued", "running", "finished", "failed", "cancelled"]
     stale: bool
     models: tuple[ModelId, ...]
@@ -7858,6 +7863,7 @@ class ExperimentRun(Payload):
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("experiment", "experiment", True, _decode_Name),
         Field("number", "number", True, _integer),
+        Field("title", "title", True, _decode_RunTitle),
         Field(
             "state",
             "state",
@@ -7891,6 +7897,7 @@ class ExperimentRunSummary(Payload):
     """The ExperimentRunSummary schema."""
 
     number: int
+    title: RunTitle
     state: Literal["queued", "running", "finished", "failed", "cancelled"]
     models: tuple[ModelId, ...]
     best: str | None
@@ -7900,6 +7907,7 @@ class ExperimentRunSummary(Payload):
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("number", "number", True, _integer),
+        Field("title", "title", True, _decode_RunTitle),
         Field(
             "state",
             "state",
@@ -8007,11 +8015,24 @@ class ExperimentRunCreate(Payload):
     models: tuple[ModelField, ...] | None = None
     precision: Precision | None = None
     dry_run: bool | None = None
+    title: RunTitle | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("models", "models", False, _items(_decode_ModelField)),
         Field("precision", "precision", False, _decode_Precision),
         Field("dry_run", "dry_run", False, _boolean),
+        Field("title", "title", False, _decode_RunTitle),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExperimentRunRename(Payload):
+    """The ExperimentRunRename schema."""
+
+    title: RunTitle
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("title", "title", True, _decode_RunTitle),
     )
 
 
@@ -9350,6 +9371,25 @@ class ExperimentRunCreateRequest(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ExperimentRunRenameRequest(Payload):
+    """The ExperimentRunRenameRequest schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    request_id: str
+    resource: Resource
+    payload: ExperimentRunRename
+    project: Name | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", False, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("payload", "payload", True, _record(ExperimentRunRename)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class PredictorUpdateRequest(Payload):
     """The PredictorUpdateRequest schema."""
 
@@ -9952,10 +9992,26 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.experiments.rename",
+        "POST",
+        "/v1/experiments/{name}/runs/{number}/update",
+        ExperimentRunRenameRequest,
+        ExperimentRunReply,
+        "application/json",
+    ),
+    Route(
         "experiments.cancel",
         "POST",
         "/v1/projects/{project}/experiments/{name}/runs/{number}/cancel",
         EmptyRequest,
+        ExperimentRunReply,
+        "application/json",
+    ),
+    Route(
+        "experiments.rename",
+        "POST",
+        "/v1/projects/{project}/experiments/{name}/runs/{number}/update",
+        ExperimentRunRenameRequest,
         ExperimentRunReply,
         "application/json",
     ),

@@ -2942,6 +2942,12 @@ export interface Entry {
 }
 
 /**
+ * the name the run was given, or null for none; it is a label, and the run is still
+ * named by its number
+ */
+export type RunTitle = string | null;
+
+/**
  * the setup a run was made with: the context version, roles, inputs and holdout as they
  * were when it was queued
  */
@@ -2962,6 +2968,7 @@ export interface RunSetup {
 export interface ExperimentRun {
   experiment: Name;
   number: number;
+  title: RunTitle;
   state: "queued" | "running" | "finished" | "failed" | "cancelled";
   stale: boolean;
   models: ModelId[];
@@ -2986,6 +2993,7 @@ export interface ExperimentRun {
 
 export interface ExperimentRunSummary {
   number: number;
+  title: RunTitle;
   state: "queued" | "running" | "finished" | "failed" | "cancelled";
   models: ModelId[];
   best: string | null;
@@ -3040,6 +3048,11 @@ export interface ExperimentRunCreate {
   models?: ModelField[];
   precision?: Precision;
   dry_run?: boolean;
+  title?: RunTitle;
+}
+
+export interface ExperimentRunRename {
+  title: RunTitle;
 }
 
 export interface ExperimentRunEstimate {
@@ -3507,6 +3520,10 @@ export interface ExperimentRunCreateRequest extends Envelope {
   payload: ExperimentRunCreate;
 }
 
+export interface ExperimentRunRenameRequest extends Envelope {
+  payload: ExperimentRunRename;
+}
+
 export interface PredictorUpdateRequest extends Envelope {
   payload: PredictorUpdate;
 }
@@ -3593,7 +3610,9 @@ export const ROUTES = {
   "org.experiments.runs.get": { method: "GET", path: "/v1/experiments/{name}/runs/{number}", request: "null", reply: "ExperimentRunReply", body: null },
   "experiments.runs.get": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}", request: "null", reply: "ExperimentRunReply", body: null },
   "org.experiments.cancel": { method: "POST", path: "/v1/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
+  "org.experiments.rename": { method: "POST", path: "/v1/experiments/{name}/runs/{number}/update", request: "ExperimentRunRenameRequest", reply: "ExperimentRunReply", body: "application/json" },
   "experiments.cancel": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
+  "experiments.rename": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/update", request: "ExperimentRunRenameRequest", reply: "ExperimentRunReply", body: "application/json" },
   "org.experiments.rows": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
   "experiments.rows": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
   "org.experiments.slices": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/slices", request: "null", reply: "SliceListReply", body: null },

@@ -457,6 +457,7 @@ class Run:
     """One run of an experiment: its models scored on the held-out rows."""
 
     number: int
+    title: str | None = None
     state: Literal["queued", "running", "finished", "failed", "cancelled"] = "queued"
     stale: bool = False
     models: tuple[str, ...] = ()
@@ -501,6 +502,7 @@ class RunSummary:
     """A run as an experiment lists it."""
 
     number: int
+    title: str | None = None
     state: str = "queued"
     models: tuple[str, ...] = ()
     best: str | None = None
