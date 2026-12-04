@@ -639,7 +639,8 @@ def _run(
 ) -> dict[str, Any]:
     return {
         "experiment": experiment, "number": number, "state": state, "stale": False,
-        "models": [entry(m)["name"] for m in models], "metric": "auroc", "lower_is_better": False,
+        "models": [entry(m)["name"] for m in models], "precision": "fast",
+        "metric": "auroc", "lower_is_better": False,
         "held_rows": 6513, "context_rows": 26048, "repeats": 1,
         "leaderboard": [dict(e, state="queued", score=None, interval=None) for e in _entries(models)],
         "rows": 0, "credits": 0.0, "usd": 0.0, "created": NOW, "started": None, "finished": None,
@@ -1012,7 +1013,7 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
     held = (payload.get("context") or {}).get("snapshot")
     return ok({
         "model": f"{CATALOG[0]['name']}@{CATALOG[0]['artifact']['digest']}", "task": "classification",
-        "predictor": predictor, "revision": 1 if predictor else None,
+        "precision": payload.get("precision") or "fast", "predictor": predictor, "revision": 1 if predictor else None,
         "environment": call.query.get("env", "production") if predictor else None,
         "context": {"source": "snapshot", "name": None, "version": None,
                     "digest": held or digest(str(predictor)), "rows": 26048, "as_of": None},
