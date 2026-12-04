@@ -82,13 +82,15 @@ export interface Envelope {
  * `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
  * `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
  * running as it may), `quota_exceeded` (the project's training data would pass its
- * quota) and `snapshot_quota_exceeded`. Those three 429s carry `limit` and `actual`,
- * and lift only when the caller ends a run or deletes data, so clients do not retry
- * them; a 429 `rate_limited` passes on its own and may be retried. A run's create is
- * refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
- * queued or running) or `base_mismatch` (the fine-tune's versions train from another
- * base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
- * base).
+ * quota, or a project or workspace holds as many experiments, pending invitations or
+ * join requests as it may) and `snapshot_quota_exceeded`. Those three 429s lift only
+ * when the caller ends a run or deletes something, so clients do not retry them; a 429
+ * `rate_limited` passes on its own and may be retried. A body past the bound of the
+ * service that reads it is `CapacityExceeded` 413 `request_too_large`, with `limit` and
+ * `actual`: send less in each call. A run's create is refused with `Conflict` 409
+ * `run_active` (another run of the fine-tune is still queued or running) or
+ * `base_mismatch` (the fine-tune's versions train from another base), and with
+ * `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the base).
  */
 export const ERROR_CODES = ["ValidationError", "NotFound", "Unauthorized", "CapacityExceeded", "ModelNotReady", "Internal", "Conflict", "Unsupported", "PaymentRequired", "AmbiguousReference", "Unavailable"] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -1886,7 +1888,7 @@ export interface PermissionGrant {
   description: string;
   enforced: boolean;
   key_grantable: boolean;
-  roles: Array<"admin" | "editor" | "viewer" | "scorer">;
+  roles: Array<"admin" | "member" | "editor" | "viewer" | "scorer">;
 }
 
 export interface KeyIdentity {
@@ -2054,8 +2056,15 @@ export interface LoginErrorReply {
   error: ApiError;
 }
 
-/** a workspace member's role; `admin` manages the workspace */
-export type WorkspaceRole = "admin" | "editor" | "viewer" | "scorer";
+/**
+ * an organization member's role: `admin` is an owner, who manages the organization;
+ * `member` does the product work and keeps their own keys. `editor`, `viewer` and
+ * `scorer` are legacy roles that existing members keep; nothing grants them any more
+ */
+export type WorkspaceRole = "admin" | "member" | "editor" | "viewer" | "scorer";
+
+/** the role an invitation, approval or role change gives */
+export type GrantableRole = "member" | "admin";
 
 export type JoinRequestId = string;
 
@@ -2139,10 +2148,45 @@ export interface DiscoveredWorkspace {
 }
 
 /**
+ * the organization that claimed the person's email domain; `joins` is `now` with
+ * auto-join on and a managed sign-in, else `request`
+ */
+export interface SignupSuggestion {
+  workspace: Name;
+  display_name: string;
+  domain: string;
+  joins: "now" | "request";
+}
+
+export type SignupJobRole = "data_scientist" | "ml_engineer" | "software_engineer" | "analyst" | "researcher" | "executive" | "other";
+
+export type SignupUseCase = "demand_forecasting" | "inventory_planning" | "dynamic_pricing" | "eta_prediction" | "fraud_detection" | "credit_risk" | "churn_prediction" | "lead_scoring" | "other";
+
+export type SignupSource = "search" | "colleague" | "linkedin" | "x" | "event" | "article" | "github" | "other";
+
+/** what the person answered on the signup form */
+export interface SignupAnswers {
+  display_name: string | null;
+  job_role: SignupJobRole | null;
+  company: string | null;
+  organization: string | null;
+  use_cases: SignupUseCase[];
+  use_case_other: string | null;
+  heard_from: SignupSource | null;
+  org_choice: "create" | "join" | "request" | "personal" | "invited" | null;
+  sign_in_class: "managed" | "verified" | "personal";
+}
+
+/**
  * where a signed-in person stands: their workspaces, those their domain may join, and
  * whether they may create one
  */
 export interface Onboarding {
+  step: "form" | "waitlist" | "request" | "approved" | "member" | "reauthenticate";
+  sign_in_class: "managed" | "verified" | "personal" | null;
+  suggestion: SignupSuggestion | null;
+  answers: SignupAnswers | null;
+  suggested_name: string | null;
   state: "member" | "onboarding" | "reauthentication_required";
   profile: OnboardingProfile;
   workspaces: WorkspaceSummary[];
@@ -2152,6 +2196,22 @@ export interface Onboarding {
   signup: "open" | "waitlist" | "pending";
   workspace_name: string | null;
   sign_in_url: string;
+}
+
+/**
+ * the signup form; one of `join`, `organization` or `invitation`, none for a personal
+ * email address; `{}` carries out an approved signup
+ */
+export interface SignupSubmit {
+  display_name?: string;
+  job_role?: SignupJobRole;
+  company?: string;
+  join?: Name;
+  organization?: WorkspaceName;
+  invitation?: string;
+  use_cases?: SignupUseCase[];
+  use_case_other?: string;
+  heard_from?: SignupSource;
 }
 
 export interface WorkspaceList {
@@ -2207,7 +2267,7 @@ export interface MemberRoleChange {
   workspace: Name;
   issuer: string;
   subject: string;
-  role: WorkspaceRole;
+  role: GrantableRole;
 }
 
 export interface MemberRole {
@@ -2254,11 +2314,11 @@ export interface InvitationList {
   invitations: Invitation[];
 }
 
-/** `role` is `viewer` and `expires_in` a week unless given */
+/** `role` is `member` and `expires_in` a week unless given */
 export interface InvitationCreate {
   workspace: Name;
   email: string;
-  role?: WorkspaceRole;
+  role?: GrantableRole;
   expires_in?: number;
 }
 
@@ -2312,11 +2372,11 @@ export interface JoinRequestList {
   requests: JoinRequestAdmin[];
 }
 
-/** `role` is `viewer` unless given */
+/** `role` is `member` unless given */
 export interface JoinRequestApprove {
   workspace: Name;
   id: JoinRequestId;
-  role?: WorkspaceRole;
+  role?: GrantableRole;
 }
 
 export interface JoinRequestDeny {
@@ -2342,12 +2402,16 @@ export interface JoinRequestDenied {
   request: JoinRequestAdmin;
 }
 
-/** an email domain whose people may ask to join the workspace */
+/**
+ * an email domain the organization claimed; with `auto_join`, a managed sign-in at it
+ * joins at once, else it asks an owner
+ */
 export interface JoinDomain {
   workspace: Name;
   domain: string;
   enabled_by: string;
   enabled_at: number;
+  auto_join: boolean;
 }
 
 /**
@@ -2359,17 +2423,22 @@ export interface JoinDomainList {
   email_domain: string | null;
 }
 
-/** enabling takes only the domain of the admin's own verified email */
+/**
+ * enabling takes only the domain of the admin's own verified email; `auto_join` is on
+ * by default for a new claim and kept for an existing one
+ */
 export interface JoinDomainConfigure {
   workspace: Name;
   domain: string;
   enabled: boolean;
+  auto_join?: boolean;
 }
 
 export interface JoinDomainConfigured {
   workspace: Name;
   domain: string;
   enabled: boolean;
+  auto_join: boolean;
 }
 
 /** `display_name` is the workspace the person means to create */
@@ -2495,6 +2564,10 @@ export interface MemberRoleChangeRequest extends Envelope {
 
 export interface WaitlistJoinRequest extends Envelope {
   payload: WaitlistJoin;
+}
+
+export interface SignupSubmitRequest extends Envelope {
+  payload: SignupSubmit;
 }
 
 export interface WaitlistRefRequest extends Envelope {
@@ -3526,6 +3599,7 @@ export const ROUTES = {
   "device.start": { method: "POST", path: "/v1/device-logins", request: "DeviceLoginStart", reply: "DeviceLoginGrant", body: "application/json" },
   "device.token": { method: "POST", path: "/v1/device-logins/token", request: "DeviceLoginPoll", reply: "DeviceLoginToken", body: "application/json" },
   "onboarding.get": { method: "GET", path: "/v1/onboarding", request: "null", reply: "OnboardingReply", body: null },
+  "signup.submit": { method: "POST", path: "/v1/signup", request: "SignupSubmitRequest", reply: "OnboardingReply", body: "application/json" },
   "workspaces.list": { method: "GET", path: "/v1/workspaces", request: "null", reply: "WorkspaceListReply", body: null },
   "workspaces.create": { method: "POST", path: "/v1/workspaces", request: "WorkspaceCreateRequest", reply: "WorkspaceCreatedReply", body: "application/json" },
   "workspaces.get": { method: "GET", path: "/v1/workspaces/{workspace}", request: "null", reply: "WorkspaceDetailsReply", body: null },

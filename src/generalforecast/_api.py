@@ -339,13 +339,15 @@ class ErrorCode(StrEnum):
     `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
     `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
     running as it may), `quota_exceeded` (the project's training data would pass its
-    quota) and `snapshot_quota_exceeded`. Those three 429s carry `limit` and `actual`,
-    and lift only when the caller ends a run or deletes data, so clients do not retry
-    them; a 429 `rate_limited` passes on its own and may be retried. A run's create is
-    refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
-    queued or running) or `base_mismatch` (the fine-tune's versions train from another
-    base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
-    base).
+    quota, or a project or workspace holds as many experiments, pending invitations or
+    join requests as it may) and `snapshot_quota_exceeded`. Those three 429s lift only
+    when the caller ends a run or deletes something, so clients do not retry them; a
+    429 `rate_limited` passes on its own and may be retried. A body past the bound of
+    the service that reads it is `CapacityExceeded` 413 `request_too_large`, with
+    `limit` and `actual`: send less in each call. A run's create is refused with
+    `Conflict` 409 `run_active` (another run of the fine-tune is still queued or
+    running) or `base_mismatch` (the fine-tune's versions train from another base), and
+    with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the base).
     """
 
     ValidationError = "ValidationError"
@@ -4818,7 +4820,7 @@ class PermissionGrant(Payload):
     description: str
     enforced: bool
     key_grantable: bool
-    roles: tuple[Literal["admin", "editor", "viewer", "scorer"], ...]
+    roles: tuple[Literal["admin", "member", "editor", "viewer", "scorer"], ...]
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("name", "name", True, _decode_Permission),
@@ -4829,7 +4831,7 @@ class PermissionGrant(Payload):
             "roles",
             "roles",
             True,
-            _items(_literal("admin", "editor", "viewer", "scorer")),
+            _items(_literal("admin", "member", "editor", "viewer", "scorer")),
         ),
     )
 
@@ -5320,8 +5322,18 @@ class LoginErrorReply(Payload):
     )
 
 
-WorkspaceRole = Literal["admin", "editor", "viewer", "scorer"]
-_decode_WorkspaceRole: Decoder = _literal("admin", "editor", "viewer", "scorer")
+WorkspaceRole = Literal["admin", "member", "editor", "viewer", "scorer"]
+_decode_WorkspaceRole: Decoder = _literal(
+    "admin",
+    "member",
+    "editor",
+    "viewer",
+    "scorer",
+)
+
+
+GrantableRole = Literal["member", "admin"]
+_decode_GrantableRole: Decoder = _literal("member", "admin")
 
 
 JoinRequestId = str
@@ -5492,6 +5504,130 @@ class DiscoveredWorkspace(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class SignupSuggestion(Payload):
+    """The SignupSuggestion schema.
+
+    the organization that claimed the person's email domain; `joins` is `now` with
+    auto-join on and a managed sign-in, else `request`
+    """
+
+    workspace: Name
+    display_name: str
+    domain: str
+    joins: Literal["now", "request"]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("workspace", "workspace", True, _decode_Name),
+        Field("display_name", "display_name", True, _text),
+        Field("domain", "domain", True, _text),
+        Field("joins", "joins", True, _literal("now", "request")),
+    )
+
+
+SignupJobRole = Literal[
+    "data_scientist",
+    "ml_engineer",
+    "software_engineer",
+    "analyst",
+    "researcher",
+    "executive",
+    "other",
+]
+_decode_SignupJobRole: Decoder = _literal(
+    "data_scientist",
+    "ml_engineer",
+    "software_engineer",
+    "analyst",
+    "researcher",
+    "executive",
+    "other",
+)
+
+
+SignupUseCase = Literal[
+    "demand_forecasting",
+    "inventory_planning",
+    "dynamic_pricing",
+    "eta_prediction",
+    "fraud_detection",
+    "credit_risk",
+    "churn_prediction",
+    "lead_scoring",
+    "other",
+]
+_decode_SignupUseCase: Decoder = _literal(
+    "demand_forecasting",
+    "inventory_planning",
+    "dynamic_pricing",
+    "eta_prediction",
+    "fraud_detection",
+    "credit_risk",
+    "churn_prediction",
+    "lead_scoring",
+    "other",
+)
+
+
+SignupSource = Literal[
+    "search",
+    "colleague",
+    "linkedin",
+    "x",
+    "event",
+    "article",
+    "github",
+    "other",
+]
+_decode_SignupSource: Decoder = _literal(
+    "search",
+    "colleague",
+    "linkedin",
+    "x",
+    "event",
+    "article",
+    "github",
+    "other",
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupAnswers(Payload):
+    """What the person answered on the signup form."""
+
+    display_name: str | None
+    job_role: SignupJobRole | None
+    company: str | None
+    organization: str | None
+    use_cases: tuple[SignupUseCase, ...]
+    use_case_other: str | None
+    heard_from: SignupSource | None
+    org_choice: Literal["create", "join", "request", "personal", "invited"] | None
+    sign_in_class: Literal["managed", "verified", "personal"]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("display_name", "display_name", True, _union(_text, _null)),
+        Field("job_role", "job_role", True, _union(_decode_SignupJobRole, _null)),
+        Field("company", "company", True, _union(_text, _null)),
+        Field("organization", "organization", True, _union(_text, _null)),
+        Field("use_cases", "use_cases", True, _items(_decode_SignupUseCase)),
+        Field("use_case_other", "use_case_other", True, _union(_text, _null)),
+        Field("heard_from", "heard_from", True, _union(_decode_SignupSource, _null)),
+        Field(
+            "org_choice",
+            "org_choice",
+            True,
+            _union(_literal("create", "join", "request", "personal", "invited"), _null),
+        ),
+        Field(
+            "sign_in_class",
+            "sign_in_class",
+            True,
+            _literal("managed", "verified", "personal"),
+        ),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class Onboarding(Payload):
     """The Onboarding schema.
 
@@ -5499,6 +5635,11 @@ class Onboarding(Payload):
     whether they may create one
     """
 
+    step: Literal["form", "waitlist", "request", "approved", "member", "reauthenticate"]
+    sign_in_class: Literal["managed", "verified", "personal"] | None
+    suggestion: SignupSuggestion | None
+    answers: SignupAnswers | None
+    suggested_name: str | None
     state: Literal["member", "onboarding", "reauthentication_required"]
     profile: OnboardingProfile
     workspaces: tuple[WorkspaceSummary, ...]
@@ -5510,6 +5651,33 @@ class Onboarding(Payload):
     sign_in_url: str
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field(
+            "step",
+            "step",
+            True,
+            _literal(
+                "form",
+                "waitlist",
+                "request",
+                "approved",
+                "member",
+                "reauthenticate",
+            ),
+        ),
+        Field(
+            "sign_in_class",
+            "sign_in_class",
+            True,
+            _union(_literal("managed", "verified", "personal"), _null),
+        ),
+        Field(
+            "suggestion",
+            "suggestion",
+            True,
+            _union(_record(SignupSuggestion), _null),
+        ),
+        Field("answers", "answers", True, _union(_record(SignupAnswers), _null)),
+        Field("suggested_name", "suggested_name", True, _union(_text, _null)),
         Field(
             "state",
             "state",
@@ -5524,6 +5692,37 @@ class Onboarding(Payload):
         Field("signup", "signup", True, _literal("open", "waitlist", "pending")),
         Field("workspace_name", "workspace_name", True, _union(_text, _null)),
         Field("sign_in_url", "sign_in_url", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupSubmit(Payload):
+    """The SignupSubmit schema.
+
+    the signup form; one of `join`, `organization` or `invitation`, none for a personal
+    email address; `{}` carries out an approved signup
+    """
+
+    display_name: str | None = None
+    job_role: SignupJobRole | None = None
+    company: str | None = None
+    join: Name | None = None
+    organization: WorkspaceName | None = None
+    invitation: str | None = None
+    use_cases: tuple[SignupUseCase, ...] | None = None
+    use_case_other: str | None = None
+    heard_from: SignupSource | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("display_name", "display_name", False, _text),
+        Field("job_role", "job_role", False, _decode_SignupJobRole),
+        Field("company", "company", False, _text),
+        Field("join", "join", False, _decode_Name),
+        Field("organization", "organization", False, _decode_WorkspaceName),
+        Field("invitation", "invitation", False, _text),
+        Field("use_cases", "use_cases", False, _items(_decode_SignupUseCase)),
+        Field("use_case_other", "use_case_other", False, _text),
+        Field("heard_from", "heard_from", False, _decode_SignupSource),
     )
 
 
@@ -5658,13 +5857,13 @@ class MemberRoleChange(Payload):
     workspace: Name
     issuer: str
     subject: str
-    role: WorkspaceRole
+    role: GrantableRole
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("issuer", "issuer", True, _text),
         Field("subject", "subject", True, _text),
-        Field("role", "role", True, _decode_WorkspaceRole),
+        Field("role", "role", True, _decode_GrantableRole),
     )
 
 
@@ -5782,17 +5981,17 @@ class InvitationList(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class InvitationCreate(Payload):
-    """`role` is `viewer` and `expires_in` a week unless given."""
+    """`role` is `member` and `expires_in` a week unless given."""
 
     workspace: Name
     email: str
-    role: WorkspaceRole | None = None
+    role: GrantableRole | None = None
     expires_in: float | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("email", "email", True, _text),
-        Field("role", "role", False, _decode_WorkspaceRole),
+        Field("role", "role", False, _decode_GrantableRole),
         Field("expires_in", "expires_in", False, _number),
     )
 
@@ -5920,16 +6119,16 @@ class JoinRequestList(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class JoinRequestApprove(Payload):
-    """`role` is `viewer` unless given."""
+    """`role` is `member` unless given."""
 
     workspace: Name
     id: JoinRequestId
-    role: WorkspaceRole | None = None
+    role: GrantableRole | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("id", "id", True, _decode_JoinRequestId),
-        Field("role", "role", False, _decode_WorkspaceRole),
+        Field("role", "role", False, _decode_GrantableRole),
     )
 
 
@@ -5994,18 +6193,24 @@ class JoinRequestDenied(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class JoinDomain(Payload):
-    """An email domain whose people may ask to join the workspace."""
+    """The JoinDomain schema.
+
+    an email domain the organization claimed; with `auto_join`, a managed sign-in at it
+    joins at once, else it asks an owner
+    """
 
     workspace: Name
     domain: str
     enabled_by: str
     enabled_at: float
+    auto_join: bool
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("domain", "domain", True, _text),
         Field("enabled_by", "enabled_by", True, _text),
         Field("enabled_at", "enabled_at", True, _number),
+        Field("auto_join", "auto_join", True, _boolean),
     )
 
 
@@ -6028,16 +6233,22 @@ class JoinDomainList(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class JoinDomainConfigure(Payload):
-    """Enabling takes only the domain of the admin's own verified email."""
+    """The JoinDomainConfigure schema.
+
+    enabling takes only the domain of the admin's own verified email; `auto_join` is on
+    by default for a new claim and kept for an existing one
+    """
 
     workspace: Name
     domain: str
     enabled: bool
+    auto_join: bool | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("domain", "domain", True, _text),
         Field("enabled", "enabled", True, _boolean),
+        Field("auto_join", "auto_join", False, _boolean),
     )
 
 
@@ -6048,11 +6259,13 @@ class JoinDomainConfigured(Payload):
     workspace: Name
     domain: str
     enabled: bool
+    auto_join: bool
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("domain", "domain", True, _text),
         Field("enabled", "enabled", True, _boolean),
+        Field("auto_join", "auto_join", True, _boolean),
     )
 
 
@@ -6474,6 +6687,25 @@ class WaitlistJoinRequest(Payload):
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(WaitlistJoin)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupSubmitRequest(Payload):
+    """The SignupSubmitRequest schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    payload: SignupSubmit
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("payload", "payload", True, _record(SignupSubmit)),
     )
 
 
@@ -9866,6 +10098,14 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route("onboarding.get", "GET", "/v1/onboarding", None, OnboardingReply, None),
+    Route(
+        "signup.submit",
+        "POST",
+        "/v1/signup",
+        SignupSubmitRequest,
+        OnboardingReply,
+        "application/json",
+    ),
     Route("workspaces.list", "GET", "/v1/workspaces", None, WorkspaceListReply, None),
     Route(
         "workspaces.create",

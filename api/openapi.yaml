@@ -20,6 +20,13 @@ info:
     notebook=<tool>]; client=<name/version>`, with surface `console`, `cli`,
     `notebook` or `script`; a request without it records `api`.
 
+    A product route listed here under `/v1/projects/{project}` also answers
+    without the prefix, `/v1/contexts` for `/v1/projects/{project}/contexts`,
+    on the hosted plane: the project is the API key's own, or the signed-in
+    person's organization's, and the envelope may leave `project` out. The
+    prefixed form keeps working and answers with `Deprecation: true` and a
+    `Link` to the unprefixed path (`rel="successor-version"`).
+
     Routes under `/v1` outside a project, such as `/v1/projects`,
     `/v1/workspaces` and `/v1/auth/status`, still name the client's project:
     in the envelope, and in an `X-GF-Project` header that must match it. Two
@@ -6807,7 +6814,7 @@ paths:
                         - {name: api-keys, state: supported}
                         - {name: enterprise-sso, state: unsupported, code: EnterpriseSSOUnavailable, reason: per-company IdP connections are not implemented}
                       permission_inventory:
-                        - {name: predictors:predict, description: Predict with predictors, enforced: true, key_grantable: true, roles: [admin, editor, scorer]}
+                        - {name: predictors:predict, description: Predict with predictors, enforced: true, key_grantable: true, roles: [admin, editor, member, scorer]}
                         - {name: sso:read, description: Read the organization's single sign-on, enforced: true, key_grantable: false, roles: [admin]}
                         - {name: sso:write, description: Reserved; SSO changes need an account admin, enforced: false, key_grantable: false, roles: [admin]}
                       bootstrap: consumed
@@ -7162,6 +7169,71 @@ paths:
                       signup: open
                       workspace_name: null
                       sign_in_url: /auth/google
+                      step: member
+                      sign_in_class: managed
+                      suggestion: null
+                      answers: null
+                      suggested_name: Acme
+  /v1/signup:
+    post:
+      operationId: signup.submit
+      tags: [hosted]
+      summary: send the signup form, or carry out a signup already approved
+      description: >-
+        Needs a signed-in browser session; an API key is refused with `Unauthorized` and reason `session_required`.
+        `join` names the organization `suggestion` offers; `organization` names one to create; a personal email
+        address gets an organization of its own and names its `company` instead. Joining an organization with
+        auto-join on, or accepting an `invitation`, makes the person a member at once; joining one without it asks
+        its owners. Creating one waits on the waitlist while the waitlist is on. An empty payload carries out a
+        signup staff or a domain approval let in, and is refused with `SignupRequired` before the form was sent.
+        The reply is the person's onboarding, whose `step` says where they now stand.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SignupSubmitRequest"}
+            examples:
+              create:
+                value:
+                  api_version: gf/v1
+                  project: acme
+                  request_id: r-2b6f0e1d9c8a7b6c5d4e3f2a1b0c9d8e
+                  resource: {kind: workspace, name: signup}
+                  payload: {display_name: Ana Silva, job_role: data_scientist, organization: Acme, use_cases: [demand_forecasting, churn_prediction], heard_from: colleague}
+      responses:
+        "200":
+          description: the person's onboarding after the form
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/OnboardingReply"}
+              examples:
+                create:
+                  value:
+                    api_version: gf/v1
+                    project: acme
+                    request_id: r-2b6f0e1d9c8a7b6c5d4e3f2a1b0c9d8e
+                    resource: {kind: workspace, name: signup}
+                    result:
+                      state: member
+                      profile: {email: ana@acme.com, email_domain: acme.com, display_name: Ana Silva, personal_domain: false}
+                      workspaces:
+                        - workspace: ws-3f9a1c2b4d5e6f70
+                          display_name: Acme
+                          role: admin
+                          admin: true
+                          default_project: acme
+                          projects: [acme]
+                      discovered: []
+                      requests: []
+                      can_create_workspace: false
+                      signup: open
+                      workspace_name: null
+                      sign_in_url: /auth/google
+                      step: member
+                      sign_in_class: managed
+                      suggestion: {workspace: ws-3f9a1c2b4d5e6f70, display_name: Acme, domain: acme.com, joins: now}
+                      answers: {display_name: Ana Silva, job_role: data_scientist, company: null, organization: Acme, use_cases: [demand_forecasting, churn_prediction], use_case_other: null, heard_from: colleague, org_choice: create, sign_in_class: managed}
+                      suggested_name: Acme
   /v1/workspaces:
     get:
       operationId: workspaces.list
@@ -7409,14 +7481,14 @@ paths:
                   project: acme
                   request_id: r-8c54324f75cbf7aac8a65a4ed0055039
                   resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
-                  payload: {workspace: ws-3f9a1c2b4d5e6f70, issuer: "https://accounts.google.com", subject: "112233445566778899001", role: editor}
+                  payload: {workspace: ws-3f9a1c2b4d5e6f70, issuer: "https://accounts.google.com", subject: "112233445566778899001", role: member}
               last:
                 value:
                   api_version: gf/v1
                   project: acme
                   request_id: r-5a72187fe651854b89616512d6c55f30
                   resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
-                  payload: {workspace: ws-3f9a1c2b4d5e6f70, issuer: "https://accounts.google.com", subject: "109876543210987654321", role: viewer}
+                  payload: {workspace: ws-3f9a1c2b4d5e6f70, issuer: "https://accounts.google.com", subject: "109876543210987654321", role: member}
       responses:
         "200":
           description: change a member's workspace role; admins only, and a workspace keeps one admin
@@ -7431,7 +7503,7 @@ paths:
                     request_id: r-8c54324f75cbf7aac8a65a4ed0055039
                     resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
                     result:
-                      member: {issuer: "https://accounts.google.com", subject: "112233445566778899001", role: editor}
+                      member: {issuer: "https://accounts.google.com", subject: "112233445566778899001", role: member}
         "409":
           description: a workspace needs at least one admin
           content:
@@ -7504,7 +7576,7 @@ paths:
                     resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
                     result:
                       invitations:
-                        - {id: inv-0f1e2d3c4b5a6978, workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: editor, state: pending, created_at: 1767225900.0, expires_at: 1767830700.0, created_by: "109876543210987654321", accepted_at: null, revoked_at: null}
+                        - {id: inv-0f1e2d3c4b5a6978, workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: member, state: pending, created_at: 1767225900.0, expires_at: 1767830700.0, created_by: "109876543210987654321", accepted_at: null, revoked_at: null}
     post:
       operationId: invitations.create
       tags: [hosted]
@@ -7524,7 +7596,7 @@ paths:
                   project: acme
                   request_id: r-3cadbda35c2098d4e137d1e45482a452
                   resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
-                  payload: {workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: editor}
+                  payload: {workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: member}
       responses:
         "200":
           description: invite an email to the workspace; admins only
@@ -7539,7 +7611,7 @@ paths:
                     request_id: r-3cadbda35c2098d4e137d1e45482a452
                     resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
                     result:
-                      invitation: {id: inv-0f1e2d3c4b5a6978, workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: editor, state: pending, created_at: 1767225900.0, expires_at: 1767830700.0, created_by: "109876543210987654321", accepted_at: null, revoked_at: null}
+                      invitation: {id: inv-0f1e2d3c4b5a6978, workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: member, state: pending, created_at: 1767225900.0, expires_at: 1767830700.0, created_by: "109876543210987654321", accepted_at: null, revoked_at: null}
                       delivery: email
                       replaces: null
   /v1/workspaces/{workspace}/invitations/{id}/revoke:
@@ -7585,7 +7657,7 @@ paths:
                     request_id: r-cf89c94b907b34e5e63e57c0c03d2736
                     resource: {kind: workspace, name: inv-0f1e2d3c4b5a6978}
                     result:
-                      invitation: {id: inv-0f1e2d3c4b5a6978, workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: editor, state: revoked, created_at: 1767225900.0, expires_at: 1767830700.0, created_by: "109876543210987654321", accepted_at: null, revoked_at: 1767226500.0}
+                      invitation: {id: inv-0f1e2d3c4b5a6978, workspace: ws-3f9a1c2b4d5e6f70, email: lee@acme.com, role: member, state: revoked, created_at: 1767225900.0, expires_at: 1767830700.0, created_by: "109876543210987654321", accepted_at: null, revoked_at: 1767226500.0}
         "409":
           description: invitation was already accepted
           content:
@@ -7652,7 +7724,7 @@ paths:
                   project: acme
                   request_id: r-bb2f2dbdf343675846722b93932cdbe1
                   resource: {kind: workspace, name: jr-1a2b3c4d5e6f7a8b}
-                  payload: {workspace: ws-3f9a1c2b4d5e6f70, id: jr-1a2b3c4d5e6f7a8b, role: viewer}
+                  payload: {workspace: ws-3f9a1c2b4d5e6f70, id: jr-1a2b3c4d5e6f7a8b, role: member}
               decided:
                 value:
                   api_version: gf/v1
@@ -7674,8 +7746,8 @@ paths:
                     request_id: r-bb2f2dbdf343675846722b93932cdbe1
                     resource: {kind: workspace, name: jr-1a2b3c4d5e6f7a8b}
                     result:
-                      request: {id: jr-1a2b3c4d5e6f7a8b, workspace: ws-3f9a1c2b4d5e6f70, subject: "112233445566778899001", email: sam@acme.com, name: Sam Rivera, domain: acme.com, state: approved, role: viewer, created_at: 1767225720.0, decided_at: 1767226800.0, decided_by: "109876543210987654321"}
-                      membership: {issuer: "https://accounts.google.com", subject: "112233445566778899001", scope_kind: account, scope_id: ws-3f9a1c2b4d5e6f70, role: viewer}
+                      request: {id: jr-1a2b3c4d5e6f7a8b, workspace: ws-3f9a1c2b4d5e6f70, subject: "112233445566778899001", email: sam@acme.com, name: Sam Rivera, domain: acme.com, state: approved, role: member, created_at: 1767225720.0, decided_at: 1767226800.0, decided_by: "109876543210987654321"}
+                      membership: {issuer: "https://accounts.google.com", subject: "112233445566778899001", scope_kind: account, scope_id: ws-3f9a1c2b4d5e6f70, role: member}
         "409":
           description: join request is already decided
           content:
@@ -7749,13 +7821,13 @@ paths:
                     resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
                     result:
                       domains:
-                        - {workspace: ws-3f9a1c2b4d5e6f70, domain: acme.com, enabled_by: "109876543210987654321", enabled_at: 1767225660.0}
+                        - {workspace: ws-3f9a1c2b4d5e6f70, domain: acme.com, enabled_by: "109876543210987654321", enabled_at: 1767225660.0, auto_join: true}
                       email_domain: acme.com
     post:
       operationId: domains.configure
       tags: [hosted]
-      summary: let the people of an email domain ask to join, or stop them; admins only
-      description: Needs a signed-in browser session; an API key is refused with `Unauthorized` and reason `session_required`. Enabling takes only the domain of the admin's own verified email, never a personal one; any admin may disable one.
+      summary: claim an email domain for the organization, or let it go; owners only
+      description: Needs a signed-in browser session; an API key is refused with `Unauthorized` and reason `session_required`. Enabling takes only the domain of the admin's own verified email, never a personal one; any admin may disable one. With `auto_join`, on by default for a new claim, a managed sign-in at the domain (Google Workspace, a Microsoft work tenant) joins as a member at once; off, joining asks an owner.
       parameters:
         - {$ref: "#/components/parameters/workspace"}
       requestBody:
@@ -7773,7 +7845,7 @@ paths:
                   payload: {workspace: ws-3f9a1c2b4d5e6f70, domain: acme.com, enabled: true}
       responses:
         "200":
-          description: let the people of an email domain ask to join, or stop them; admins only
+          description: claim an email domain for the organization, or let it go; owners only
           content:
             application/json:
               schema: {$ref: "#/components/schemas/JoinDomainConfiguredReply"}
@@ -7784,7 +7856,7 @@ paths:
                     project: acme
                     request_id: r-bc8b27e9994579c419deb77159dbe5a4
                     resource: {kind: workspace, name: ws-3f9a1c2b4d5e6f70}
-                    result: {workspace: ws-3f9a1c2b4d5e6f70, domain: acme.com, enabled: true}
+                    result: {workspace: ws-3f9a1c2b4d5e6f70, domain: acme.com, enabled: true, auto_join: true}
   /v1/invitations/preview:
     post:
       operationId: invitations.preview
@@ -7824,7 +7896,7 @@ paths:
                     project: acme
                     request_id: r-0c789fcb0aa787ee3a3598e925e8172c
                     resource: {kind: workspace, name: invitation}
-                    result: {workspace: ws-3f9a1c2b4d5e6f70, display_name: Acme, role: editor, expires_at: 1767830700.0}
+                    result: {workspace: ws-3f9a1c2b4d5e6f70, display_name: Acme, role: member, expires_at: 1767830700.0}
         "404":
           description: invitation is invalid or expired
           content:
@@ -7875,7 +7947,7 @@ paths:
                       workspace:
                         workspace: ws-3f9a1c2b4d5e6f70
                         display_name: Acme
-                        role: editor
+                        role: member
                         admin: false
                         default_project: acme
                         projects: [acme]
@@ -8437,10 +8509,14 @@ components:
         turned on for the project);
         `CapacityExceeded` 429 `run_limit_reached` (the project has as many
         runs queued or running as it may), `quota_exceeded` (the project's
-        training data would pass its quota) and `snapshot_quota_exceeded`.
-        Those three 429s carry `limit` and `actual`, and lift only when the
-        caller ends a run or deletes data, so clients do not retry them; a
-        429 `rate_limited` passes on its own and may be retried.
+        training data would pass its quota, or a project or workspace holds
+        as many experiments, pending invitations or join requests as it
+        may) and `snapshot_quota_exceeded`. Those three 429s lift only when
+        the caller ends a run or deletes something, so clients do not retry
+        them; a 429 `rate_limited` passes on its own and may be retried.
+        A body past the bound of the service that reads it is
+        `CapacityExceeded` 413 `request_too_large`, with `limit` and
+        `actual`: send less in each call.
         A run's create is refused with `Conflict` 409 `run_active` (another
         run of the fine-tune is still queued or running) or `base_mismatch`
         (the fine-tune's versions train from another base), and with
@@ -12063,7 +12139,7 @@ components:
         key_grantable: {type: boolean}
         roles:
           type: array
-          items: {type: string, enum: [admin, editor, viewer, scorer]}
+          items: {type: string, enum: [admin, member, editor, viewer, scorer]}
 
     KeyIdentity:
       type: object
@@ -12339,8 +12415,16 @@ components:
 
     WorkspaceRole:
       type: string
-      enum: [admin, editor, viewer, scorer]
-      description: a workspace member's role; `admin` manages the workspace
+      enum: [admin, member, editor, viewer, scorer]
+      description: >-
+        an organization member's role: `admin` is an owner, who manages the
+        organization; `member` does the product work and keeps their own
+        keys. `editor`, `viewer` and `scorer` are legacy roles that existing
+        members keep; nothing grants them any more
+    GrantableRole:
+      type: string
+      enum: [member, admin]
+      description: the role an invitation, approval or role change gives
     JoinRequestId: {type: string, pattern: "^jr-[0-9a-f]{16}$"}
     InvitationId: {type: string, pattern: "^inv-[0-9a-f]{16}$"}
     WaitlistId: {type: string, pattern: "^wl-[0-9a-f]{16}$"}
@@ -12461,9 +12545,32 @@ components:
     Onboarding:
       type: object
       description: "where a signed-in person stands: their workspaces, those their domain may join, and whether they may create one"
-      required: [state, profile, workspaces, discovered, requests, can_create_workspace, signup, workspace_name, sign_in_url]
+      required: [state, profile, workspaces, discovered, requests, can_create_workspace, signup, workspace_name, sign_in_url, step, sign_in_class, suggestion, answers, suggested_name]
       additionalProperties: false
       properties:
+        step:
+          type: string
+          description: >-
+            What the console shows: `form` (the signup form), `waitlist` (waiting for staff), `request` (waiting for an
+            owner), `approved` (let in: send an empty signup to carry it out), `member` (open the console) or
+            `reauthenticate` (sign in again)
+          enum: [form, waitlist, request, approved, member, reauthenticate]
+        sign_in_class:
+          description: "what the sign-in proved about the email's domain: `managed` by an administrator, a `verified` mailbox, or a `personal` email domain"
+          oneOf:
+            - {type: string, enum: [managed, verified, personal]}
+            - {type: "null"}
+        suggestion:
+          oneOf:
+            - {$ref: "#/components/schemas/SignupSuggestion"}
+            - {type: "null"}
+        answers:
+          oneOf:
+            - {$ref: "#/components/schemas/SignupAnswers"}
+            - {type: "null"}
+        suggested_name:
+          description: an organization name from the email's domain, for the form to start from
+          type: [string, "null"]
         state:
           type: string
           enum: [member, onboarding, reauthentication_required]
@@ -12484,6 +12591,72 @@ components:
         workspace_name:
           type: [string, "null"]
         sign_in_url: {type: string}
+    SignupSuggestion:
+      type: object
+      description: "the organization that claimed the person's email domain; `joins` is `now` with auto-join on and a managed sign-in, else `request`"
+      required: [workspace, display_name, domain, joins]
+      additionalProperties: false
+      properties:
+        workspace: {$ref: "#/components/schemas/Name"}
+        display_name: {type: string}
+        domain: {type: string}
+        joins:
+          type: string
+          enum: [now, request]
+    SignupJobRole:
+      type: string
+      enum: [data_scientist, ml_engineer, software_engineer, analyst, researcher, executive, other]
+    SignupUseCase:
+      type: string
+      enum: [demand_forecasting, inventory_planning, dynamic_pricing, eta_prediction, fraud_detection, credit_risk, churn_prediction, lead_scoring, other]
+    SignupSource:
+      type: string
+      enum: [search, colleague, linkedin, x, event, article, github, other]
+    SignupAnswers:
+      type: object
+      description: what the person answered on the signup form
+      required: [display_name, job_role, company, organization, use_cases, use_case_other, heard_from, org_choice, sign_in_class]
+      additionalProperties: false
+      properties:
+        display_name: {type: [string, "null"]}
+        job_role:
+          oneOf:
+            - {$ref: "#/components/schemas/SignupJobRole"}
+            - {type: "null"}
+        company: {type: [string, "null"]}
+        organization: {type: [string, "null"]}
+        use_cases:
+          type: array
+          items: {$ref: "#/components/schemas/SignupUseCase"}
+        use_case_other: {type: [string, "null"]}
+        heard_from:
+          oneOf:
+            - {$ref: "#/components/schemas/SignupSource"}
+            - {type: "null"}
+        org_choice:
+          oneOf:
+            - {type: string, enum: [create, join, request, personal, invited]}
+            - {type: "null"}
+        sign_in_class:
+          type: string
+          enum: [managed, verified, personal]
+    SignupSubmit:
+      type: object
+      description: "the signup form; one of `join`, `organization` or `invitation`, none for a personal email address; `{}` carries out an approved signup"
+      required: []
+      additionalProperties: false
+      properties:
+        display_name: {type: string, maxLength: 200}
+        job_role: {$ref: "#/components/schemas/SignupJobRole"}
+        company: {type: string, maxLength: 120}
+        join: {$ref: "#/components/schemas/Name"}
+        organization: {$ref: "#/components/schemas/WorkspaceName"}
+        invitation: {type: string}
+        use_cases:
+          type: array
+          items: {$ref: "#/components/schemas/SignupUseCase"}
+        use_case_other: {type: string, maxLength: 200}
+        heard_from: {$ref: "#/components/schemas/SignupSource"}
     WorkspaceList:
       type: object
       required: [workspaces]
@@ -12570,7 +12743,7 @@ components:
         workspace: {$ref: "#/components/schemas/Name"}
         issuer: {type: string}
         subject: {type: string}
-        role: {$ref: "#/components/schemas/WorkspaceRole"}
+        role: {$ref: "#/components/schemas/GrantableRole"}
     MemberRole:
       type: object
       required: [issuer, subject, role]
@@ -12637,13 +12810,13 @@ components:
           items: {$ref: "#/components/schemas/Invitation"}
     InvitationCreate:
       type: object
-      description: "`role` is `viewer` and `expires_in` a week unless given"
+      description: "`role` is `member` and `expires_in` a week unless given"
       required: [workspace, email]
       additionalProperties: false
       properties:
         workspace: {$ref: "#/components/schemas/Name"}
         email: {type: string, maxLength: 254}
-        role: {$ref: "#/components/schemas/WorkspaceRole"}
+        role: {$ref: "#/components/schemas/GrantableRole"}
         expires_in: {type: number, minimum: 3600, maximum: 1209600}
     InvitationCreated:
       type: object
@@ -12721,13 +12894,13 @@ components:
           items: {$ref: "#/components/schemas/JoinRequestAdmin"}
     JoinRequestApprove:
       type: object
-      description: "`role` is `viewer` unless given"
+      description: "`role` is `member` unless given"
       required: [workspace, id]
       additionalProperties: false
       properties:
         workspace: {$ref: "#/components/schemas/Name"}
         id: {$ref: "#/components/schemas/JoinRequestId"}
-        role: {$ref: "#/components/schemas/WorkspaceRole"}
+        role: {$ref: "#/components/schemas/GrantableRole"}
     JoinRequestDeny:
       type: object
       required: [workspace, id]
@@ -12761,14 +12934,15 @@ components:
         request: {$ref: "#/components/schemas/JoinRequestAdmin"}
     JoinDomain:
       type: object
-      description: an email domain whose people may ask to join the workspace
-      required: [workspace, domain, enabled_by, enabled_at]
+      description: "an email domain the organization claimed; with `auto_join`, a managed sign-in at it joins at once, else it asks an owner"
+      required: [workspace, domain, enabled_by, enabled_at, auto_join]
       additionalProperties: false
       properties:
         workspace: {$ref: "#/components/schemas/Name"}
         domain: {type: string}
         enabled_by: {type: string}
         enabled_at: {type: number}
+        auto_join: {type: boolean}
     JoinDomainList:
       type: object
       description: "`email_domain` is the caller's own company domain, the one it may enable; null for a personal one"
@@ -12782,21 +12956,23 @@ components:
           type: [string, "null"]
     JoinDomainConfigure:
       type: object
-      description: enabling takes only the domain of the admin's own verified email
+      description: "enabling takes only the domain of the admin's own verified email; `auto_join` is on by default for a new claim and kept for an existing one"
       required: [workspace, domain, enabled]
       additionalProperties: false
       properties:
         workspace: {$ref: "#/components/schemas/Name"}
         domain: {type: string, maxLength: 236}
         enabled: {type: boolean}
+        auto_join: {type: boolean}
     JoinDomainConfigured:
       type: object
-      required: [workspace, domain, enabled]
+      required: [workspace, domain, enabled, auto_join]
       additionalProperties: false
       properties:
         workspace: {$ref: "#/components/schemas/Name"}
         domain: {type: string}
         enabled: {type: boolean}
+        auto_join: {type: boolean}
     WaitlistJoin:
       type: object
       description: "`display_name` is the workspace the person means to create"
@@ -12991,6 +13167,13 @@ components:
           required: [payload]
           properties:
             payload: {$ref: "#/components/schemas/WaitlistJoin"}
+    SignupSubmitRequest:
+      allOf:
+        - {$ref: "#/components/schemas/Envelope"}
+        - type: object
+          required: [payload]
+          properties:
+            payload: {$ref: "#/components/schemas/SignupSubmit"}
     WaitlistRefRequest:
       allOf:
         - {$ref: "#/components/schemas/Envelope"}
