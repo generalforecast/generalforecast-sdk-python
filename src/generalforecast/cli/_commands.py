@@ -519,7 +519,7 @@ GROUPS: dict[tuple[str, ...], str] = {
     (
         "runs",
     ): "Fine-tuning runs: each run of a name publishes its next version, NAME@ftN",
-    ("sources",): "Workspace connections to warehouses and buckets",
+    ("sources",): "The organization's connections to warehouses and buckets",
     ("keys",): "API keys",
     ("models",): "The catalog, and the organization's published fine-tune versions",
 }

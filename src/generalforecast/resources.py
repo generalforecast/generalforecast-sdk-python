@@ -807,7 +807,8 @@ class Runs(_Sync):
     """Fine-tuning runs: each run of a name publishes its next version, `NAME@ftN`.
 
     A run is named by the version it publishes, `NAME@ftN` (or
-    `PROJECT/NAME@ftN`), or by `NAME` for the name's latest run.
+    `acme/NAME@ftN`, after the organization's namespace), or by `NAME` for
+    the name's latest run.
     """
 
     def create(
