@@ -19,7 +19,9 @@ def _rows(rows: Sequence[tuple[str, str]], width: int) -> list[str]:
 
 
 def _flags(flags: Sequence[Flag], width: int) -> list[str]:
-    return _rows([(flag.shown(), flag.help) for flag in flags], width)
+    return _rows(
+        [(flag.shown(), flag.help) for flag in flags if not flag.hidden], width
+    )
 
 
 def group(

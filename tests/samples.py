@@ -399,7 +399,9 @@ def _logout(fake: Fake) -> None:
     from generalforecast import _auth
 
     _login(fake)
-    login = _auth.Stored(fake.url, CLI_KEY, "acme", "maya@acme.com", key=TOKEN)
+    login = _auth.Stored(
+        fake.url, CLI_KEY, "maya@acme.com", "Acme Analytics", key=TOKEN
+    )
     login.name, login.minted = "cli-maya-mbp", True
     _auth.CredentialStore().save(login)
 

@@ -91,11 +91,22 @@ def test_the_sdk_reads_a_model_and_a_prediction_as_the_contract_writes_them():
     assert predictions.calls == 1
 
 
+def test_the_sdk_reads_the_keys_organization_and_its_old_name():
+    # auth/status and a device login's token name it, and by `workspace`,
+    # its old name, which a plane from before organizations alone sends.
+    for result in (contract.example("auth.status"), contract.example("device.token")):
+        result["workspace"] = {"id": "old", "display_name": "Old Name"}
+        named = result["organization"]["display_name"]
+        assert _ops.me_of(result, fake.CONSOLE).organization == named != "Old Name"
+        del result["organization"]
+        assert _ops.me_of(result, fake.CONSOLE).organization == "Old Name"
+
+
 def test_the_sdk_reads_the_services_limits_and_what_each_environment_serves():
     me = _ops.me_of(contract.example("auth.status"), fake.CONSOLE)
     assert me.trains is True
     assert me.limits == UploadLimits(
-        snapshot_bytes=33554432, snapshot_rows=100000, upload_bytes=8589934592,
+        snapshot_bytes=268435456, snapshot_rows=100000, upload_bytes=8589934592,
         upload_rows=10000000, csv_bytes=268435456, chunk_bytes=8388608,
         request_bytes=1048576,
     )  # fmt: skip
@@ -135,9 +146,9 @@ def test_the_contracts_examples_keep_to_its_schemas():
 def test_the_fakes_envelope_resources_are_the_contracts():
     """Each route's resource in `fake.RESOURCES` is what the contract's request examples send."""
     for op in contract.operations():
-        if op.id not in fake.RESOURCES:
+        if op.base not in fake.RESOURCES:
             continue
-        kind, rule = fake.RESOURCES[op.id]
+        kind, rule = fake.RESOURCES[op.base]
         examples = op.media().get("application/json", {}).get("examples", {})
         for name, example in examples.items():
             sent = example["value"]
@@ -197,11 +208,12 @@ def test_the_fake_refuses_what_the_plane_refuses(fake):
             content_type="text/plain",
         ),
     )  # fmt: skip
-    # An envelope without the project, which no client sends.
-    with pytest.raises(gf.InvalidInput, match="no project chosen"):
-        _http.Connection(fake.url, TOKEN, None, "test").envelope(
-            _http.auth_logout(), "r-1"
-        )
+    # The service fills in the project an envelope leaves out, on every
+    # route; one that names none it refuses.
+    connection = _http.Connection(fake.url, TOKEN, None, "test")
+    made = _http.Request("POST", "/contexts", "context", "adult", payload={})
+    assert "project" not in connection.envelope(made, "r-1")
+    assert "project" not in connection.envelope(_http.auth_logout(), "r-1")
     answer = httpx.post(
         f"{fake.url}/v1/auth/logout",
         headers={"Authorization": f"Bearer {TOKEN}", "X-GF-Request-ID": "r-1",

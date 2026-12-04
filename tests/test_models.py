@@ -10,6 +10,11 @@ import generalforecast as gf
 from generalforecast import _data
 
 
+def parquet(rows):
+    with _data.Spool(rows) as spool:
+        return spool.read(0, spool.size)
+
+
 def frame(rows):
     return pd.DataFrame(
         {
@@ -80,7 +85,7 @@ def dated() -> pd.DataFrame:
 def test_a_table_hashes_as_the_engine_hashes_what_the_plane_reads():
     rows = _data.normalized(_data.table(dated()))
     assert _data.table_digest(_data.table(dated())) == DIGEST
-    assert _data.table_digest(_data.read_parquet(_data.parquet(rows))) == DIGEST
+    assert _data.table_digest(_data.read_parquet(parquet(rows))) == DIGEST
     assert _data.table_digest(_data.read_stream(_data.stream(rows))) == DIGEST
     assert str(rows.schema.field("day").type) == "timestamp[us, tz=UTC]"
     assert rows.column("plan").type == pa.string()
@@ -102,7 +107,7 @@ def test_a_table_has_one_digest_whatever_lies_under_its_nulls():
         }
     )
     sent = _data.read_stream(_data.stream(table))
-    read = _data.read_parquet(_data.parquet(sent))
+    read = _data.read_parquet(parquet(sent))
 
     def beneath(table: pa.Table) -> bytes:
         return table.column("x").chunk(0).buffers()[1].to_pybytes()[8:16]

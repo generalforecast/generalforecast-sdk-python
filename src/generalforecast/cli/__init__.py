@@ -13,7 +13,10 @@ stderr and results to stdout.
 
 Every failure goes through `report`, written as cargo writes one: `error:`,
 `note:`, `help:`. One the person can fix is bold; a real failure (the
-service failed, or a run or a deploy did) is red. A hint the SDK words for
+service failed, or a run or a deploy did) is red. An exception that is not a
+`gf.Error` is a bug in gf: it is reported the same way, as an internal
+error with the last request's id, and its traceback is printed only when
+`GF_DEBUG` is set. A hint the SDK words for
 Python, such as `gf.experiments.wait('x')`, reads as the command,
 `gf experiments wait x`. The exit code says how the command ended:
 
@@ -57,6 +60,9 @@ if TYPE_CHECKING:
 __all__ = ["main"]
 
 DEFAULT_TIMEOUT = 40.0
+# Set to print the traceback of an internal error after its report.
+DEBUG_ENV = "GF_DEBUG"
+ISSUES = "https://github.com/generalforecast/generalforecast-sdk-python/issues"
 USAGE_EXIT = 2
 INTERRUPTED_EXIT = 130
 BROKEN_PIPE_EXIT = 141
@@ -66,7 +72,8 @@ GLOBALS = (
     Flag("quiet", "Print only results and errors", YES, to=None, short="-q"),
     Flag("verbose", "Print every column and name, and request ids", YES, to=None, short="-v"),
     Flag("timeout", f"Seconds to wait for each request (default: {DEFAULT_TIMEOUT:g})", SECONDS, to=None),
-    Flag("project", "The project to use (default: GF_PROJECT, else the login's)", TEXT, to=None, metavar="NAME"),
+    # Deprecated: the key names its organization. Read, and warned of, for old scripts.
+    Flag("project", "The project to use", TEXT, to=None, metavar="NAME", hidden=True),
     Flag("help", "Print help", switch(), to=None, short="-h"),
 )  # fmt: skip
 
@@ -80,8 +87,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         verbose=bool(early & {"-v", "--verbose"}),
     )
     as_json = "--json" in early
+    ran: dict[str, Call] = {}
     try:
-        return _run(argv, out)
+        return _run(argv, out, ran)
     except term.Declined as declined:
         report(out, declined, as_json=as_json)
         return USAGE_EXIT
@@ -99,9 +107,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         with contextlib.suppress(OSError, ValueError):
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return BROKEN_PIPE_EXIT
+    except Exception as error:  # noqa: BLE001 - the last resort: a bug reads as one error, not a traceback
+        report(out, internal(error, ran.get("call")), as_json=as_json)
+        if os.environ.get(DEBUG_ENV):
+            import traceback
+
+            traceback.print_exception(error, file=sys.stderr)
+        return 1
 
 
-def _run(argv: list[str], out: term.Output) -> int:
+def internal(error: Exception, call: Call | None) -> Error:
+    """A bug in gf as an error to report: what was raised, the last request's id, and where to report it."""
+    from generalforecast import __version__
+    from generalforecast.errors import Internal, printable
+
+    client = call.__dict__.get("client") if call is not None else None
+    transport = getattr(client, "_transport", None)
+    detail = printable(str(error)).splitlines()
+    return Internal(
+        f"internal error in gf {__version__}",
+        note=f"{type(error).__name__}: {detail[0]}" if detail else type(error).__name__,
+        hint=f"set {DEBUG_ENV}=1 for the traceback, and report it at {ISSUES}",
+        request_id=getattr(transport, "last_request_id", None),
+    )
+
+
+def _run(argv: list[str], out: term.Output, ran: dict[str, Call]) -> int:
     from generalforecast.cli import _help
     from generalforecast.cli._commands import COMMANDS, GROUPS
 
@@ -128,7 +159,7 @@ def _run(argv: list[str], out: term.Output) -> int:
         out.line(_help.command(command, GLOBALS, out.width(out.out)))
         return 0
     parsed = Parser(command, [*command.flags, *GLOBALS]).parse_args(rest)
-    call = _call(command, parsed, out)
+    call = ran["call"] = _call(command, parsed, out)
     call.require(*command.needs)
     with out.working() as activity:
         call.state["activity"] = activity
@@ -263,10 +294,11 @@ class Watcher:
 
 
 def _connect(call: Call) -> Client:
-    """The client a command calls: the cli origin, its project and timeout, and a `Watcher`."""
+    """The client a command calls: the cli origin, its timeout, and a `Watcher`."""
     from generalforecast._origin import Detected
     from generalforecast.client import Client
 
+    deprecations(call)
     client = Client(
         project=call.options.get("project"),
         timeout=call.options.get("timeout") or DEFAULT_TIMEOUT,
@@ -279,6 +311,20 @@ def _connect(call: Call) -> Client:
         (lambda value: reached(call, value)) if reached else (lambda value: None),
     )
     return client
+
+
+def deprecations(call: Call) -> None:
+    """Warns, as the CLI warns, of a project named with `--project` or `GF_PROJECT`.
+
+    The client would warn of it too, as `project=`; this names the flag the
+    person typed, and keeps to `-q`.
+    """
+    from generalforecast import _auth
+
+    if call.options.get("project"):
+        _auth.deprecated("--project", say=call.out.warning)
+    elif os.environ.get(_auth.PROJECT_ENV):
+        _auth.deprecated(_auth.PROJECT_ENV, say=call.out.warning)
 
 
 def as_json(call: Call, result: Any) -> Any:

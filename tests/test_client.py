@@ -1,10 +1,12 @@
 # SPDX-FileCopyrightText: General Forecast, Inc.
 # SPDX-License-Identifier: MIT
 
+import json
 import pickle
 import ssl
 
 import certifi
+import pandas as pd
 import pytest
 
 import generalforecast as gf
@@ -12,27 +14,49 @@ from generalforecast import _auth, _http, _origin, client, errors
 from tests.fake import TOKEN
 
 
-def test_the_project_is_learned_from_the_key_and_every_request_says_its_origin(fake):
+def test_the_key_names_the_organization_and_every_request_says_its_origin(fake, capsys):
+    gf.contexts.create("adult", data=pd.DataFrame({"a": [1, 2]}))
     gf.contexts.list()
-    status, listing = fake.calls[:2]
-    assert (
-        status.path == "/v1/auth/status"
-        and listing.path == "/v1/projects/acme/contexts"
-    )
-    assert listing.headers["x-gf-project"] == "acme"
+    made, listing = fake.calls[0], fake.calls[-1]
+    assert (made.sent, listing.sent) == ("/v1/contexts", "/v1/contexts")
+    assert "project" not in json.loads(made.body)
+    assert "x-gf-project" not in listing.headers
     origin = listing.headers["x-gf-origin"]
     assert origin.startswith("script; client=generalforecast/")
     assert listing.headers["user-agent"].startswith("generalforecast-python/")
-    gf.contexts.list()
-    assert len(fake.calls_to("GET", "/v1/auth/status")) == 1
-    # The status that named the project also said the service's limits.
-    assert client.default()._state.limits.request_bytes == fake.limits["request_bytes"]
-
-
-def test_gf_project_skips_the_lookup(fake, env):
-    env.setenv("GF_PROJECT", "acme")
-    gf.contexts.list()
+    # Nothing asks which project first, and nothing is deprecated.
     assert not fake.calls_to("GET", "/v1/auth/status")
+    assert capsys.readouterr().err == ""
+
+
+def test_an_arrow_envelope_names_no_project_either(fake):
+    # It rides in the stream's metadata, which the plane fills in as it
+    # fills in a JSON one.
+    frame = pd.DataFrame({"a": [1.0, 2, 3, 4], "y": ["n", "y", "n", "y"]})
+    gf.models.predict(
+        "tabicl-v2", context=frame, queries=frame.drop(columns="y"), target="y"
+    )
+    (prediction,) = fake.calls_to("POST", r".*/predict")
+    assert prediction.sent == "/v1/predict" and prediction.table is not None
+    sent = prediction.table.schema.metadata[b"gf.request"]
+    assert "project" not in json.loads(sent)
+
+
+def test_a_project_named_the_deprecated_way_is_sent_for_the_service_to_check(
+    fake, env, capsys
+):
+    env.setenv("GF_PROJECT", "acme")
+    gf.contexts.create("adult", data=pd.DataFrame({"a": [1, 2]}))
+    made = fake.calls[0]
+    assert made.sent == "/v1/contexts" and json.loads(made.body)["project"] == "acme"
+    assert made.headers["x-gf-project"] == "acme"
+    warned = "warning: `GF_PROJECT` is deprecated: the API key names its organization, so unset it\n"
+    assert capsys.readouterr().err == warned
+    # Once a process, by whichever spelling.
+    with gf.Client(project="beta") as other, pytest.raises(gf.InvalidInput) as error:
+        other.contexts.list()
+    assert "mismatch" in error.value.message and capsys.readouterr().err == ""
+    fake.errors.clear()
 
 
 def test_notebook_origin_names_the_tool(monkeypatch):
@@ -55,12 +79,14 @@ def test_credentials_resolve_in_order(env, tmp_path):
     assert _auth.resolve(None, None, None).source == "none"
     store = _auth.CredentialStore()
     store.save(
-        _auth.Stored("http://127.0.0.1:9", "key-1", project="acme", key="from-file")
+        _auth.Stored(
+            "http://127.0.0.1:9", "key-1", organization="Acme", key="from-file"
+        )
     )
     found = _auth.resolve(None, None, None)
     assert (found.token, found.project, found.source) == (
         "from-file",
-        "acme",
+        None,
         "credentials",
     )
     env.setenv("GF_API_KEY", "from-env")
@@ -76,6 +102,21 @@ def test_credentials_resolve_in_order(env, tmp_path):
     assert (
         store.remove("http://127.0.0.1:9") and store.load("http://127.0.0.1:9") is None
     )
+
+
+def test_a_login_from_before_organizations_reads_its_workspace_as_one(env):
+    store = _auth.CredentialStore()
+    store.path.parent.mkdir(parents=True)
+    store.path.write_text(
+        '[servers."http://127.0.0.1:9"]\nkey_id = "key-1"\nproject = "acme"\n'
+        'workspace = "Acme Analytics"\nkey = "k"\n'
+    )
+    store.path.chmod(0o600)
+    found = store.load("http://127.0.0.1:9")
+    assert (found.organization, found.key) == ("Acme Analytics", "k")
+    store.save(found)
+    assert "workspace" not in store.path.read_text()
+    assert 'organization = "Acme Analytics"' in store.path.read_text()
 
 
 def test_not_logged_in_says_how(env):
@@ -171,10 +212,10 @@ def test_login_runs_the_device_flow_and_holds_the_token_in_memory(
     out = capsys.readouterr().out
     assert f"Open {fake.url}/device and enter the code WXHG-PTRB" in out
     assert (
-        "Logged in as maya@acme.com, project acme. This session holds a token until"
+        "Logged in as maya@acme.com to Acme Analytics. This session holds a token until"
         in out
     )
-    assert me.email == "maya@acme.com" and me.workspace == "Acme Analytics"
+    assert me.email == "maya@acme.com" and me.organization == "Acme Analytics"
     assert me.token_expires is not None and me.project == "acme"
     assert _auth.SESSION.token == TOKEN and _auth.SESSION.minted
     assert not (tmp_path / "config").exists()
@@ -211,7 +252,7 @@ def test_an_interrupted_login_asks_for_a_key(fake, env, monkeypatch, capsys):
     monkeypatch.setattr(
         client.getpass, "getpass", lambda prompt: asked.append(prompt) or TOKEN
     )
-    me = gf.login(project="acme")
+    me = gf.login()
     assert asked == ["Paste an API key instead: "]
     assert me.project == "acme" and not _auth.SESSION.minted
     gf.logout()
@@ -223,7 +264,7 @@ def test_login_with_a_key_skips_the_flow(fake, env, capsys):
     gf.login(key=TOKEN)
     assert not fake.calls_to("POST", "/v1/device-logins")
     assert gf.contexts.list() == []
-    assert capsys.readouterr().out == "Logged in as maya@acme.com, project acme.\n"
+    assert capsys.readouterr().out == "Logged in as maya@acme.com to Acme Analytics.\n"
 
 
 def test_a_closed_client_refuses_calls(fake):

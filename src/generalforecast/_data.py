@@ -16,7 +16,7 @@ import io
 import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 
 import pyarrow as pa
 
@@ -295,13 +295,46 @@ def table_digest(data: pa.Table) -> str:
     return "sha256:" + sink.hash.hexdigest()
 
 
-def parquet(data: pa.Table) -> bytes:
-    """A table as Parquet bytes, how a context upload sends it."""
-    import pyarrow.parquet as pq
+class Spool:
+    """A table as Parquet, how an upload sends it, in an anonymous temporary file.
 
-    sink = io.BytesIO()
-    pq.write_table(data, sink, compression="zstd")
-    return sink.getvalue()
+    The Parquet bytes of a large upload (up to 8 GiB) never sit in memory:
+    the table is written to the file once and each chunk is read back from
+    it as it is sent. The file goes when the spool is closed or collected.
+    """
+
+    def __init__(self, data: pa.Table) -> None:
+        """Writes the table to a new temporary file."""
+        import tempfile
+
+        import pyarrow.parquet as pq
+
+        # The spool owns the file and closes it in close() or __exit__.
+        self.file = tempfile.TemporaryFile(prefix="gf-upload-")  # noqa: SIM115
+        try:
+            pq.write_table(data, self.file, compression="zstd")
+            self.file.flush()
+            self.size = self.file.seek(0, os.SEEK_END)
+        except BaseException:
+            self.file.close()
+            raise
+
+    def read(self, offset: int, length: int) -> bytes:
+        """At most `length` bytes from `offset`."""
+        self.file.seek(offset)
+        return self.file.read(length)
+
+    def close(self) -> None:
+        """Removes the file."""
+        self.file.close()
+
+    def __enter__(self) -> Self:
+        """The spool."""
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        """Removes the file."""
+        self.close()
 
 
 def read_parquet(body: bytes) -> pa.Table:

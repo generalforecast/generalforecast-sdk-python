@@ -54,10 +54,14 @@ export interface Resource {
   name: string;
 }
 
-/** the fields every request and reply carries */
+/**
+ * the fields every request and reply carries. A request to a hosted plane may leave
+ * `project` out: the route, the API key or the signed-in person's organization names
+ * it, and the reply carries it. `gf serve` takes it in every request.
+ */
 export interface Envelope {
   api_version: "gf/v1";
-  project: Name;
+  project?: Name;
   request_id: string;
   resource: Resource;
 }
@@ -82,13 +86,15 @@ export interface Envelope {
  * `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
  * `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
  * running as it may), `quota_exceeded` (the project's training data would pass its
- * quota) and `snapshot_quota_exceeded`. Those three 429s carry `limit` and `actual`,
- * and lift only when the caller ends a run or deletes data, so clients do not retry
- * them; a 429 `rate_limited` passes on its own and may be retried. A run's create is
- * refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
- * queued or running) or `base_mismatch` (the fine-tune's versions train from another
- * base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
- * base).
+ * quota, or a project or workspace holds as many experiments, pending invitations or
+ * join requests as it may) and `snapshot_quota_exceeded`. Those three 429s lift only
+ * when the caller ends a run or deletes something, so clients do not retry them; a 429
+ * `rate_limited` passes on its own and may be retried. A body past the bound of the
+ * service that reads it is `CapacityExceeded` 413 `request_too_large`, with `limit` and
+ * `actual`: send less in each call. A run's create is refused with `Conflict` 409
+ * `run_active` (another run of the fine-tune is still queued or running) or
+ * `base_mismatch` (the fine-tune's versions train from another base), and with
+ * `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the base).
  */
 export const ERROR_CODES = ["ValidationError", "NotFound", "Unauthorized", "CapacityExceeded", "ModelNotReady", "Internal", "Conflict", "Unsupported", "PaymentRequired", "AmbiguousReference", "Unavailable"] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -154,6 +160,16 @@ export interface Selection {
  */
 export type ModelField = ModelId | ModelName;
 
+/**
+ * what a call's float32 matrix multiplies run at. `fast` lets them take TensorFloat-32
+ * where the GPU has it; `exact` keeps them float32 and is priced higher. `fast_half` is
+ * experimental, priced as `fast` and kept for measuring alone: fast's matrix multiplies
+ * with half-precision attention (float16 cuDNN on a GPU). It becomes `fast` or goes
+ * once measured. A context is fit and encoded apart at each, so an answer at one never
+ * reads what another computed. A result says the precision it ran at.
+ */
+export type Precision = "fast" | "exact" | "fast_half";
+
 /** a context the service holds by its digest */
 export interface SnapshotReference {
   snapshot: Digest;
@@ -184,6 +200,7 @@ export interface Manifest {
   quantiles?: number[];
   outputs?: Array<"label" | "value" | "probabilities" | "quantiles">;
   selection?: Selection;
+  precision?: Precision;
   context: Row[] | SnapshotReference;
   queries: Row[];
 }
@@ -236,13 +253,14 @@ export interface ManifestRequest extends Envelope {
 export type AsOfRequest = string | number;
 
 /**
- * a predictor's payload: the queries, `as_of` for a live context, and `context` for a
- * predictor whose lock takes its context with each request, which only gf serve serves.
- * The environment is the route's `?env=`.
+ * a predictor's payload: the queries, `as_of` for a live context, `precision`, and
+ * `context` for a predictor whose lock takes its context with each request, which only
+ * gf serve serves. The environment is the route's `?env=`.
  */
 export interface Queries {
   queries: Row[];
   as_of?: AsOfRequest;
+  precision?: Precision;
   context?: Row[];
 }
 
@@ -293,6 +311,7 @@ export interface Prediction {
 export interface Result {
   model: ModelId;
   task: Task;
+  precision: Precision;
   context: ContextInfo;
   predictor?: Name | null;
   revision?: number | null;
@@ -586,7 +605,7 @@ export interface ModelListReply extends Envelope {
 export interface Build {
   commit: string | null;
   version: string | null;
-  gf_commit: string | null;
+  gf_commit?: string | null;
   gf_version: string | null;
 }
 
@@ -646,13 +665,12 @@ export interface ProjectCreateRequest extends Envelope {
  * A project permission a key or role holds. Fine-tuning's: `snapshots:read` reads
  * snapshots, `snapshots:write` uploads and deletes them, `runs:read` reads runs and
  * their lineage, and `runs:write` creates and cancels runs; `models:read` reads the
- * fine-tunes runs publish. The admin and editor roles hold all four; the viewer role
- * holds `snapshots:read` and `runs:read`. `sources:manage` adds, tests, rotates and
- * deletes data sources and prepares the workspace's identity for them
- * (`sources.prepare`); only the admin role holds it, so only an admin can create a key
- * that carries it. `GET /auth/status` lists every permission with the roles that hold
- * it. The service may grant permissions this list does not name yet, so a client keeps
- * any `<group>:<action>` name it does not know as it is.
+ * fine-tunes runs publish. The admin and member roles hold all five. `sources:manage`
+ * adds, tests, rotates and deletes data sources and prepares the workspace's identity
+ * for them (`sources.prepare`); only the admin role holds it, so only an admin can
+ * create a key that carries it. `GET /auth/status` lists every permission with the
+ * roles that hold it. The service may grant permissions this list does not name yet, so
+ * a client keeps any `<group>:<action>` name it does not know as it is.
  */
 export type Permission = "predictors:read" | "predictors:write" | "predictors:predict" | "contexts:read" | "contexts:write" | "contexts:history" | "sources:read" | "sources:write" | "sources:manage" | "models:read" | "snapshots:read" | "snapshots:write" | "runs:read" | "runs:write" | "keys:read" | "keys:write" | "secrets:read" | "secrets:write" | "members:read" | "members:write" | "sso:read" | "sso:write" | "audit:read" | "operators:read" | "operators:write" | "projects:read" | string;
 
@@ -1873,7 +1891,7 @@ export interface PermissionGrant {
   description: string;
   enforced: boolean;
   key_grantable: boolean;
-  roles: Array<"admin" | "editor" | "viewer" | "scorer">;
+  roles: Array<"admin" | "member">;
 }
 
 export interface KeyIdentity {
@@ -1882,6 +1900,12 @@ export interface KeyIdentity {
   project: Name;
   expires_at: number | null;
   ephemeral?: boolean;
+}
+
+/** an organization, by its id and its name */
+export interface OrganizationIdentity {
+  id: string;
+  display_name: string;
 }
 
 export interface WorkspaceIdentity {
@@ -1927,6 +1951,7 @@ export interface AuthStatus {
   key?: KeyIdentity;
   email?: string | null;
   machine?: string | null;
+  organization?: OrganizationIdentity | null;
   workspace?: WorkspaceIdentity | null;
   url?: string;
 }
@@ -2026,6 +2051,7 @@ export interface DeviceLoginToken {
   expires_at: number | null;
   key: KeyIdentity;
   email: string;
+  organization: OrganizationIdentity;
   workspace: WorkspaceIdentity;
   project: Name;
   url: string;
@@ -2041,8 +2067,14 @@ export interface LoginErrorReply {
   error: ApiError;
 }
 
-/** a workspace member's role; `admin` manages the workspace */
-export type WorkspaceRole = "admin" | "editor" | "viewer" | "scorer";
+/**
+ * an organization member's role: `admin` is an owner, who manages the organization;
+ * `member` does the product work and keeps their own keys
+ */
+export type WorkspaceRole = "admin" | "member";
+
+/** the role an invitation, approval or role change gives */
+export type GrantableRole = "member" | "admin";
 
 export type JoinRequestId = string;
 
@@ -2126,10 +2158,45 @@ export interface DiscoveredWorkspace {
 }
 
 /**
+ * the organization that claimed the person's email domain; `joins` is `now` with
+ * auto-join on and a managed sign-in, else `request`
+ */
+export interface SignupSuggestion {
+  workspace: Name;
+  display_name: string;
+  domain: string;
+  joins: "now" | "request";
+}
+
+export type SignupJobRole = "data_scientist" | "ml_engineer" | "software_engineer" | "analyst" | "researcher" | "executive" | "other";
+
+export type SignupUseCase = "demand_forecasting" | "inventory_planning" | "dynamic_pricing" | "eta_prediction" | "fraud_detection" | "credit_risk" | "churn_prediction" | "lead_scoring" | "other";
+
+export type SignupSource = "search" | "colleague" | "linkedin" | "x" | "event" | "article" | "github" | "other";
+
+/** what the person answered on the signup form */
+export interface SignupAnswers {
+  display_name: string | null;
+  job_role: SignupJobRole | null;
+  company: string | null;
+  organization: string | null;
+  use_cases: SignupUseCase[];
+  use_case_other: string | null;
+  heard_from: SignupSource | null;
+  org_choice: "create" | "join" | "request" | "personal" | "invited" | null;
+  sign_in_class: "managed" | "verified" | "personal";
+}
+
+/**
  * where a signed-in person stands: their workspaces, those their domain may join, and
  * whether they may create one
  */
 export interface Onboarding {
+  step: "form" | "waitlist" | "request" | "approved" | "member" | "reauthenticate";
+  sign_in_class: "managed" | "verified" | "personal" | null;
+  suggestion: SignupSuggestion | null;
+  answers: SignupAnswers | null;
+  suggested_name: string | null;
   state: "member" | "onboarding" | "reauthentication_required";
   profile: OnboardingProfile;
   workspaces: WorkspaceSummary[];
@@ -2139,6 +2206,22 @@ export interface Onboarding {
   signup: "open" | "waitlist" | "pending";
   workspace_name: string | null;
   sign_in_url: string;
+}
+
+/**
+ * the signup form; one of `join`, `organization` or `invitation`, none for a personal
+ * email address; `{}` carries out an approved signup
+ */
+export interface SignupSubmit {
+  display_name?: string;
+  job_role?: SignupJobRole;
+  company?: string;
+  join?: Name;
+  organization?: WorkspaceName;
+  invitation?: string;
+  use_cases?: SignupUseCase[];
+  use_case_other?: string;
+  heard_from?: SignupSource;
 }
 
 export interface WorkspaceList {
@@ -2194,7 +2277,7 @@ export interface MemberRoleChange {
   workspace: Name;
   issuer: string;
   subject: string;
-  role: WorkspaceRole;
+  role: GrantableRole;
 }
 
 export interface MemberRole {
@@ -2241,11 +2324,11 @@ export interface InvitationList {
   invitations: Invitation[];
 }
 
-/** `role` is `viewer` and `expires_in` a week unless given */
+/** `role` is `member` and `expires_in` a week unless given */
 export interface InvitationCreate {
   workspace: Name;
   email: string;
-  role?: WorkspaceRole;
+  role?: GrantableRole;
   expires_in?: number;
 }
 
@@ -2299,11 +2382,11 @@ export interface JoinRequestList {
   requests: JoinRequestAdmin[];
 }
 
-/** `role` is `viewer` unless given */
+/** `role` is `member` unless given */
 export interface JoinRequestApprove {
   workspace: Name;
   id: JoinRequestId;
-  role?: WorkspaceRole;
+  role?: GrantableRole;
 }
 
 export interface JoinRequestDeny {
@@ -2329,12 +2412,16 @@ export interface JoinRequestDenied {
   request: JoinRequestAdmin;
 }
 
-/** an email domain whose people may ask to join the workspace */
+/**
+ * an email domain the organization claimed; with `auto_join`, a managed sign-in at it
+ * joins at once, else it asks an owner
+ */
 export interface JoinDomain {
   workspace: Name;
   domain: string;
   enabled_by: string;
   enabled_at: number;
+  auto_join: boolean;
 }
 
 /**
@@ -2346,17 +2433,22 @@ export interface JoinDomainList {
   email_domain: string | null;
 }
 
-/** enabling takes only the domain of the admin's own verified email */
+/**
+ * enabling takes only the domain of the admin's own verified email; `auto_join` is on
+ * by default for a new claim and kept for an existing one
+ */
 export interface JoinDomainConfigure {
   workspace: Name;
   domain: string;
   enabled: boolean;
+  auto_join?: boolean;
 }
 
 export interface JoinDomainConfigured {
   workspace: Name;
   domain: string;
   enabled: boolean;
+  auto_join: boolean;
 }
 
 /** `display_name` is the workspace the person means to create */
@@ -2482,6 +2574,10 @@ export interface MemberRoleChangeRequest extends Envelope {
 
 export interface WaitlistJoinRequest extends Envelope {
   payload: WaitlistJoin;
+}
+
+export interface SignupSubmitRequest extends Envelope {
+  payload: SignupSubmit;
 }
 
 export interface WaitlistRefRequest extends Envelope {
@@ -2811,6 +2907,7 @@ export interface ExperimentCreate {
   holdout?: Holdout;
   sql?: string;
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 
@@ -2854,6 +2951,7 @@ export interface ExperimentRun {
   state: "queued" | "running" | "finished" | "failed" | "cancelled";
   stale: boolean;
   models: ModelId[];
+  precision: Precision;
   metric: string;
   lower_is_better: boolean;
   held_rows: number;
@@ -2925,6 +3023,7 @@ export interface ExperimentList {
 
 export interface ExperimentRunCreate {
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 
@@ -2948,6 +3047,197 @@ export interface Slice {
 
 export interface SliceList {
   slices: Slice[];
+}
+
+/** one phase of a request or a model's run, in seconds since its origin */
+export interface TelemetrySpan {
+  stage: "start" | "load" | "encode" | "decode";
+  phase: string;
+  from: number;
+  to: number;
+  ongoing: boolean;
+}
+
+/**
+ * how a request's context was read: whole, or a core of rows every query shares; and
+ * whether its encode was a hit
+ */
+export interface TelemetryContext {
+  read: "whole" | "core";
+  rows: number;
+  encode: string | null;
+}
+
+/**
+ * the container that served a request: its GPUs, how it started and how the context was
+ * read
+ */
+export interface TelemetryContainer {
+  id: string | null;
+  gpu: string | null;
+  gpus: number | null;
+  start: string | null;
+  snapshot: string | null;
+  snapshot_seconds: number | null;
+  ready_at: number | null;
+  context: TelemetryContext | null;
+  first_rows: number | null;
+}
+
+/**
+ * why a gfir model's calls ran on XLA: not_built (no gfir compile in the store), arena
+ * (past its arena), schedule (gfir could not schedule it), devices (arguments on
+ * several devices), unavailable (no gfir on the machine), not_loaded (no gfir program
+ * loaded) or failed
+ */
+export type FallbackCode = "not_built" | "arena" | "schedule" | "devices" | "unavailable" | "not_loaded" | "failed";
+
+/**
+ * one stage's calls by the backend that ran them: gfir, xla, or mixed where some ran on
+ * each, and why a gfir model's ran on XLA
+ */
+export interface TelemetryBackend {
+  backend: "gfir" | "xla" | "mixed";
+  gfir_calls: number;
+  xla_calls: number;
+  why: FallbackCode[];
+}
+
+/**
+ * which backend ran each stage of a request's calls, or a run model's, by the stage's
+ * name in the engine (fit, encode, decode and others); empty where the engine said none
+ */
+export type TelemetryBackends = Record<string, TelemetryBackend>;
+
+/**
+ * one event of a run or a request, in seconds since its origin; docs/telemetry.md in
+ * gfi names each
+ */
+export interface TelemetryEvent {
+  id: number;
+  at: number;
+  level: "info" | "warn";
+  source: "plane" | "modal" | "gf-server" | "engine";
+  event: string;
+  model: string | null;
+  container: string | null;
+  request_id: string | null;
+  message: string;
+}
+
+/** one held-out row a model answered: its id, its answer and its truth */
+export interface LatestAnswer {
+  id: string | number | boolean | null;
+  label: string | number | boolean | null;
+  probabilities: Record<string, number> | null;
+  actual: string | number | boolean | null;
+  at: number | null;
+}
+
+/**
+ * the answers so far by their positive class's probability, in twentieths from 0 to 1
+ */
+export interface ProbabilityHistogram {
+  class: string | number | boolean | null;
+  counts: number[];
+}
+
+/** one model of a run: its rows, its stages and the container that served it */
+export interface ModelTelemetry {
+  model: ModelField;
+  short: string | null;
+  state: string;
+  rows: number;
+  total: number;
+  stage: string | null;
+  container: TelemetryContainer | null;
+  stages: TelemetrySpan[];
+  phases: Record<string, number>;
+  stage_seconds: Record<string, number>;
+  first_rows: number | null;
+  backends: TelemetryBackends;
+  seconds: number | null;
+  latest?: LatestAnswer[];
+  histogram?: ProbabilityHistogram | null;
+}
+
+export interface RunTelemetry {
+  number: number;
+  state: string;
+  started: number | null;
+  now: number;
+  elapsed_seconds: number;
+  held_rows: number;
+  models: ModelTelemetry[];
+  events: TelemetryEvent[];
+  next: string;
+}
+
+/** one request as the recent requests list it */
+export interface RequestSummary {
+  request_id: string;
+  environment: string | null;
+  revision: number | null;
+  model: string | null;
+  received: number;
+  status: "answering" | "answered" | "failed";
+  code: string | null;
+  rows: number | null;
+  start: string | null;
+  context_encode: string | null;
+  container: string | null;
+  gpu: string | null;
+  gpus: number | null;
+  first_row_seconds: number | null;
+  latency_seconds: number | null;
+  seconds: number | null;
+}
+
+export interface RequestsToday {
+  day: string;
+  requests: number;
+  warm_p50_seconds: number | null;
+  cold_p50_seconds: number | null;
+  cold_starts: number;
+  containers: number;
+  containers_state: string | null;
+  recent: RequestSummary[];
+}
+
+/**
+ * one row of a request's answer, as the answer holds it, and when it came in seconds
+ * since the request
+ */
+export interface RowBack {
+  row: Record<string, unknown>;
+  at: number | null;
+}
+
+export interface RequestTelemetry {
+  request_id: string;
+  kind: "predictor" | "experiment";
+  subject: string;
+  environment: string | null;
+  revision: number | null;
+  model: string | null;
+  received: number;
+  status: "answering" | "answered" | "failed";
+  code: string | null;
+  rows: number | null;
+  rows_done: number;
+  start: string | null;
+  context_encode: string | null;
+  container: TelemetryContainer;
+  backends: TelemetryBackends;
+  gpu: string | null;
+  gpus: number | null;
+  first_row_seconds: number | null;
+  latency_seconds: number | null;
+  seconds: number | null;
+  stage: string | null;
+  stages: TelemetrySpan[];
+  events: TelemetryEvent[];
+  rows_back: RowBack[] | null;
 }
 
 /** the held-out rows with one model's predictions beside them */
@@ -3030,6 +3320,7 @@ export interface EstimateQuery {
   context_rows: number;
   queries: number;
   inputs?: number;
+  precision?: Precision;
 }
 
 export interface SourceCreate {
@@ -3137,6 +3428,18 @@ export interface SliceListReply extends Envelope {
   result: SliceList;
 }
 
+export interface RunTelemetryReply extends Envelope {
+  result: RunTelemetry;
+}
+
+export interface RequestsTodayReply extends Envelope {
+  result: RequestsToday;
+}
+
+export interface RequestTelemetryReply extends Envelope {
+  result: RequestTelemetry;
+}
+
 export interface HeldRowsReply extends Envelope {
   result: HeldRows;
 }
@@ -3210,99 +3513,187 @@ export interface SourcePreviewRequest extends Envelope {
 }
 
 export const ROUTES = {
+  "org.predictors.predict": { method: "POST", path: "/v1/predictors/{name}/predict", request: "QueriesRequest", reply: "ResultReply", body: "application/json" },
   "predictors.predict": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/predict", request: "QueriesRequest", reply: "ResultReply", body: "application/json" },
+  "org.predict": { method: "POST", path: "/v1/predict", request: "ManifestRequest", reply: "ResultReply", body: "application/json" },
   "predict": { method: "POST", path: "/v1/projects/{project}/predict", request: "ManifestRequest", reply: "ResultReply", body: "application/json" },
+  "org.predictions.get": { method: "GET", path: "/v1/predictions/{id}", request: "null", reply: "ResultReply", body: null },
   "predictions.get": { method: "GET", path: "/v1/projects/{project}/predictions/{id}", request: "null", reply: "ResultReply", body: null },
+  "org.environments.list": { method: "GET", path: "/v1/predictors/{name}/environments", request: "null", reply: "EnvironmentListReply", body: null },
   "environments.list": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments", request: "null", reply: "EnvironmentListReply", body: null },
+  "org.environments.get": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}", request: "null", reply: "EnvironmentReply", body: null },
   "environments.get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}", request: "null", reply: "EnvironmentReply", body: null },
+  "org.environments.promote": { method: "POST", path: "/v1/predictors/{name}/environments/{environment}/promote", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
   "environments.promote": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/promote", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
+  "org.environments.rollback": { method: "POST", path: "/v1/predictors/{name}/environments/{environment}/rollback", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
   "environments.rollback": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/rollback", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
+  "org.environments.metrics": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/metrics", request: "null", reply: "MetricsReply", body: null },
   "environments.metrics": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/metrics", request: "null", reply: "MetricsReply", body: null },
+  "org.environments.logs": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/logs", request: "null", reply: "LogsReply", body: null },
   "environments.logs": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs", request: "null", reply: "LogsReply", body: null },
+  "org.environments.logs.histogram": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/logs/histogram", request: "null", reply: "LogHistogramReply", body: null },
   "environments.logs.histogram": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs/histogram", request: "null", reply: "LogHistogramReply", body: null },
+  "org.environments.requests": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/requests", request: "null", reply: "RequestsTodayReply", body: null },
+  "environments.requests": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests", request: "null", reply: "RequestsTodayReply", body: null },
+  "org.environments.request": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/requests/{request_id}", request: "null", reply: "RequestTelemetryReply", body: null },
+  "environments.request": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests/{request_id}", request: "null", reply: "RequestTelemetryReply", body: null },
+  "org.predictors.delete": { method: "POST", path: "/v1/predictors/{name}/delete", request: "EmptyRequest", reply: "PredictorDeletedReply", body: "application/json" },
   "predictors.delete": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/delete", request: "EmptyRequest", reply: "PredictorDeletedReply", body: "application/json" },
+  "org.contexts.list": { method: "GET", path: "/v1/contexts", request: "null", reply: "ContextListReply", body: null },
+  "org.contexts.create": { method: "POST", path: "/v1/contexts", request: "ContextCreateRequest", reply: "ContextReply", body: "application/json" },
   "contexts.list": { method: "GET", path: "/v1/projects/{project}/contexts", request: "null", reply: "ContextListReply", body: null },
   "contexts.create": { method: "POST", path: "/v1/projects/{project}/contexts", request: "ContextCreateRequest", reply: "ContextReply", body: "application/json" },
+  "org.contexts.get": { method: "GET", path: "/v1/contexts/{name}", request: "null", reply: "ContextReply", body: null },
   "contexts.get": { method: "GET", path: "/v1/projects/{project}/contexts/{name}", request: "null", reply: "ContextReply", body: null },
+  "org.contexts.versions": { method: "GET", path: "/v1/contexts/{name}/versions", request: "null", reply: "ContextVersionsReply", body: null },
+  "org.contexts.upload": { method: "POST", path: "/v1/contexts/{name}/versions", request: "ContextUploadRequest", reply: "ContextReply", body: "application/json" },
   "contexts.versions": { method: "GET", path: "/v1/projects/{project}/contexts/{name}/versions", request: "null", reply: "ContextVersionsReply", body: null },
   "contexts.upload": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/versions", request: "ContextUploadRequest", reply: "ContextReply", body: "application/json" },
+  "org.contexts.bytes": { method: "POST", path: "/v1/contexts/{name}/versions/{version}/bytes", request: "null", reply: "ReceivedReply", body: "application/octet-stream" },
   "contexts.bytes": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/versions/{version}/bytes", request: "null", reply: "ReceivedReply", body: "application/octet-stream" },
+  "org.contexts.refresh": { method: "POST", path: "/v1/contexts/{name}/refresh", request: "EmptyRequest", reply: "ContextReply", body: "application/json" },
   "contexts.refresh": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/refresh", request: "EmptyRequest", reply: "ContextReply", body: "application/json" },
+  "org.contexts.append": { method: "POST", path: "/v1/contexts/{name}/append", request: "LiveContextAppendRequest", reply: "ReceiptReply", body: "application/json" },
   "contexts.append": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/append", request: "LiveContextAppendRequest", reply: "ReceiptReply", body: "application/json" },
+  "org.contexts.label": { method: "POST", path: "/v1/contexts/{name}/label", request: "LiveContextLabelRequest", reply: "ReceiptReply", body: "application/json" },
   "contexts.label": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/label", request: "LiveContextLabelRequest", reply: "ReceiptReply", body: "application/json" },
+  "org.contexts.rows": { method: "GET", path: "/v1/contexts/{name}/rows", request: "null", reply: "RowsReply", body: null },
   "contexts.rows": { method: "GET", path: "/v1/projects/{project}/contexts/{name}/rows", request: "null", reply: "RowsReply", body: null },
+  "org.contexts.delete": { method: "POST", path: "/v1/contexts/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "contexts.delete": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
+  "org.contexts.code": { method: "GET", path: "/v1/contexts/{name}/code", request: "null", reply: "CodeReply", body: null },
   "contexts.code": { method: "GET", path: "/v1/projects/{project}/contexts/{name}/code", request: "null", reply: "CodeReply", body: null },
+  "org.experiments.list": { method: "GET", path: "/v1/experiments", request: "null", reply: "ExperimentListReply", body: null },
+  "org.experiments.create": { method: "POST", path: "/v1/experiments", request: "ExperimentCreateRequest", reply: "ExperimentCreatedReply", body: "application/json" },
   "experiments.list": { method: "GET", path: "/v1/projects/{project}/experiments", request: "null", reply: "ExperimentListReply", body: null },
   "experiments.create": { method: "POST", path: "/v1/projects/{project}/experiments", request: "ExperimentCreateRequest", reply: "ExperimentCreatedReply", body: "application/json" },
+  "org.experiments.get": { method: "GET", path: "/v1/experiments/{name}", request: "null", reply: "ExperimentReply", body: null },
   "experiments.get": { method: "GET", path: "/v1/projects/{project}/experiments/{name}", request: "null", reply: "ExperimentReply", body: null },
+  "org.experiments.update": { method: "POST", path: "/v1/experiments/{name}/update", request: "ExperimentUpdateRequest", reply: "ExperimentReply", body: "application/json" },
   "experiments.update": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/update", request: "ExperimentUpdateRequest", reply: "ExperimentReply", body: "application/json" },
+  "org.experiments.runs": { method: "GET", path: "/v1/experiments/{name}/runs", request: "null", reply: "ExperimentRunListReply", body: null },
+  "org.experiments.run": { method: "POST", path: "/v1/experiments/{name}/runs", request: "ExperimentRunCreateRequest", reply: "ExperimentRunCreatedReply", body: "application/json" },
   "experiments.runs": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs", request: "null", reply: "ExperimentRunListReply", body: null },
   "experiments.run": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs", request: "ExperimentRunCreateRequest", reply: "ExperimentRunCreatedReply", body: "application/json" },
+  "org.experiments.runs.get": { method: "GET", path: "/v1/experiments/{name}/runs/{number}", request: "null", reply: "ExperimentRunReply", body: null },
   "experiments.runs.get": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}", request: "null", reply: "ExperimentRunReply", body: null },
+  "org.experiments.cancel": { method: "POST", path: "/v1/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
   "experiments.cancel": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
+  "org.experiments.rows": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
   "experiments.rows": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
+  "org.experiments.slices": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/slices", request: "null", reply: "SliceListReply", body: null },
   "experiments.slices": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/slices", request: "null", reply: "SliceListReply", body: null },
+  "org.experiments.telemetry": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/telemetry", request: "null", reply: "RunTelemetryReply", body: null },
+  "experiments.telemetry": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/telemetry", request: "null", reply: "RunTelemetryReply", body: null },
+  "org.experiments.delete": { method: "POST", path: "/v1/experiments/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "experiments.delete": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
+  "org.experiments.code": { method: "GET", path: "/v1/experiments/{name}/code", request: "null", reply: "CodeReply", body: null },
   "experiments.code": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/code", request: "null", reply: "CodeReply", body: null },
+  "org.predictors.list": { method: "GET", path: "/v1/predictors", request: "null", reply: "PredictorInfoListReply", body: null },
+  "org.predictors.create": { method: "POST", path: "/v1/predictors", request: "PredictorCreateRequest", reply: "DeployReply", body: "application/json" },
   "predictors.list": { method: "GET", path: "/v1/projects/{project}/predictors", request: "null", reply: "PredictorInfoListReply", body: null },
   "predictors.create": { method: "POST", path: "/v1/projects/{project}/predictors", request: "PredictorCreateRequest", reply: "DeployReply", body: "application/json" },
+  "org.predictors.get": { method: "GET", path: "/v1/predictors/{name}", request: "null", reply: "PredictorInfoReply", body: null },
   "predictors.get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}", request: "null", reply: "PredictorInfoReply", body: null },
+  "org.predictors.update": { method: "POST", path: "/v1/predictors/{name}/update", request: "PredictorUpdateRequest", reply: "DeployReply", body: "application/json" },
   "predictors.update": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/update", request: "PredictorUpdateRequest", reply: "DeployReply", body: "application/json" },
+  "org.predictors.deploy": { method: "POST", path: "/v1/predictors/{name}/deploy", request: "PredictorDeployRequest", reply: "DeployReply", body: "application/json" },
   "predictors.deploy": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/deploy", request: "PredictorDeployRequest", reply: "DeployReply", body: "application/json" },
+  "org.revisions.list": { method: "GET", path: "/v1/predictors/{name}/revisions", request: "null", reply: "RevisionListReply", body: null },
   "revisions.list": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/revisions", request: "null", reply: "RevisionListReply", body: null },
+  "org.revisions.get": { method: "GET", path: "/v1/predictors/{name}/revisions/{number}", request: "null", reply: "RevisionReply", body: null },
   "revisions.get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/revisions/{number}", request: "null", reply: "RevisionReply", body: null },
+  "org.predictors.code": { method: "GET", path: "/v1/predictors/{name}/code", request: "null", reply: "CodeReply", body: null },
   "predictors.code": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/code", request: "null", reply: "CodeReply", body: null },
+  "org.estimate": { method: "POST", path: "/v1/estimate", request: "EstimateQueryRequest", reply: "EstimateReply", body: "application/json" },
   "estimate": { method: "POST", path: "/v1/projects/{project}/estimate", request: "EstimateQueryRequest", reply: "EstimateReply", body: "application/json" },
+  "org.sources.list": { method: "GET", path: "/v1/sources", request: "null", reply: "SourceListReply", body: null },
+  "org.sources.create": { method: "POST", path: "/v1/sources", request: "SourceCreateRequest", reply: "SourceReply", body: "application/json" },
   "sources.list": { method: "GET", path: "/v1/projects/{project}/sources", request: "null", reply: "SourceListReply", body: null },
   "sources.create": { method: "POST", path: "/v1/projects/{project}/sources", request: "SourceCreateRequest", reply: "SourceReply", body: "application/json" },
+  "org.sources.get": { method: "GET", path: "/v1/sources/{source}", request: "null", reply: "SourceReply", body: null },
   "sources.get": { method: "GET", path: "/v1/projects/{project}/sources/{source}", request: "null", reply: "SourceReply", body: null },
+  "org.sources.tables": { method: "GET", path: "/v1/sources/{source}/tables", request: "null", reply: "SourceTablesReply", body: null },
   "sources.tables": { method: "GET", path: "/v1/projects/{project}/sources/{source}/tables", request: "null", reply: "SourceTablesReply", body: null },
+  "org.sources.preview": { method: "POST", path: "/v1/sources/{source}/preview", request: "SourcePreviewRequest", reply: "RowsReply", body: "application/json" },
   "sources.preview": { method: "POST", path: "/v1/projects/{project}/sources/{source}/preview", request: "SourcePreviewRequest", reply: "RowsReply", body: "application/json" },
+  "org.sources.test": { method: "POST", path: "/v1/sources/{source}/test", request: "EmptyRequest", reply: "SourceReply", body: "application/json" },
   "sources.test": { method: "POST", path: "/v1/projects/{project}/sources/{source}/test", request: "EmptyRequest", reply: "SourceReply", body: "application/json" },
+  "org.sources.delete": { method: "POST", path: "/v1/sources/{source}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "sources.delete": { method: "POST", path: "/v1/projects/{project}/sources/{source}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
+  "org.keys.delete": { method: "POST", path: "/v1/keys/{key}/delete", request: "KeyRefRequest", reply: "KeyDeletedReply", body: "application/json" },
   "keys.delete": { method: "POST", path: "/v1/projects/{project}/keys/{key}/delete", request: "KeyRefRequest", reply: "KeyDeletedReply", body: "application/json" },
+  "org.models.list": { method: "GET", path: "/v1/models", request: "null", reply: "ModelListReply", body: null },
   "models.list": { method: "GET", path: "/v1/projects/{project}/models", request: "null", reply: "ModelListReply", body: null },
+  "org.models.get": { method: "GET", path: "/v1/models/{model}", request: "null", reply: "ModelReply", body: null },
   "models.get": { method: "GET", path: "/v1/projects/{project}/models/{model}", request: "null", reply: "ModelReply", body: null },
   "ready": { method: "GET", path: "/readyz", request: "null", reply: "Health", body: null },
   "live": { method: "GET", path: "/livez", request: "null", reply: "Health", body: null },
   "projects.list": { method: "GET", path: "/v1/projects", request: "null", reply: "ProjectsReply", body: null },
   "projects.create": { method: "POST", path: "/v1/projects", request: "ProjectCreateRequest", reply: "ProjectReply", body: "application/json" },
+  "org.keys.list": { method: "GET", path: "/v1/keys", request: "null", reply: "KeyListReply", body: null },
+  "org.keys.create": { method: "POST", path: "/v1/keys", request: "KeyCreateRequest", reply: "KeyReply", body: "application/json" },
   "keys.list": { method: "GET", path: "/v1/projects/{project}/keys", request: "null", reply: "KeyListReply", body: null },
   "keys.create": { method: "POST", path: "/v1/projects/{project}/keys", request: "KeyCreateRequest", reply: "KeyReply", body: "application/json" },
+  "org.keys.revoke": { method: "POST", path: "/v1/keys/{key}/revoke", request: "KeyRefRequest", reply: "KeyRevokedReply", body: "application/json" },
   "keys.revoke": { method: "POST", path: "/v1/projects/{project}/keys/{key}/revoke", request: "KeyRefRequest", reply: "KeyRevokedReply", body: "application/json" },
+  "org.keys.rotate": { method: "POST", path: "/v1/keys/{key}/rotate", request: "KeyRefRequest", reply: "KeyReply", body: "application/json" },
   "keys.rotate": { method: "POST", path: "/v1/projects/{project}/keys/{key}/rotate", request: "KeyRefRequest", reply: "KeyReply", body: "application/json" },
+  "org.secrets.list": { method: "GET", path: "/v1/secrets", request: "null", reply: "SecretListReply", body: null },
+  "org.secrets.create": { method: "POST", path: "/v1/secrets", request: "SecretCreateRequest", reply: "SecretReply", body: "application/json" },
   "secrets.list": { method: "GET", path: "/v1/projects/{project}/secrets", request: "null", reply: "SecretListReply", body: null },
   "secrets.create": { method: "POST", path: "/v1/projects/{project}/secrets", request: "SecretCreateRequest", reply: "SecretReply", body: "application/json" },
+  "org.secrets.get": { method: "GET", path: "/v1/secrets/{secret}", request: "null", reply: "SecretReply", body: null },
   "secrets.get": { method: "GET", path: "/v1/projects/{project}/secrets/{secret}", request: "null", reply: "SecretReply", body: null },
+  "org.secrets.rotate": { method: "POST", path: "/v1/secrets/{secret}/rotate", request: "SecretRotateRequest", reply: "SecretReply", body: "application/json" },
   "secrets.rotate": { method: "POST", path: "/v1/projects/{project}/secrets/{secret}/rotate", request: "SecretRotateRequest", reply: "SecretReply", body: "application/json" },
+  "org.secrets.delete": { method: "POST", path: "/v1/secrets/{secret}/delete", request: "SecretRefRequest", reply: "SecretDeletedReply", body: "application/json" },
   "secrets.delete": { method: "POST", path: "/v1/projects/{project}/secrets/{secret}/delete", request: "SecretRefRequest", reply: "SecretDeletedReply", body: "application/json" },
+  "org.sources.prepare": { method: "POST", path: "/v1/sources:prepare", request: "SourcePrepareRequest", reply: "SourcePreparedReply", body: "application/json" },
   "sources.prepare": { method: "POST", path: "/v1/projects/{project}/sources:prepare", request: "SourcePrepareRequest", reply: "SourcePreparedReply", body: "application/json" },
+  "org.snapshots.list": { method: "GET", path: "/v1/snapshots", request: "null", reply: "SnapshotListReply", body: null },
+  "org.snapshots.create": { method: "POST", path: "/v1/snapshots", request: "SnapshotCreateRequest", reply: "SnapshotReply", body: "application/json" },
+  "org.snapshots.put": { method: "PUT", path: "/v1/snapshots", request: "null", reply: "HeldSnapshotReply", body: "application/vnd.apache.arrow.stream" },
   "snapshots.list": { method: "GET", path: "/v1/projects/{project}/snapshots", request: "null", reply: "SnapshotListReply", body: null },
   "snapshots.create": { method: "POST", path: "/v1/projects/{project}/snapshots", request: "SnapshotCreateRequest", reply: "SnapshotReply", body: "application/json" },
   "snapshots.put": { method: "PUT", path: "/v1/projects/{project}/snapshots", request: "null", reply: "HeldSnapshotReply", body: "application/vnd.apache.arrow.stream" },
+  "org.snapshots.create_synthetic": { method: "POST", path: "/v1/snapshots/synthetic", request: "SyntheticBatchCreateRequest", reply: "SyntheticBatchCreatedReply", body: "application/json" },
   "snapshots.create_synthetic": { method: "POST", path: "/v1/projects/{project}/snapshots/synthetic", request: "SyntheticBatchCreateRequest", reply: "SyntheticBatchCreatedReply", body: "application/json" },
+  "org.snapshots.synthetic": { method: "GET", path: "/v1/snapshots/synthetic/{name}", request: "null", reply: "SyntheticBatchReply", body: null },
   "snapshots.synthetic": { method: "GET", path: "/v1/projects/{project}/snapshots/synthetic/{name}", request: "null", reply: "SyntheticBatchReply", body: null },
+  "org.snapshots.get": { method: "GET", path: "/v1/snapshots/{snapshot}", request: "null", reply: "SnapshotReply", body: null },
   "snapshots.get": { method: "GET", path: "/v1/projects/{project}/snapshots/{snapshot}", request: "null", reply: "SnapshotReply", body: null },
+  "org.snapshots.update": { method: "POST", path: "/v1/snapshots/{snapshot}/update", request: "SnapshotUpdateRequest", reply: "SnapshotReply", body: "application/json" },
   "snapshots.update": { method: "POST", path: "/v1/projects/{project}/snapshots/{snapshot}/update", request: "SnapshotUpdateRequest", reply: "SnapshotReply", body: "application/json" },
+  "org.snapshots.delete": { method: "POST", path: "/v1/snapshots/{snapshot}/delete", request: "EmptyRequest", reply: "SnapshotReply", body: "application/json" },
   "snapshots.delete": { method: "POST", path: "/v1/projects/{project}/snapshots/{snapshot}/delete", request: "EmptyRequest", reply: "SnapshotReply", body: "application/json" },
+  "org.snapshots.bytes": { method: "POST", path: "/v1/snapshots/{snapshot}/bytes", request: "null", reply: "SnapshotReceivedReply", body: "application/octet-stream" },
   "snapshots.bytes": { method: "POST", path: "/v1/projects/{project}/snapshots/{snapshot}/bytes", request: "null", reply: "SnapshotReceivedReply", body: "application/octet-stream" },
+  "org.runs.list": { method: "GET", path: "/v1/runs", request: "null", reply: "RunListReply", body: null },
+  "org.runs.create": { method: "POST", path: "/v1/runs", request: "RunCreateRequest", reply: "RunReply", body: "application/json" },
   "runs.list": { method: "GET", path: "/v1/projects/{project}/runs", request: "null", reply: "RunListReply", body: null },
   "runs.create": { method: "POST", path: "/v1/projects/{project}/runs", request: "RunCreateRequest", reply: "RunReply", body: "application/json" },
+  "org.runs.get": { method: "GET", path: "/v1/runs/{run}", request: "null", reply: "RunReply", body: null },
   "runs.get": { method: "GET", path: "/v1/projects/{project}/runs/{run}", request: "null", reply: "RunReply", body: null },
+  "org.runs.cancel": { method: "POST", path: "/v1/runs/{run}/cancel", request: "RunCancelRequest", reply: "RunReply", body: "application/json" },
   "runs.cancel": { method: "POST", path: "/v1/projects/{project}/runs/{run}/cancel", request: "RunCancelRequest", reply: "RunReply", body: "application/json" },
+  "org.runs.lineage": { method: "GET", path: "/v1/runs/{run}/lineage", request: "null", reply: "RunLineageReply", body: null },
   "runs.lineage": { method: "GET", path: "/v1/projects/{project}/runs/{run}/lineage", request: "null", reply: "RunLineageReply", body: null },
   "auth.status": { method: "GET", path: "/v1/auth/status", request: "null", reply: "AuthStatusReply", body: null },
   "auth.logout": { method: "POST", path: "/v1/auth/logout", request: "EmptyRequest", reply: "LoggedOutReply", body: "application/json" },
   "workspace.get": { method: "GET", path: "/v1/workspace", request: "null", reply: "ProjectListReply", body: null },
   "organizations.list": { method: "GET", path: "/v1/organizations", request: "null", reply: "OrganizationListReply", body: null },
   "organizations.create": { method: "POST", path: "/v1/organizations", request: "OrganizationCreateRequest", reply: "OrganizationReply", body: "application/json" },
+  "org.sso.get": { method: "GET", path: "/v1/sso", request: "null", reply: "SsoReply", body: null },
+  "org.sso.configure": { method: "POST", path: "/v1/sso", request: "SsoConfigureRequest", reply: "SsoReply", body: "application/json" },
   "sso.get": { method: "GET", path: "/v1/projects/{project}/sso", request: "null", reply: "SsoReply", body: null },
   "sso.configure": { method: "POST", path: "/v1/projects/{project}/sso", request: "SsoConfigureRequest", reply: "SsoReply", body: "application/json" },
+  "org.audit.list": { method: "GET", path: "/v1/audit", request: "null", reply: "AuditLogReply", body: null },
   "audit.list": { method: "GET", path: "/v1/projects/{project}/audit", request: "null", reply: "AuditLogReply", body: null },
   "device.start": { method: "POST", path: "/v1/device-logins", request: "DeviceLoginStart", reply: "DeviceLoginGrant", body: "application/json" },
   "device.token": { method: "POST", path: "/v1/device-logins/token", request: "DeviceLoginPoll", reply: "DeviceLoginToken", body: "application/json" },
   "onboarding.get": { method: "GET", path: "/v1/onboarding", request: "null", reply: "OnboardingReply", body: null },
+  "signup.submit": { method: "POST", path: "/v1/signup", request: "SignupSubmitRequest", reply: "OnboardingReply", body: "application/json" },
   "workspaces.list": { method: "GET", path: "/v1/workspaces", request: "null", reply: "WorkspaceListReply", body: null },
   "workspaces.create": { method: "POST", path: "/v1/workspaces", request: "WorkspaceCreateRequest", reply: "WorkspaceCreatedReply", body: "application/json" },
   "workspaces.get": { method: "GET", path: "/v1/workspaces/{workspace}", request: "null", reply: "WorkspaceDetailsReply", body: null },

@@ -22,7 +22,7 @@ import pandas as pd
 
 gf.login()
 # Open https://app.generalforecast.com/device and enter the code WXHG-PTRB
-# Logged in as maya@acme.com, project acme. This notebook holds a token until 21:14.
+# Logged in as maya@acme.com to Acme Analytics. This notebook holds a token until 21:14.
 
 cols = ["age", "workclass", "fnlwgt", "education", "education_num", "marital_status",
         "occupation", "relationship", "race", "sex", "capital_gain", "capital_loss",
@@ -70,10 +70,12 @@ The experiment appears in the console under Experiments with origin
 ## Logging in
 
 `gf.login()` holds a 12-hour token in memory and never writes a file. Outside
-a notebook, set `GF_API_KEY` (and `GF_PROJECT` if the key spans projects).
-Credentials resolve in this order: `gf.Client(api_key=...)`, `gf.login()` in
-this process, `GF_API_KEY`, then the credentials file `gf login` writes;
-`GF_PROJECT` and `GF_URL` override the project and the server.
+a notebook, set `GF_API_KEY`. Credentials resolve in this order:
+`gf.Client(api_key=...)`, `gf.login()` in this process, `GF_API_KEY`, then the
+credentials file `gf login` writes; `GF_URL` overrides the server. A key
+belongs to your organization, and every call acts in it: `project=`,
+`GF_PROJECT` and `--project` are deprecated, still accepted with a warning,
+and can be left out.
 
 Requests honour `HTTPS_PROXY` and the system CA bundle, so the SDK works behind
 a corporate proxy; `gf.Client(trust_env=False)` opts out.
@@ -188,8 +190,10 @@ run = gf.runs.wait(run)
 run        # credit-default@ft1  finished  step 1,000/1,000  loss 0.410  ...
 ```
 
-`snapshots.create` uploads in chunks; `snapshots.stream` sends a small table
-as one Arrow stream. A run's `data` names snapshots, `{"tag": T}` for every
+`snapshots.create` uploads in chunks read from a temporary file, and like
+`contexts.upload` it resumes an upload cut short when it is given the same
+rows again, in this process or the next; `snapshots.stream` sends a small
+table as one Arrow stream. A run's `data` names snapshots, `{"tag": T}` for every
 snapshot carrying a tag, and `{"context": NAME, "version": N}` for a context's
 version, which needs `target=`. `phases=[{"name", "data", "plan"}, ...]`
 trains a curriculum, and `architecture`, `evaluation` and `budget` take the
@@ -203,11 +207,21 @@ what a training run has kept.
 `experiments`, `predictors`, `snapshots`, `runs`, `sources`, `keys` and
 `models`. Every error is a `gf.Error` with `message`, `hint`, `code`,
 `reason`, `request_id` and `recoverable`, false only for `Internal`,
-`Unavailable` and failed runs or deploys. Reads, and writes named by their id, are sent again after a lost
-connection, a 502, 503 or 504, or a 429 that passes, such as `rate_limited`;
-a 429 for a limit that lifts only when you end a run or delete data
+`Unavailable` and failed runs or deploys. A request is sent again after a
+lost connection, a 502, 503 or 504, or a 429 that passes, such as
+`rate_limited`, for about a minute, whenever sending it again cannot do the
+work twice: reads, and writes the service replays by their request id. A 429
+for a limit that lifts only when you end a run or delete data
 (`run_limit_reached`, `quota_exceeded`, `snapshot_quota_exceeded`) is raised
 at once.
+
+Every call that waits takes `timeout=` (`--wait` in the CLI, in seconds or
+as `10m`) and raises `gf.Timeout` past it, while the work carries on. Left
+out, it is 30 minutes for an upload or an import, 10 minutes for a deploy, 2
+hours for an experiment's run and 24 hours for a fine-tuning run. A wait
+rides out the service not answering for up to 5 minutes, and says the
+service may be stuck when an upload shows no change for 15 minutes or a
+run for 30.
 
 ## License
 

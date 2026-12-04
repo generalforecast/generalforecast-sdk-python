@@ -99,10 +99,11 @@ def _whole(text: str) -> int:
 
 
 def _seconds(text: str) -> float:
-    value = float(text)
-    if value < 0:
+    """`600`, or a duration as the SDK writes one: `30s`, `10m`, `2h`, `1d`."""
+    found = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([smhd]?)\s*", text)
+    if found is None:
         raise ValueError(text)
-    return value
+    return float(found[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[found[2]]
 
 
 def _fraction(text: str) -> float:
@@ -210,7 +211,7 @@ def _stdin(_: Any) -> str:
 TEXT = Kind("TEXT")
 WHOLE = Kind("N", _whole, "a whole number")
 NUMBER = Kind("X", float, "a number")
-SECONDS = Kind("SECONDS", _seconds, "a number of seconds")
+SECONDS = Kind("SECONDS", _seconds, "seconds, or a duration such as 10m")
 NAMES = Kind("A,B", _names, "a list")
 NUMBERS = Kind(
     "X,Y", lambda text: [float(v) for v in _names(text)], "a list of numbers"
@@ -269,7 +270,9 @@ class Flag:
     """A flag: one keyword argument of the SDK method, or `to=None` for one the CLI keeps.
 
     `to` defaults to the name with `-` as `_`; a dotted `to` (`plan.steps`)
-    is one field of the dict the keyword takes, nested at each dot.
+    is one field of the dict the keyword takes, nested at each dot. A
+    `hidden` flag is read but left out of help and suggestions: a
+    deprecated one that old scripts still pass.
     """
 
     name: str
@@ -279,6 +282,7 @@ class Flag:
     metavar: str | None = None
     repeat: bool = False
     short: str | None = None
+    hidden: bool = False
 
     @property
     def option(self) -> str:
@@ -370,7 +374,7 @@ class Parser(argparse.ArgumentParser):
         if unknown:
             word = unknown[1]
             if word.startswith("-"):
-                near = suggest(word, [f.option for f in self.flags])
+                near = suggest(word, [f.option for f in self.flags if not f.hidden])
                 raise Usage(
                     f"`{self.prog}` has no flag `{word}`",
                     tip=f"a similar flag exists: `{near}`" if near else None,

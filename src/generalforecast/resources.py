@@ -7,6 +7,15 @@ Each method takes a name or the object for every reference and returns
 typed dataclasses; fine-tuning settings are dicts, as the service takes
 them. The work is in `generalforecast._ops`; the `Async` classes await the
 same operations.
+
+Every method that waits takes `timeout`, the seconds it waits at most before
+it raises `Timeout` (the work carries on on the service), and `poll`, the
+seconds between checks. Left out, `timeout` is 30 minutes for an upload or
+an import to be verified, 10 minutes for a deploy, promote or rollback, 2
+hours for an experiment's run and 24 hours for a fine-tuning run. A run or
+an upload that shows no change for 30 or 15 minutes raises `Timeout`
+sooner, saying the service may be stuck. A wait rides out the service not
+answering, or answering with a 5xx, for up to 5 minutes before it raises.
 """
 
 from __future__ import annotations
@@ -121,6 +130,7 @@ class Contexts(_Sync):
         freshness: str | timedelta = "15m",
         wait: bool = True,
         poll: float | None = None,
+        timeout: float | None = None,
     ) -> Context:
         """Creates a context from exactly one origin.
 
@@ -128,10 +138,13 @@ class Contexts(_Sync):
         `sql=` imports one; with `live=True` it is read at call time and
         cached for `freshness` (1m to 24h). `live=True` with `columns=`
         (or `data=` to infer them and seed rows) makes a context fed
-        through `append`, with `label` filling `targets` by `id`.
+        through `append`, with `label` filling `targets` by `id`. With
+        `wait`, returns once the service has verified or imported the rows,
+        waiting at most `timeout` seconds (default: 30 minutes).
 
         Raises:
             InvalidInput: For no origin, two, or arguments the origin does not take.
+            Timeout: When the rows are still being verified or imported after `timeout`.
         """
         return self._run(
             _ops.context_create(
@@ -149,6 +162,7 @@ class Contexts(_Sync):
                 freshness=freshness,
                 wait=wait,
                 poll=poll,
+                timeout=timeout,
             )
         )
 
@@ -159,19 +173,43 @@ class Contexts(_Sync):
         *,
         wait: bool = True,
         poll: float | None = None,
+        timeout: float | None = None,
     ) -> Context:
         """Uploads a new version, creating the context when it has none yet.
 
         Rows whose digest matches the latest version add none (`unchanged`),
-        so CI and scripts can call it on every run.
+        so CI and scripts can call it on every run. The rows are sent in
+        chunks read from a temporary file; an upload to the service's
+        resumable URL that was cut short resumes where it stopped when the
+        same rows are uploaded again, in this process or the next (the
+        bytes route a plane without object storage uses starts again).
+        With `wait`, returns once the
+        service has verified them, waiting at most `timeout` seconds
+        (default: 30 minutes).
         """
-        return self._run(_ops.context_upload(context, data, wait=wait, poll=poll))
+        return self._run(
+            _ops.context_upload(
+                self._client._state,
+                context,
+                data,
+                wait=wait,
+                poll=poll,
+                timeout=timeout,
+            )
+        )
 
     def refresh(
-        self, context: str | Context, *, wait: bool = True, poll: float | None = None
+        self,
+        context: str | Context,
+        *,
+        wait: bool = True,
+        poll: float | None = None,
+        timeout: float | None = None,
     ) -> Context:
-        """Imports a new version from the context's source, when its rows changed."""
-        return self._run(_ops.context_refresh(context, wait=wait, poll=poll))
+        """Imports a new version from the context's source, when its rows changed; waits at most `timeout` seconds (default: 30 minutes)."""
+        return self._run(
+            _ops.context_refresh(context, wait=wait, poll=poll, timeout=timeout)
+        )
 
     def append(
         self,
@@ -211,7 +249,7 @@ class Contexts(_Sync):
         return self._run(_ops.context_get(context, version=version))
 
     def list(self) -> builtins.list[Context]:
-        """The project's contexts."""
+        """The organization's contexts."""
         return self._run(_ops.context_list())
 
     def rows(
@@ -256,7 +294,8 @@ class Experiments(_Sync):
 
         Raises:
             Error: Not recoverable, when the run fails.
-            Timeout: When the run is still going after `timeout` seconds.
+            Timeout: When the run is still going after `timeout` seconds
+                (default: 2 hours).
         """
         values = _setup(
             name=name, title=title, context=context, target=target, task=task, id=id,
@@ -332,7 +371,7 @@ class Experiments(_Sync):
     def list(
         self, *, context: str | Context | None = None
     ) -> builtins.list[Experiment]:
-        """The project's experiments, or those on one context."""
+        """The organization's experiments, or those on one context."""
         return self._run(_ops.experiment_list(context))
 
     def wait(
@@ -347,6 +386,7 @@ class Experiments(_Sync):
 
         `poll` is the seconds between checks, as in every method that
         waits; left out, checks start 1s apart and slow to one every 5s.
+        `timeout` left out is 2 hours.
         """
         return self._run(
             _ops.experiment_wait(experiment, run=run, timeout=timeout, poll=poll)
@@ -445,7 +485,7 @@ class Predictors(_Sync):
         return self._run(_ops.predictor_get(predictor))
 
     def list(self) -> builtins.list[PredictorInfo]:
-        """The project's predictors."""
+        """The organization's predictors."""
         return self._run(_ops.predictor_list())
 
     def revisions(self, predictor: str | PredictorInfo) -> builtins.list[Revision]:
@@ -527,10 +567,10 @@ class Predictors(_Sync):
 
 
 class Sources(_Sync):
-    """Sources: workspace connections to warehouses and buckets."""
+    """Sources: the organization's connections to warehouses and buckets."""
 
     def list(self) -> SourceList:
-        """The workspace's sources; `available` is False where the service connects none."""
+        """The organization's sources; `available` is False where the service connects none."""
         return self._run(_ops.source_list())
 
     def get(self, source: str | Source) -> Source:
@@ -571,7 +611,7 @@ class Keys(_Sync):
     """API keys: by id, by name, or the `Key` itself."""
 
     def list(self) -> builtins.list[Key]:
-        """The project's keys."""
+        """The organization's keys."""
         return self._run(_ops.key_list())
 
     def create(
@@ -598,7 +638,7 @@ class Keys(_Sync):
 
 
 class Models(_Sync):
-    """Models: the catalog and the project's published fine-tune versions."""
+    """Models: the catalog and the organization's published fine-tune versions."""
 
     def list(
         self, *, task: Task | None = None, all: bool = False
@@ -645,7 +685,7 @@ class Models(_Sync):
 class Snapshots(_Sync):
     """Named, immutable training tables: uploaded in chunks, streamed as Arrow, or generated in synthetic batches.
 
-    A name is unique in the project and never reused, even once its
+    A name is unique in the organization and never reused, even once its
     snapshot is deleted. Runs read snapshots by name; the same name with
     the same table again returns the snapshot, and with another table is
     refused with `Conflict`.
@@ -664,6 +704,7 @@ class Snapshots(_Sync):
         origin: Mapping[str, Any] | None = None,
         tags: builtins.list[str] | None = None,
         wait: bool = True,
+        timeout: float | None = None,
     ) -> Snapshot:
         """Uploads a training table as `name`, in chunks, straight to object storage where the service says.
 
@@ -671,7 +712,8 @@ class Snapshots(_Sync):
         `column_types` maps a column to `numerical` or `categorical`, and
         `time` and `group` say how a run holds its rows out. `tags` label
         it for `list(tag=...)`; `update` replaces them later. With `wait`,
-        returns once the service has verified it and it is `ready`.
+        returns once the service has verified it and it is `ready`, waiting
+        at most `timeout` seconds (default: 30 minutes).
 
         Raises:
             CapacityExceeded: Before anything is sent, for a table past what one upload holds.
@@ -682,7 +724,9 @@ class Snapshots(_Sync):
             group=group, origin=origin,
         )  # fmt: skip
         return self._run(
-            _ops.snapshot_create(self._client._state, name, data, metadata, tags, wait)
+            _ops.snapshot_create(
+                self._client._state, name, data, metadata, tags, wait, timeout
+            )
         )
 
     def stream(
@@ -743,7 +787,7 @@ class Snapshots(_Sync):
         return self._run(_ops.synthetic_get(name))
 
     def list(self, *, tag: str | None = None) -> builtins.list[Snapshot]:
-        """The project's snapshots that are not deleted, oldest first; with `tag`, those carrying it."""
+        """The organization's snapshots that are not deleted, oldest first; with `tag`, those carrying it."""
         return self._run(_ops.snapshot_list(tag))
 
     def get(self, name: str | Snapshot) -> Snapshot:
@@ -763,7 +807,8 @@ class Runs(_Sync):
     """Fine-tuning runs: each run of a name publishes its next version, `NAME@ftN`.
 
     A run is named by the version it publishes, `NAME@ftN` (or
-    `PROJECT/NAME@ftN`), or by `NAME` for the name's latest run.
+    `acme/NAME@ftN`, after the organization's namespace), or by `NAME` for
+    the name's latest run.
     """
 
     def create(
@@ -822,7 +867,7 @@ class Runs(_Sync):
         data_digest: str | None = None,
         tag: str | None = None,
     ) -> builtins.list[FineTuneRun]:
-        """The project's runs by name and version, only those matching what is given."""
+        """The organization's runs by name and version, only those matching what is given."""
         params = {"state": state, "data_digest": data_digest, "tag": tag}
         return self._run(_ops.run_list(params))
 
@@ -853,7 +898,7 @@ class Runs(_Sync):
         latest when the wait began.
 
         Raises:
-            Timeout: Past `timeout` seconds; the run carries on.
+            Timeout: Past `timeout` seconds (default: 24 hours); the run carries on.
             Error: Not recoverable, when the run fails.
         """
         return self._run(_ops.run_wait(run, timeout, poll, on_event))
@@ -864,7 +909,7 @@ class Runs(_Sync):
         """Yields a run's lineage events once each, oldest first, until it ends.
 
         Raises:
-            Timeout: Past `timeout` seconds; the run carries on.
+            Timeout: Past `timeout` seconds (default: 24 hours); the run carries on.
         """
         return self._client._iterate(_ops.run_watch(run, timeout, poll))
 
@@ -888,13 +933,14 @@ class AsyncContexts(_Async):
         freshness: str | timedelta = "15m",
         wait: bool = True,
         poll: float | None = None,
+        timeout: float | None = None,
     ) -> Context:
         """See `Contexts.create`."""
         return await self._run(
             _ops.context_create(
                 self._client._state, name, data=data, source=source, table=table, sql=sql, live=live,
                 columns=columns, targets=targets, id=id, time=time, freshness=freshness,
-                wait=wait, poll=poll,
+                wait=wait, poll=poll, timeout=timeout,
             )
         )  # fmt: skip
 
@@ -905,15 +951,32 @@ class AsyncContexts(_Async):
         *,
         wait: bool = True,
         poll: float | None = None,
+        timeout: float | None = None,
     ) -> Context:
         """See `Contexts.upload`."""
-        return await self._run(_ops.context_upload(context, data, wait=wait, poll=poll))
+        return await self._run(
+            _ops.context_upload(
+                self._client._state,
+                context,
+                data,
+                wait=wait,
+                poll=poll,
+                timeout=timeout,
+            )
+        )
 
     async def refresh(
-        self, context: str | Context, *, wait: bool = True, poll: float | None = None
+        self,
+        context: str | Context,
+        *,
+        wait: bool = True,
+        poll: float | None = None,
+        timeout: float | None = None,
     ) -> Context:
         """See `Contexts.refresh`."""
-        return await self._run(_ops.context_refresh(context, wait=wait, poll=poll))
+        return await self._run(
+            _ops.context_refresh(context, wait=wait, poll=poll, timeout=timeout)
+        )
 
     async def append(
         self,
@@ -1376,6 +1439,7 @@ class AsyncSnapshots(_Async):
         origin: Mapping[str, Any] | None = None,
         tags: builtins.list[str] | None = None,
         wait: bool = True,
+        timeout: float | None = None,
     ) -> Snapshot:
         """See `Snapshots.create`."""
         metadata = _setup(
@@ -1383,7 +1447,9 @@ class AsyncSnapshots(_Async):
             group=group, origin=origin,
         )  # fmt: skip
         return await self._run(
-            _ops.snapshot_create(self._client._state, name, data, metadata, tags, wait)
+            _ops.snapshot_create(
+                self._client._state, name, data, metadata, tags, wait, timeout
+            )
         )
 
     async def stream(

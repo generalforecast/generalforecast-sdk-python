@@ -24,11 +24,14 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from generalforecast import _data, _http
+from generalforecast import _data, _http, _uploads
 from generalforecast.errors import (
     AmbiguousReference,
+    Conflict,
     Error,
+    Internal,
     InvalidInput,
+    ModelNotReady,
     NotFound,
     Timeout,
     Unavailable,
@@ -127,10 +130,16 @@ class Notify:
 
 @dataclass
 class State:
-    """What a client remembers between calls: snapshots it knows the service holds, and the sizes it takes data in."""
+    """What a client remembers between calls: snapshots it knows the service holds, and the sizes it takes data in.
+
+    `scope` names where the client sends (its server, its credential and
+    any project named), so an upload left open is resumed only where it was
+    opened.
+    """
 
     snapshots: set[str] = field(default_factory=set)
     limits: UploadLimits | None = None
+    scope: str = ""
 
 
 Op = Generator[Any, Any, Any]
@@ -141,12 +150,218 @@ UNSET: Any = type("Unset", (), {"__repr__": lambda self: "UNSET"})()
 POLL_FIRST = 1.0
 POLL_MAX = 5.0
 
+# What waits are timed with; a test puts a clock of its own here.
+clock: Callable[[], float] = time.monotonic
 
-def _poll(attempt: int, poll: float | None = None, scale: float = 1.0) -> float:
-    """Seconds before the next check: `poll`, or from 1s rising to 5s, times `scale`, when it is None."""
+# How long each kind of wait lasts when its caller gives no timeout. Past
+# it the wait raises `Timeout` and the work carries on on the service.
+UPLOAD_TIMEOUT = 1800.0  # verifying an upload, or an import: 30m
+DEPLOY_TIMEOUT = 600.0  # a revision starting in an environment: 10m
+EXPERIMENT_TIMEOUT = (
+    7200.0  # an experiment's run: 2h; the plane stops one after 30m of predicting
+)
+FINE_TUNE_TIMEOUT = 86400.0  # a fine-tuning run: 24h
+PREDICTION_TIMEOUT = (
+    1800.0  # a prediction answered later: 30m; the plane gives up after 20m
+)
+# How long work that should be moving may show no change before a wait
+# says the service may be stuck, well before its timeout.
+UPLOAD_STALL = 900.0
+RUN_STALL = 1800.0
+# How long a wait rides out a service that does not answer, or answers with
+# a 5xx, before it raises that failure: past a restart or a rollout. Each
+# check has already been retried for up to a minute by the transport.
+OUTAGE_SECONDS = 300.0
+
+
+def _poll(attempt: int, poll: float | None = None) -> float:
+    """Seconds before the next check: `poll`, or from 1s rising to 5s when it is None."""
     if poll is not None:
         return poll
-    return min(POLL_FIRST * 1.5**attempt, POLL_MAX) * scale
+    return min(POLL_FIRST * 1.5**attempt, POLL_MAX)
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """What one wait waits for, and when it gives up.
+
+    `what` names the work in messages (`context adult`, `run 1 of
+    adult-income`) and `hint` says what to do once the wait gave up, such
+    as the call that picks it up again.
+    `timeout` is the caller's, in seconds or a duration such as `"30m"`,
+    and `default` stands in when it is None. `stall` is how long work in a
+    state that should move may show no change before the wait says the
+    service may be stuck; None never says so. `poll` is the caller's
+    seconds between checks.
+    """
+
+    what: str
+    hint: str
+    timeout: float | str | timedelta | None
+    default: float | None
+    stall: float | None = None
+    poll: float | None = None
+
+
+@dataclass(frozen=True)
+class Pending:
+    """What a wait's check returns while the work is still going.
+
+    `say` is the progress line and `state` the work's state, as messages
+    name it (`uploading`). `marker` is anything that changes as the work
+    moves; None for a state that may rightly sit still, such as queued
+    behind other work, which the stall detector then leaves alone. `poll`
+    is the seconds before the next check when the check knows better (a
+    device login's interval, a prediction's Retry-After); `request_id` is
+    the check's, for a stall's message. `what` and `hint` stand in for the
+    wait's when the check learned more than the wait knew as it began,
+    such as a run's number.
+    """
+
+    say: Say | None
+    state: str
+    marker: Any = None
+    poll: float | None = None
+    request_id: str | None = None
+    what: str | None = None
+    hint: str | None = None
+
+
+@dataclass(frozen=True)
+class _Lost:
+    """A check whose request failed in a way that may pass: no answer, or a 5xx."""
+
+    error: Error
+
+
+def transient(error: Error) -> bool:
+    """Whether a check that failed this way may pass when made again: the service unreachable or failing, not refusing."""
+    return isinstance(error, (Unavailable, Internal, ModelNotReady)) and (
+        error.status is None or error.status >= 500
+    )
+
+
+def _span(seconds: float) -> str:
+    """`90s`, `15m`, `2h`, `1h30m`."""
+    total = round(seconds)
+    if total < 120 and total % 60:
+        return f"{total}s"
+    hours, minutes = divmod(round(total / 60), 60)
+    if not hours:
+        return f"{minutes}m"
+    return f"{hours}h{minutes:02d}m" if minutes else f"{hours}h"
+
+
+def _limit(
+    timeout: float | str | timedelta | None, default: float | None
+) -> float | None:
+    """A wait's timeout in seconds, the default when it is None; checked before the wait starts."""
+    if timeout is None:
+        return default
+    if isinstance(timeout, (str, timedelta)):
+        return _duration(timeout, "timeout")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or timeout < 0
+    ):
+        raise InvalidInput(
+            "timeout is the seconds to wait, 0 or more, or a duration such as 30m",
+            param="timeout",
+        )
+    return float(timeout)
+
+
+def _check_once(check: Callable[[], Op]) -> Op:
+    """Runs one check; a request of it that fails in a way that may pass ends it, returning `_Lost`.
+
+    Any other failure of a request is the check's to handle, and anything
+    the check raises itself, such as a run that failed, is raised.
+    """
+    op = check()
+    sent: Any = None
+    thrown: Error | None = None
+    while True:
+        try:
+            step = op.send(sent) if thrown is None else op.throw(thrown)
+        except StopIteration as stop:
+            return stop.value
+        sent, thrown = None, None
+        if not isinstance(step, _http.Request):
+            sent = yield step
+            continue
+        try:
+            sent = yield step
+        except Error as error:
+            if not transient(error):
+                thrown = error
+                continue
+            op.close()
+            return _Lost(error)
+
+
+def wait_for(waiting: Waiting, check: Callable[[], Op]) -> Op:
+    """Makes `check` until it returns anything but `Pending`, and returns that.
+
+    Every wait goes through here, so each has a deadline, says when the
+    work it waits for shows no change for too long, and rides out an
+    outage: a check whose request fails with no answer or a 5xx is made
+    again until the failures have lasted OUTAGE_SECONDS, the progress line
+    saying so meanwhile.
+
+    Raises:
+        Timeout: Past the deadline, or when the work stalled; it carries on.
+        Error: What `check` raised, or the failure an outage ended with.
+    """
+    _checked_poll(waiting.poll)
+    limit = _limit(waiting.timeout, waiting.default)
+    began = clock()
+    deadline = None if limit is None else began + limit
+    attempt = 0
+    marker: Any = None
+    moved = began
+    lost_since: float | None = None
+    shown: Say | None = None
+    while True:
+        found = yield from _check_once(check)
+        now = clock()
+        if isinstance(found, _Lost):
+            lost_since = now if lost_since is None else lost_since
+            past = deadline is not None and now >= deadline
+            if past or now - lost_since >= OUTAGE_SECONDS:
+                raise found.error
+            text = shown.text if shown is not None and shown.text else None
+            head = text or f"Waiting for {waiting.what}"
+            yield Say(f"{head}  the service is not answering, retrying")
+            yield Sleep(_poll(attempt, waiting.poll))
+            attempt += 1
+            continue
+        lost_since = None
+        if not isinstance(found, Pending):
+            return found
+        what, hint = found.what or waiting.what, found.hint or waiting.hint
+        if found.marker is None or found.marker != marker:
+            marker, moved = found.marker, now
+        elif waiting.stall is not None and now - moved >= waiting.stall:
+            raise Timeout(
+                f"{what} has been {found.state} for {_span(waiting.stall)}; "
+                "the service may be stuck",
+                hint=f"{hint}; if it stays {found.state}, contact support "
+                "with the request id",
+                request_id=found.request_id,
+            )
+        if deadline is not None and now >= deadline:
+            raise Timeout(
+                f"{what} is still {found.state} after {_span(limit or 0)}",
+                hint=hint,
+            )
+        if found.say is not None:
+            shown = found.say
+            yield found.say
+        seconds = found.poll if found.poll is not None else _poll(attempt, waiting.poll)
+        if seconds > 0:
+            yield Sleep(seconds)
+        attempt += 1
 
 
 def name_of(value: Any, what: str) -> str:
@@ -222,11 +437,6 @@ def _machine() -> str:
     return (socket.gethostname().split(".")[0] or "unknown").lower()[:48]
 
 
-def _not_done(what: str, timeout: float | None, hint: str) -> Timeout:
-    shown = f" after {timeout:g}s" if timeout is not None else ""
-    return Timeout(f"{what} is still going{shown}", hint=hint)
-
-
 def _checked_poll(poll: float | None) -> float | None:
     """A wait's `poll`, checked before the wait starts."""
     if poll is not None and (
@@ -239,16 +449,6 @@ def _checked_poll(poll: float | None) -> float | None:
             param="poll",
         )
     return poll
-
-
-def _deadline(timeout: float | None, poll: float | None = None) -> float | None:
-    """When a wait gives up; checks its `poll` before the wait starts."""
-    _checked_poll(poll)
-    return None if timeout is None else time.monotonic() + timeout
-
-
-def _past(deadline: float | None) -> bool:
-    return deadline is not None and time.monotonic() >= deadline
 
 
 def whoami(server: str) -> Op:
@@ -269,9 +469,10 @@ def me_of(result: Mapping[str, Any], server: str, expires: Any = None) -> Me:
     """A `Me` from an auth status or a device login's token reply."""
     principal = result.get("principal") or {}
     key = result.get("key") or {}
-    workspace = result.get("workspace")
-    if isinstance(workspace, Mapping):
-        workspace = workspace.get("display_name") or workspace.get("id")
+    # A plane from before organizations names the key's by its old name.
+    organization = result.get("organization") or result.get("workspace")
+    if isinstance(organization, Mapping):
+        organization = organization.get("display_name") or organization.get("id")
     project = result.get("project") or key.get("project") or principal.get("project")
     found = load(Key, key) if key else None
     token_expires = instant(expires) if expires is not None else None
@@ -283,7 +484,7 @@ def me_of(result: Mapping[str, Any], server: str, expires: Any = None) -> Me:
     limits = result.get("limits")
     return Me(
         email=result.get("email"),
-        workspace=workspace,
+        organization=organization,
         project=project,
         key=found,
         token_expires=token_expires,
@@ -307,30 +508,44 @@ def device_login(client: str) -> Op:
     grant = reply.result or {}
     for key in ("device_code", "user_code", "verification_uri"):
         if not isinstance(grant.get(key), str):
-            raise InvalidInput("the server's device login is incomplete")
+            raise Internal(
+                "the service's device login is incomplete",
+                note=f"it gave no {key}",
+                request_id=reply.request_id,
+            )
     yield Reached(grant)
     interval = float(grant.get("interval") or 5)
-    deadline = time.monotonic() + float(grant.get("expires_in") or 600)
     expired = Timeout(
         "the login code expired", hint="run gf.login() again, or pass key="
     )
-    while True:
-        if time.monotonic() >= deadline:
-            raise expired
-        yield Say("Waiting for approval")
-        yield Sleep(interval)
+    approval = Pending(Say("Waiting for approval"), "waiting for approval")
+    asked = False
+
+    def check() -> Op:
+        nonlocal interval, asked
+        if not asked:
+            asked = True
+            return replace(approval, poll=interval)
         try:
             reply = yield _http.device_login_token(grant["device_code"])
         except Error as error:
             if error.reason == "authorization_pending":
-                continue
+                return replace(approval, poll=interval)
             if error.reason == "slow_down":
                 interval = min(interval + 5, 60)
-                continue
+                return replace(approval, poll=interval)
             if error.reason == "expired_token":
                 raise expired from None
             raise
         return reply.result or {}
+
+    waiting = Waiting(
+        "the login", "run gf.login() again", float(grant.get("expires_in") or 600), None
+    )
+    try:
+        return (yield from wait_for(waiting, check))
+    except Timeout:
+        raise expired from None
 
 
 def _source_payload(source: Any, table: str | None, sql: str | None) -> dict[str, Any]:
@@ -357,15 +572,19 @@ def _types(columns: Mapping[str, str], what: str) -> dict[str, str]:
     return out
 
 
-def _upload_spec(rows: Any, body: bytes, data: Any) -> dict[str, Any]:
+def _upload_spec(rows: Any, spool: _data.Spool, data: Any) -> dict[str, Any]:
     """An upload's announcement; its digest is the service's, so unchanged rows send no bytes."""
     return {
         "format": "parquet",
-        "bytes": len(body),
+        "bytes": spool.size,
         "file": _data.file_name(data),
         "digest": _data.table_digest(rows),
         "rows": rows.num_rows,
     }
+
+
+# The chunk size an upload uses when the service names none.
+CHUNK_BYTES = 8 * 1024 * 1024
 
 
 def context_create(
@@ -384,6 +603,7 @@ def context_create(
     freshness: str | timedelta = "15m",
     wait: bool = True,
     poll: float | None = None,
+    timeout: float | str | timedelta | None = None,
 ) -> Op:
     """Creates a context from exactly one origin (1.2)."""
     _checked_name(name, "context")
@@ -415,7 +635,7 @@ def context_create(
         reply = yield _http.contexts_create(payload)
         found = load(Context, reply.result)
         verb = "Reading" if live else "Importing"
-        return (yield from _settle(found, wait, verb, poll))
+        return (yield from _settle(found, wait, verb, poll, timeout))
     if table is not None or sql is not None:
         raise InvalidInput(
             "table= and sql= read from a source", hint="pass source= with them"
@@ -462,23 +682,37 @@ def context_create(
     if targets:
         raise InvalidInput("targets= is for live contexts fed through the API")
     rows = _data.normalized(_data.table(data))
-    body = _data.parquet(rows)
-    payload = {
-        "name": name,
-        "kind": "snapshot",
-        "data": _upload_spec(rows, body, data),
-        "id": id,
-        "time": time,
-    }
-    if columns is not None:
-        payload["columns"] = _types(columns, "columns")
-    reply = yield _http.contexts_create(payload)
-    found = yield from _upload(name, reply.result, body, rows, data)
-    return (yield from _settle(found, wait, poll=poll))
+    with _data.Spool(rows) as spool:
+        spec = _upload_spec(rows, spool, data)
+        shown = _uploading(_data.file_name(data) or name, rows, spool)
+        del rows  # The table can go while the bytes go up from the file.
+        key = _uploads.key(state.scope, f"context {name}", spec["digest"], spool.size)
+        found = yield from _context_resumed(name, key, spool, shown)
+        if found is None:
+            payload = {
+                "name": name,
+                "kind": "snapshot",
+                "data": spec,
+                "id": id,
+                "time": time,
+            }
+            if columns is not None:
+                payload["columns"] = _types(columns, "columns")
+            reply = yield _http.contexts_create(payload)
+            found = yield from _upload(name, reply.result, spool, shown, key)
+    return (yield from _settle(found, wait, poll=poll, timeout=timeout))
+
+
+def _uploading(label: str, rows: Any, spool: _data.Spool) -> str:
+    """`Uploading adult.csv  32,561 rows, 15 columns, 1.1 MiB`."""
+    return (
+        f"Uploading {label}  {rows.num_rows:,} rows, {rows.num_columns:,} columns, "
+        f"{_data.size(spool.size)}"
+    )
 
 
 def _upload(
-    name: str, result: Mapping[str, Any], body: bytes, rows: Any, data: Any
+    name: str, result: Mapping[str, Any], spool: _data.Spool, shown: str, key: str
 ) -> Op:
     """Sends an opened upload's bytes, to a signed URL or the bytes route."""
     found = load(Context, result)
@@ -486,18 +720,57 @@ def _upload(
     if found.unchanged or not isinstance(upload, Mapping):
         return found
     version = int(upload.get("version") or found.version or 1)
-    yield Say(
-        f"Uploading {_data.file_name(data) or name}  {rows.num_rows:,} rows, "
-        f"{rows.num_columns:,} columns, {_data.size(len(body))}"
-    )
+    yield Say(shown)
     yield from _chunks(
         name,
-        body,
+        spool,
         upload,
-        upload["chunk_bytes"],
+        int(upload.get("chunk_bytes") or CHUNK_BYTES),
         lambda offset, piece: _http.contexts_bytes(name, version, offset, piece),
+        key=key,
     )
     return replace(found, state="uploading" if found.state == "ready" else found.state)
+
+
+def _resumable(key: str, total: int, still_open: Callable[[], Op]) -> Op:
+    """The upload kept open under `key` and the bytes its session holds, or None to start afresh.
+
+    `still_open` asks the service whether the upload it was opened for is
+    still waiting for its bytes. Anything else (the record gone or too old,
+    the service done with the upload, the session expired) starts afresh.
+    """
+    record = _uploads.find(key)
+    if record is None:
+        return None
+    try:
+        waiting = yield from still_open()
+        reply = yield _http.upload_status(record["url"], total) if waiting else None
+    except (NotFound, Conflict, InvalidInput):
+        reply = None
+    if reply is None:
+        _uploads.forget(key)
+        return None
+    return record, _held(reply, total)
+
+
+def _context_resumed(name: str, key: str, spool: _data.Spool, shown: str) -> Op:
+    """Finishes an upload of these rows that an earlier call left open, or returns None."""
+
+    def still_open() -> Op:
+        reply = yield _http.contexts_get(name)
+        return load(Context, reply.result).state == "uploading"
+
+    found = yield from _resumable(key, spool.size, still_open)
+    if found is None:
+        return None
+    record, held = found
+    yield Say(f"{shown}, resuming at {_data.size(held)}")
+    yield from _chunks(
+        name, spool, record, int(record.get("chunk_bytes") or CHUNK_BYTES), None,
+        start=held, key=key,
+    )  # fmt: skip
+    reply = yield _http.contexts_get(name)
+    return load(Context, reply.result)
 
 
 def _held(reply: _http.Reply, total: int) -> int:
@@ -516,71 +789,126 @@ def _held(reply: _http.Reply, total: int) -> int:
 
 def _chunks(
     name: str,
-    body: bytes,
+    spool: _data.Spool,
     upload: Mapping[str, Any],
     chunk: int,
-    plane: Callable[[int, bytes], _http.Request],
+    plane: Callable[[int, bytes], _http.Request] | None,
+    *,
+    start: int = 0,
+    key: str,
 ) -> Op:
-    """Sends an upload's bytes in `chunk`-byte chunks, each from where the service holds them to.
+    """Sends an upload's bytes from `start` in `chunk`-byte chunks, each from where the service holds them to.
 
-    The chunks go to the upload's signed `url`, or to the plane's bytes
-    route (`plane`) when the service gave none.
+    The chunks are read from the spool as they go, to the upload's signed
+    `url`, or to the plane's bytes route (`plane`) when the service gave
+    none. While a signed upload is open it is kept under `key`, so a later
+    call with the same rows resumes it.
 
     Raises:
-        Unavailable: When a chunk added nothing to what the service holds.
+        Unavailable: When a chunk added nothing to what the service holds,
+            or the service stopped answering, saying where it stopped.
     """
     url = upload.get("url")
-    total, offset = len(body), 0
-    while offset < total:
-        piece = body[offset : offset + chunk]
-        reply = yield (
-            _http.upload_chunk(url, piece, offset, total)
-            if url
-            else plane(offset, piece)
+    total, offset = spool.size, start
+    if url:
+        _uploads.keep(
+            key, {"url": url, "version": upload.get("version"), "chunk_bytes": chunk}
         )
+    while offset < total:
+        piece = spool.read(offset, chunk)
+        try:
+            reply = yield (
+                _http.upload_chunk(url, piece, offset, total)
+                if url or plane is None
+                else plane(offset, piece)
+            )
+        except Unavailable as error:
+            raise _stopped(name, offset, total, bool(url), error) from None
         held = _held(reply, total)
         if held <= offset:
-            raise Unavailable(
-                f"the upload of {name} stopped at byte {offset:,} of {total:,}",
-                hint="try again",
-            )
+            raise _stopped(name, offset, total, bool(url), None)
         offset = held
+    _uploads.forget(key)
+
+
+def _stopped(
+    name: str, offset: int, total: int, resumable: bool, cause: Error | None
+) -> Unavailable:
+    """An upload that stopped part way, saying where and whether sending the same rows again resumes it."""
+    return Unavailable(
+        f"the upload of {name} stopped at byte {offset:,} of {total:,}",
+        note=cause.message if cause is not None else None,
+        hint=f"upload the same rows again; it resumes at byte {offset:,}"
+        if resumable
+        else "upload the same rows again",
+        request_id=cause.request_id if cause is not None else None,
+    )
 
 
 def _settle(
-    found: Context, wait: bool, verb: str = "Importing", poll: float | None = None
+    found: Context,
+    wait: bool,
+    verb: str = "Importing",
+    poll: float | None = None,
+    timeout: float | str | timedelta | None = None,
 ) -> Op:
     """Polls a context until it is ready, every `poll` seconds, or raises when it failed.
 
     While the service imports it, the progress line says `verb` (`Importing`,
     `Refreshing`, or `Reading` for a live context's first read) and the rows
-    read so far.
+    read so far. Left out, `timeout` is UPLOAD_TIMEOUT.
     """
+    waiting = Waiting(
+        f"context {found.name}",
+        f"gf.contexts.get({found.name!r}) shows its state",
+        timeout,
+        UPLOAD_TIMEOUT,
+        UPLOAD_STALL,
+        poll,
+    )
+    _limit(timeout, None)
     _checked_poll(poll)
     if not wait:
         return found
-    attempt = 0
-    while found.state not in ("ready", "failed"):
-        if found.state == "importing" and found.source is not None:
-            text = f"{verb} {found.name} from {found.source.source}"
-            read = f"  {found.rows:,} rows" if found.rows else ""
-            yield Say(text + read, log=text)
+    unchanged = found.unchanged
+    current: Context | None = found
+    request_id = None
+
+    def check() -> Op:
+        nonlocal current, request_id
+        context = current
+        current = None
+        if context is None:
+            reply = yield _http.contexts_get(found.name)
+            context, request_id = load(Context, reply.result), reply.request_id
+            if unchanged:
+                context = replace(context, unchanged=True)
+        if context.state == "failed":
+            raise failed(
+                f"context {context.name} failed", context.error, code="ContextFailed"
+            )
+        if context.state == "ready":
+            return context
+        if context.state == "importing" and context.source is not None:
+            text = f"{verb} {context.name} from {context.source.source}"
+            read = f"  {context.rows:,} rows" if context.rows else ""
+            say = Say(text + read, log=text)
         else:
-            yield Say(f"Verifying {found.name}")
-        yield Sleep(_poll(attempt, poll))
-        attempt += 1
-        reply = yield _http.contexts_get(found.name)
-        unchanged = found.unchanged
-        found = load(Context, reply.result)
-        if unchanged:
-            found = replace(found, unchanged=True)
-    if found.state == "failed":
-        raise failed(f"context {found.name} failed", found.error, code="ContextFailed")
-    return found
+            say = Say(f"Verifying {context.name}")
+        marker = (context.state, context.version, context.rows, context.updated)
+        return Pending(say, context.state, marker, request_id=request_id)
+
+    return (yield from wait_for(waiting, check))
 
 
 def context_upload(
-    context: Any, data: Any, *, wait: bool = True, poll: float | None = None
+    state: State,
+    context: Any,
+    data: Any,
+    *,
+    wait: bool = True,
+    poll: float | None = None,
+    timeout: float | str | timedelta | None = None,
 ) -> Op:
     """Uploads a new version of a snapshot context, unless its rows are unchanged.
 
@@ -589,26 +917,36 @@ def context_upload(
     """
     name = name_of(context, "context")
     rows = _data.normalized(_data.table(data))
-    body = _data.parquet(rows)
-    spec = _upload_spec(rows, body, data)
-    try:
-        reply = yield _http.contexts_version(name, {"data": spec})
-    except NotFound:
-        _checked_name(name, "context")
-        reply = yield _http.contexts_create(
-            {"name": name, "kind": "snapshot", "data": spec}
-        )
-    found = yield from _upload(name, reply.result, body, rows, data)
-    return (yield from _settle(found, wait, poll=poll))
+    with _data.Spool(rows) as spool:
+        spec = _upload_spec(rows, spool, data)
+        shown = _uploading(_data.file_name(data) or name, rows, spool)
+        del rows  # The table can go while the bytes go up from the file.
+        key = _uploads.key(state.scope, f"context {name}", spec["digest"], spool.size)
+        found = yield from _context_resumed(name, key, spool, shown)
+        if found is None:
+            try:
+                reply = yield _http.contexts_version(name, {"data": spec})
+            except NotFound:
+                _checked_name(name, "context")
+                reply = yield _http.contexts_create(
+                    {"name": name, "kind": "snapshot", "data": spec}
+                )
+            found = yield from _upload(name, reply.result, spool, shown, key)
+    return (yield from _settle(found, wait, poll=poll, timeout=timeout))
 
 
 def context_refresh(
-    context: Any, *, wait: bool = True, poll: float | None = None
+    context: Any,
+    *,
+    wait: bool = True,
+    poll: float | None = None,
+    timeout: float | str | timedelta | None = None,
 ) -> Op:
     """Imports a new version of a source snapshot context."""
     name = name_of(context, "context")
     reply = yield _http.contexts_refresh(name)
-    return (yield from _settle(load(Context, reply.result), wait, "Refreshing", poll))
+    found = load(Context, reply.result)
+    return (yield from _settle(found, wait, "Refreshing", poll, timeout))
 
 
 def _records(rows: Any) -> list[dict[str, Any]]:
@@ -725,7 +1063,7 @@ def context_get(context: Any, *, version: int | None = None) -> Op:
 
 
 def context_list() -> Op:
-    """Lists the project's contexts."""
+    """Lists the organization's contexts."""
     reply = yield _http.contexts_list()
     return loads(Context, (reply.result or {}).get("contexts"))
 
@@ -921,15 +1259,20 @@ def experiment_wait(
     experiment: Any,
     *,
     run: int | None = None,
-    timeout: float | None = None,
+    timeout: float | str | timedelta | None = None,
     poll: float | None = None,
 ) -> Op:
-    """Polls until the run ends, every `poll` seconds; raises when it failed."""
+    """Polls until the run ends, every `poll` seconds; raises when it failed.
+
+    Left out, `timeout` is EXPERIMENT_TIMEOUT.
+    """
     name = name_of(experiment, "experiment")
-    deadline = _deadline(timeout, poll)
-    attempt = 0
-    while True:
-        found = yield from experiment_get(name, run=run)
+    number = run
+
+    def check() -> Op:
+        nonlocal number
+        reply = yield _http.experiments_get(name, number)
+        found = load(Experiment, reply.result)
         current = found.run
         if current is None:
             return found
@@ -941,16 +1284,30 @@ def experiment_wait(
                     code="RunFailed",
                 )
             return found
-        if _past(deadline):
-            raise _not_done(
-                f"run {current.number} of {name}",
-                timeout,
-                f"gf.experiments.wait({name!r}) picks it up again",
-            )
-        yield _progress(name, current)
-        yield Sleep(_poll(attempt, poll))
-        attempt += 1
-        run = current.number
+        number = current.number
+        models = tuple((entry.model, entry.state) for entry in current.leaderboard)
+        marker = (
+            None
+            if current.state == "queued"
+            else (current.state, models, current.rows, current.credits)
+        )
+        return Pending(
+            _progress(name, current),
+            current.state,
+            marker,
+            request_id=reply.request_id,
+            what=f"run {current.number} of {name}",
+        )
+
+    waiting = Waiting(
+        f"the latest run of {name}" if run is None else f"run {run} of {name}",
+        f"gf.experiments.wait({name!r}) picks it up again",
+        timeout,
+        EXPERIMENT_TIMEOUT,
+        RUN_STALL,
+        poll,
+    )
+    return (yield from wait_for(waiting, check))
 
 
 def _run_number(name: str, run: int | None) -> Op:
@@ -1025,12 +1382,12 @@ def _env_wait(
     name: str,
     env: str,
     revision: int | None,
-    timeout: float | None,
+    timeout: float | str | timedelta | None,
     poll: float | None = None,
 ) -> Op:
-    deadline = _deadline(timeout, poll)
-    attempt = 0
-    while True:
+    """Polls an environment until it serves `revision`; left out, `timeout` is DEPLOY_TIMEOUT."""
+
+    def check() -> Op:
         reply = yield _http.predictors_environment(name, env)
         found = load(Environment, {"name": env, **(reply.result or {})})
         current = revision is None or found.revision == revision
@@ -1048,17 +1405,22 @@ def _env_wait(
                 request_id=failure.request_id,
                 hint=hint,
             )
-        if _past(deadline):
-            raise _not_done(
-                f"deploying {name} to {env}",
-                timeout,
-                f"gf.predictors.get({name!r}) shows its environments",
-            )
         shown = revision if revision is not None else found.revision
         text = f"Deploying {name} revision {shown} to {env}"
-        yield Say(f"{text}  starting a replica", log=text)
-        yield Sleep(_poll(attempt, poll))
-        attempt += 1
+        say = Say(f"{text}  starting a replica", log=text)
+        marker = (found.state, found.revision, found.generation)
+        return Pending(say, found.state, marker, request_id=reply.request_id)
+
+    waiting = Waiting(
+        f"{name} revision {revision} in {env}"
+        if revision is not None
+        else f"{name} in {env}",
+        f"gf.predictors.get({name!r}) shows its environments",
+        timeout,
+        DEPLOY_TIMEOUT,
+        poll=poll,
+    )
+    return (yield from wait_for(waiting, check))
 
 
 def _deployed(
@@ -1185,23 +1547,46 @@ def _answered(request: _http.Request, label: str, log: str) -> Op:
     The service's Retry-After counts from when it answered; a call or poll
     that waited on the service for that long already polls again at once.
     """
-    began = time.monotonic()
+    began = clock()
     reply = yield request
-    while reply.status == 202:
-        took = time.monotonic() - began
-        status = reply.result or {}
+    if reply.status != 202:
+        return reply
+    latest: _http.Reply | None = reply
+
+    def check() -> Op:
+        nonlocal latest, began
+        if latest is None:
+            began = clock()
+            latest = yield _http.prediction_get(location)
+        answer, latest = latest, None
+        if answer.status != 202:
+            return answer
+        took = clock() - began
+        status = answer.result or {}
         state = str(status.get("state") or "starting")
-        yield Say(f"{label}  {WAITING.get(state, state)}", log=log)
-        wait = status.get("retry_after") or reply.headers.get("retry-after") or 1
-        left = min(max(float(wait), 0.0), 30.0) - took
-        if left > 0:
-            yield Sleep(left)
-        location = reply.headers.get("location") or str(status.get("id") or "")
-        if not location:
-            raise InvalidInput("the service accepted a prediction without saying where")
-        began = time.monotonic()
-        reply = yield _http.prediction_get(location)
-    return reply
+        asked = status.get("retry_after") or answer.headers.get("retry-after") or 1
+        return Pending(
+            Say(f"{label}  {WAITING.get(state, state)}", log=log),
+            state,
+            poll=max(min(max(float(asked), 0.0), 30.0) - took, 0.0),
+            request_id=answer.request_id,
+        )
+
+    first = reply.result or {}
+    location = reply.headers.get("location") or str(first.get("id") or "")
+    if not location:
+        raise Internal(
+            "the service accepted a prediction without saying where",
+            request_id=reply.request_id,
+        )
+    waiting = Waiting(
+        "the prediction",
+        "call it again; the service gives up on a prediction it has not "
+        "answered in 20 minutes",
+        None,
+        PREDICTION_TIMEOUT,
+    )
+    return (yield from wait_for(waiting, check))
 
 
 def _id_name(row: Mapping[str, Any]) -> str | None:
@@ -1603,7 +1988,7 @@ def key_id(key: Any) -> Op:
 
 
 def key_list() -> Op:
-    """Lists the project's keys."""
+    """Lists the organization's keys."""
     reply = yield _http.keys_list()
     return loads(Key, (reply.result or {}).get("keys"))
 
@@ -1611,7 +1996,7 @@ def key_list() -> Op:
 def _new_key(result: Mapping[str, Any]) -> NewKey:
     token = result.get("token")
     if not isinstance(token, str):
-        raise InvalidInput("the service sent a new key without its token")
+        raise Internal("the service sent a new key without its token")
     return NewKey(load(Key, result), token)
 
 
@@ -1701,8 +2086,11 @@ def snapshot_create(
     metadata: Mapping[str, Any],
     tags: Sequence[str] | None,
     wait: bool,
+    timeout: float | str | timedelta | None = None,
 ) -> Op:
     """Uploads a training snapshot as Parquet in chunks; with `wait`, until the service has verified it.
+
+    Left out, `timeout` is UPLOAD_TIMEOUT.
 
     Raises:
         CapacityExceeded: Before anything is sent, for a table past what one upload holds.
@@ -1712,48 +2100,80 @@ def snapshot_create(
     meta = _metadata(metadata)
     rows = _data.normalized(_data.table(data))
     limits = yield from upload_limits(state)
-    parquet = _data.parquet(rows)
-    _data.check_table(
-        "snapshot",
-        rows.num_rows,
-        len(parquet),
-        (limits.upload_rows, limits.upload_bytes),
-        holds="upload",
-        hint="split it into snapshots and train on them together",
-        param="data",
-    )
-    payload: dict[str, Any] = {
-        "name": name,
-        "bytes": len(parquet),
-        "format": "parquet",
-        "metadata": meta,
-    }
-    if tags:
-        payload["tags"] = list(tags)
-    reply = yield _http.snapshots_open(payload)
-    opened = reply.result or {}
-    yield Say(f"Uploading {name}  {rows.num_rows:,} rows, {_data.size(len(parquet))}")
-    yield from _chunks(
-        name,
-        parquet,
-        opened,
-        opened.get("chunk_bytes") or limits.chunk_bytes,
-        lambda offset, piece: _http.snapshots_bytes(name, piece, offset, len(parquet)),
-    )
-    found = load(Snapshot, opened)
-    attempt = 0
-    while wait and found.state not in UPLOAD_DONE:
-        yield Say(f"Verifying {name}")
-        yield Sleep(_poll(attempt))
-        attempt += 1
-        reply = yield _http.snapshots_get(name)
-        found = load(Snapshot, reply.result)
-    if found.state in ("rejected", "expired"):
-        raise InvalidInput(
-            f"snapshot {name} was {found.state}"
-            + (f": {found.error}" if found.error else "")
+    with _data.Spool(rows) as spool:
+        total = spool.size
+        _data.check_table(
+            "snapshot",
+            rows.num_rows,
+            total,
+            (limits.upload_rows, limits.upload_bytes),
+            holds="upload",
+            hint="split it into snapshots and train on them together",
+            param="data",
         )
-    return found
+        shown = f"Uploading {name}  {rows.num_rows:,} rows, {_data.size(total)}"
+        what = f"snapshot {name} {json.dumps(meta, sort_keys=True)} {tags}"
+        key = _uploads.key(state.scope, what, _data.table_digest(rows), total)
+        del rows  # The table can go while the bytes go up from the file.
+
+        def still_open() -> Op:
+            reply = yield _http.snapshots_get(name)
+            return load(Snapshot, reply.result).state not in UPLOAD_DONE
+
+        resumed = yield from _resumable(key, total, still_open)
+        current: Snapshot | None = None
+        request_id = None
+        if resumed is not None:
+            opened, held = resumed
+            yield Say(f"{shown}, resuming at {_data.size(held)}")
+        else:
+            payload: dict[str, Any] = {
+                "name": name,
+                "bytes": total,
+                "format": "parquet",
+                "metadata": meta,
+            }
+            if tags:
+                payload["tags"] = list(tags)
+            reply = yield _http.snapshots_open(payload)
+            opened, held = reply.result or {}, 0
+            current, request_id = load(Snapshot, opened), reply.request_id
+            yield Say(shown)
+        yield from _chunks(
+            name,
+            spool,
+            opened,
+            int(opened.get("chunk_bytes") or limits.chunk_bytes),
+            lambda offset, piece: _http.snapshots_bytes(name, piece, offset, total),
+            start=held,
+            key=key,
+        )
+
+    def check() -> Op:
+        nonlocal current, request_id
+        found = current
+        current = None
+        if found is None:
+            answer = yield _http.snapshots_get(name)
+            found, request_id = load(Snapshot, answer.result), answer.request_id
+        if found.state in ("rejected", "expired"):
+            raise InvalidInput(
+                f"snapshot {name} was {found.state}"
+                + (f": {found.error}" if found.error else "")
+            )
+        if not wait or found.state in UPLOAD_DONE:
+            return found
+        say = Say(f"Verifying {name}")
+        return Pending(say, found.state, (found.state,), request_id=request_id)
+
+    waiting = Waiting(
+        f"snapshot {name}",
+        f"gf.snapshots.get({name!r}) shows its state",
+        timeout,
+        UPLOAD_TIMEOUT,
+        UPLOAD_STALL,
+    )
+    return (yield from wait_for(waiting, check))
 
 
 def snapshot_stream(
@@ -2133,18 +2553,20 @@ FINE_TUNE_STATES_WIRE = (
 
 def _follow(
     run: Any,
-    timeout: float | None,
+    timeout: float | str | timedelta | None,
     poll: float,
     each: Callable[[RunEvent], Any] | None,
 ) -> Op:
     """Polls a run until it ends and returns it; `each` makes the step for each lineage event, once.
 
-    A name follows the run that was its latest when it began.
+    A name follows the run that was its latest when it began. Left out,
+    `timeout` is FINE_TUNE_TIMEOUT.
     """
     segment = run_segment(run)
-    deadline = _deadline(timeout, poll)
     seen = 0
-    while True:
+
+    def check() -> Op:
+        nonlocal segment, seen
         reply = yield _http.runs_get(segment)
         found = load(FineTuneRun, reply.result)
         if found.model:
@@ -2158,18 +2580,37 @@ def _follow(
         if found.done:
             lineage = lineage or (yield from _lineage(segment))
             return _curve(found, lineage.events)
-        if _past(deadline):
-            raise _not_done(
-                f"run {segment}",
-                timeout,
-                f"gf.runs.wait({segment!r}) picks it up again",
-            )
+        say = None
         if each is None:
             from generalforecast import _render
 
             text, log = _render.run_progress(found)
-            yield Say(text, log=log)
-        yield Sleep(poll)
+            say = Say(text, log=log)
+        # A run queued, or waiting for a GPU, may rightly sit still.
+        moving = found.state != "queued" and found.waiting is None
+        marker = (
+            (found.state, found.phase, found.step, found.attempt, found.seconds)
+            if moving
+            else None
+        )
+        return Pending(
+            say,
+            found.state,
+            marker,
+            request_id=reply.request_id,
+            what=f"run {segment}",
+            hint=f"gf.runs.wait({segment!r}) picks it up again",
+        )
+
+    waiting = Waiting(
+        f"run {segment}",
+        f"gf.runs.wait({segment!r}) picks it up again",
+        timeout,
+        FINE_TUNE_TIMEOUT,
+        RUN_STALL,
+        poll,
+    )
+    return (yield from wait_for(waiting, check))
 
 
 def run_wait(

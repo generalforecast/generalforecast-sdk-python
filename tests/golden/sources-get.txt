@@ -2,7 +2,7 @@
 $ gf sources get bigquery-acme
   Name    bigquery-acme
   Kind    BigQuery, project acme-prod, dataset analytics
-  Access  the workspace's service account
+  Access  the organization's service account
   State   connected, tested Nov 21 08:02
   Holds   42 tables, 3 contexts
         View https://app.generalforecast.com/?project=acme#/data/sources/bigquery-acme
@@ -10,7 +10,7 @@ $ gf sources get bigquery-acme
 $ gf sources get bigquery-acme
   Name    bigquery-acme
   Kind    BigQuery, project acme-prod, dataset analytics
-  Access  the workspace's service account
+  Access  the organization's service account
   State   connected, tested Nov 21 08:02
   Holds   42 tables, 3 contexts
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/data/sources/bigquery-acme\https://app.generalforecast.com/?project=acme#/data/sources/bigquery-acme]8;;\
@@ -18,7 +18,7 @@ $ gf sources get bigquery-acme
 $ gf sources get bigquery-acme
   Name    bigquery-acme
   Kind    BigQuery, project acme-prod, dataset analytics
-  Access  the workspace's service account
+  Access  the organization's service account
   State   connected, tested Nov 21 08:02
   Holds   42 tables, 3 contexts
         View https://app.generalforecast.com/?project=acme#/data/sources/bigquery-acme
@@ -27,7 +27,8 @@ $ gf sources get bigquery-acme
   Name    bigquery-acme
   Kind    BigQuery, project acme-prod,
           dataset analytics
-  Access  the workspace's service account
+  Access  the organization's service
+          account
   State   connected, tested Nov 21 08:02
   Holds   42 tables, 3 contexts
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/data/sources/bigquery-acme\https://app.generalforecast.com/?project=acme#/data/sources/bigquery-acme]8;;\

@@ -3,9 +3,10 @@
 
 """Owner-private local files: no-follow reads, atomic 0600 writes and locks.
 
-Importing this module is portable. Calls fail with a typed UnsupportedOperation
+Importing this module is portable. Calls fail with a typed `Unsupported`
 where the platform cannot provide no-follow opens, POSIX modes or advisory
-locks, instead of silently persisting state with weaker guarantees.
+locks, instead of silently persisting state with weaker guarantees. Every
+other refusal names the file and says how to fix it.
 """
 
 import contextlib
@@ -42,35 +43,52 @@ def secure_persistence_supported() -> bool:
     )
 
 
+def shown(path: str | os.PathLike[str]) -> str:
+    """A path as messages show it, under the home directory as `~/...`."""
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home) :] if text.startswith(home + os.sep) else text
+
+
 def _supported() -> None:
     if not secure_persistence_supported():
-        raise Unsupported("secure private files are unavailable on this platform")
+        raise Unsupported("owner-only files are not supported on this platform")
 
 
-def _private(info: os.stat_result) -> None:
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_mode & 0o077
-        or info.st_uid != os.geteuid()
-    ):
-        raise InvalidInput("requires a private regular file owned by the current user")
+def _remake(path: str | os.PathLike[str]) -> str:
+    return f"remove `{shown(path)}`, then run the command again"
 
 
-def _unopenable(error: OSError) -> Error:
-    """The error for a private file that cannot be opened, naming its errno.
+def _private(info: os.stat_result, path: str | os.PathLike[str]) -> None:
+    """Refuses anything but a regular file the current user owns and no one else can open."""
+    where = shown(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise InvalidInput(f"`{where}` is not a regular file", hint=_remake(path))
+    if info.st_uid != os.geteuid():
+        raise InvalidInput(f"`{where}` belongs to another user", hint=_remake(path))
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & 0o077:
+        opened = "readable" if mode & 0o044 else "writable" if mode & 0o022 else "open"
+        raise InvalidInput(
+            f"`{where}` is {opened} by other users",
+            note=f"its mode is {mode:04o}; it holds secrets, so gf keeps it 0600",
+            hint=f"run `chmod 600 {where}`",
+        )
+
+
+def _unopenable(error: OSError, path: str | os.PathLike[str]) -> Error:
+    """The error for a private file that cannot be opened, naming it and its errno.
 
     A link refused by `O_NOFOLLOW` is not a private regular file; any other
     failure says what the system reported.
     """
     code = errno.errorcode.get(error.errno or 0, "unknown")
+    where = shown(path)
     if error.errno in (errno.ELOOP, errno.EMLINK):
         return InvalidInput(
-            "requires a private regular file owned by the current user, "
-            f"not a link ({code})"
+            f"`{where}` is a link, not a private file", note=code, hint=_remake(path)
         )
-    return InvalidInput(
-        f"private file cannot be opened: {os.strerror(error.errno or 0).lower()} ({code})"
-    )
+    reason = os.strerror(error.errno or 0).lower()
+    return InvalidInput(f"cannot open `{where}`: {reason}", note=code)
 
 
 def _directory(path: Path) -> int:
@@ -88,11 +106,11 @@ def read_private(
     except FileNotFoundError:
         if missing_ok:
             return None
-        raise InvalidInput("private file is unavailable") from None
+        raise InvalidInput(f"no file at `{shown(path)}`") from None
     except OSError as error:
-        raise _unopenable(error) from error
+        raise _unopenable(error, path) from error
     try:
-        _private(os.fstat(fd))
+        _private(os.fstat(fd), path)
         chunks, size = [], 0
         while size <= limit and (chunk := os.read(fd, limit + 1 - size)):
             chunks.append(chunk)
@@ -100,7 +118,10 @@ def read_private(
     finally:
         os.close(fd)
     if size > limit:
-        raise InvalidInput("private file is too large")
+        raise InvalidInput(
+            f"`{shown(path)}` is too large: more than {limit:,} bytes",
+            hint=_remake(path),
+        )
     return b"".join(chunks)
 
 
@@ -112,7 +133,8 @@ def write_private(path: str | os.PathLike[str], data: bytes) -> None:
     temporary = f".{target.name}.{secrets.token_hex(8)}.tmp"
     try:
         try:
-            _private(os.stat(target.name, dir_fd=directory, follow_symlinks=False))
+            found = os.stat(target.name, dir_fd=directory, follow_symlinks=False)
+            _private(found, target)
         except FileNotFoundError:
             pass
         fd = os.open(
@@ -145,14 +167,15 @@ def private_lock(path: str | os.PathLike[str]) -> Generator[None]:
     assert fcntl is not None
     target = Path(path)
     directory = _directory(target)
+    lock = target.with_name(target.name + ".lock")
     try:
-        fd = _open_lock(target.name + ".lock", directory)
+        fd = _open_lock(lock.name, directory)
     except OSError as error:
-        raise _unopenable(error) from error
+        raise _unopenable(error, lock) from error
     finally:
         os.close(directory)
     try:
-        _private(os.fstat(fd))
+        _private(os.fstat(fd), lock)
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:

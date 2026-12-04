@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 import generalforecast as gf
-from generalforecast import cli, term
+from generalforecast import _files, cli, term
 from generalforecast.cli import _commands, _help
 from generalforecast.client import Client
 from tests import samples
@@ -67,7 +67,7 @@ def test_every_command_of_the_spec_is_in_the_table_and_mirrors_an_sdk_method(env
         if line.strip()
     }
     assert set(_commands.COMMANDS) == wanted
-    client = Client(api_key="gf_test", project="acme")
+    client = Client(api_key="gf_test")
     for command in _commands.COMMANDS.values():
         if command.run is not None and command.words[0] in (
             "login",
@@ -288,7 +288,7 @@ def test_errors_are_bold_when_recoverable_and_red_when_a_real_failure(
 ):
     fake.catalog = samples.CATALOG
     _, _, err = gf_cli(monkeypatch, "contexts", "get", "nope", terminal=True)
-    assert err.startswith("\x1b[1merror:\x1b[0m no context named `nope`")
+    assert err.startswith("\x1b[1merror:\x1b[0m context nope is not in project acme")
     samples._failing(fake)
     code, _, err = gf_cli(
         monkeypatch,
@@ -389,9 +389,10 @@ def test_login_with_a_piped_key_keeps_it_and_logout_forgets_it(monkeypatch, fake
 
     monkeypatch.delenv("GF_API_KEY")
     code, _, err = gf_cli(monkeypatch, "login", "--key", stdin=fake_token())
-    assert code == 0 and "Logged in maya@acme.com, project acme" in err
+    assert code == 0 and "Logged in maya@acme.com to Acme Analytics" in err
     stored = _auth.CredentialStore().load(fake.url)
     assert stored.key == fake_token().strip() and not stored.minted
+    assert stored.organization == "Acme Analytics"
     assert gf_cli(monkeypatch, "contexts", "list")[0] == 0
     code, _, err = gf_cli(monkeypatch, "logout")
     assert code == 0 and "removed the key notebook-maya-mbp" in err
@@ -399,6 +400,20 @@ def test_login_with_a_piped_key_keeps_it_and_logout_forgets_it(monkeypatch, fake
         "a pasted key is forgotten, not revoked"
     )
     assert "no login was kept" in gf_cli(monkeypatch, "logout")[2]
+
+
+def test_project_is_hidden_from_help_and_still_read_with_one_warning(monkeypatch, fake):
+    assert "--project" not in gf_cli(monkeypatch, "--help")[1]
+    assert "--project" not in gf_cli(monkeypatch, "contexts", "list", "--help")[1]
+    code, _, err = gf_cli(monkeypatch, "contexts", "list", "--project", "acme")
+    warned = "`--project` is deprecated: the API key names its organization"
+    assert code == 0 and err.splitlines() == [f"warning: {warned}, so leave it out"]
+    listing = fake.calls[-1]
+    assert listing.sent == "/v1/contexts" and listing.headers["x-gf-project"] == "acme"
+    # A project the key does not belong to is the service's to refuse.
+    code, _, err = gf_cli(monkeypatch, "contexts", "list", "--project", "beta")
+    assert code == 1 and "mismatch" in err
+    fake.errors.clear()
 
 
 def test_whoami_shows_a_key_that_never_expires_without_a_date(monkeypatch, fake):
@@ -490,3 +505,66 @@ def test_progress_lines_redraw_on_a_terminal_and_print_once_in_a_log():
         work.show("Running", "run 1  0 of 3 models finished", log="run 1  3 models")
         work.show("Running", "run 1  2 of 3 models finished", log="run 1  3 models")
     assert log.getvalue() == "     Running run 1  3 models\n"
+
+
+def test_a_bug_in_gf_is_one_error_line_with_the_request_id_not_a_traceback(
+    monkeypatch, fake
+):
+    from generalforecast import _ops
+
+    def broken(*args, **kwargs):
+        raise KeyError("limits")
+
+    monkeypatch.setattr(_ops, "loads", broken)
+    code, out, err = gf_cli(monkeypatch, "contexts", "list")
+    assert code == 1 and out == ""
+    assert "Traceback" not in err
+    request = fake.calls_to("GET", r".*/contexts")[-1].headers["x-gf-request-id"]
+    assert err.splitlines() == [
+        f"error: internal error in gf {gf.__version__}",
+        f"note: KeyError: 'limits' (request {request})",
+        f"help: set GF_DEBUG=1 for the traceback, and report it at {cli.ISSUES}",
+    ]
+    code, out, _ = gf_cli(monkeypatch, "contexts", "list", "--json")
+    error = json.loads(out)["error"]
+    assert code == 1 and error["code"] == "Internal" and error["request_id"]
+    monkeypatch.setenv("GF_DEBUG", "1")
+    _, _, err = gf_cli(monkeypatch, "contexts", "list")
+    assert "Traceback" in err and "KeyError: 'limits'" in err
+
+
+@pytest.mark.skipif(
+    not _files.secure_persistence_supported(), reason="POSIX-only guarantees"
+)
+def test_a_broken_credentials_file_is_reported_as_what_it_is(monkeypatch, env):
+    from generalforecast import _auth
+
+    env.setenv("GF_URL", "http://127.0.0.1:9")
+    store = _auth.CredentialStore()
+    store.save(
+        _auth.Stored("http://127.0.0.1:9", "key-1", organization="Acme", key="k")
+    )
+    path = store.path
+    shown = _files.shown(path)
+    path.chmod(0o644)
+    code, _, err = gf_cli(monkeypatch, "contexts", "list")
+    assert code == 1 and "not logged in" not in err
+    assert err.splitlines()[0] == f"error: `{shown}` is readable by other users"
+    assert err.splitlines()[-1] == f"help: run `chmod 600 {shown}`"
+    path.chmod(0o600)
+    path.write_text("[servers\n")
+    code, _, err = gf_cli(monkeypatch, "contexts", "list")
+    assert err.splitlines()[0] == f"error: `{shown}` is not valid TOML"
+    assert "help: fix it, or remove it and run `gf login` again" in err
+
+
+def test_a_platform_without_private_files_keeps_no_login_and_says_so(monkeypatch, env):
+    from generalforecast import _auth
+
+    monkeypatch.setattr(_auth, "secure_persistence_supported", lambda: False)
+    store = _auth.CredentialStore()
+    assert store.load("https://app.generalforecast.com") is None
+    with pytest.raises(gf.Unsupported) as error:
+        store.save(_auth.Stored("https://app.generalforecast.com", "key-1", key="k"))
+    assert error.value.message == "gf cannot store a login on this platform"
+    assert error.value.hint.startswith("set GF_API_KEY")

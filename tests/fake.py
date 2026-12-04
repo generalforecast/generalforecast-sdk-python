@@ -13,6 +13,7 @@ schemas (`tests/contract.py`): a test fails when they part ways.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import re
@@ -31,6 +32,9 @@ from tests import contract
 TOKEN = "gf_test_0123456789abcdefghijklmnopqrstuv"
 CONSOLE = "https://app.generalforecast.com"
 NOW = "2026-11-21T09:12:04Z"
+# The key's organization, which auth/status and a device login's token name,
+# and by its old name, `workspace`, for one release.
+ORGANIZATION = {"id": "acme", "display_name": "Acme Analytics"}
 EPOCH = 1795252324.0  # NOW, in Unix seconds
 DAY = 86400.0
 ARROW = "application/vnd.apache.arrow.stream"
@@ -146,9 +150,32 @@ class Refusal(Exception):
         self.status, self.body = status, {"code": code, "message": message, **given}
 
 
+def no_context(fake: Fake, name: str) -> Refusal:
+    """The plane's refusal for a context the project does not have (`gfi.data.catalog.not_found`)."""
+    return Refusal(404, "NotFound", f"context {name} is not in project {fake.project}",
+                   param="name", hint="`gf contexts list` shows them")  # fmt: skip
+
+
+def no_column(context: str, column: str, names: list[str]) -> Refusal:
+    """The plane's refusal for a column the context lacks, naming the nearest (`gfi.experiments.setup`)."""
+    near = difflib.get_close_matches(column, names, n=1)
+    hint = (
+        f"a similar column exists: `{near[0]}`"
+        if near
+        else f"the context has {', '.join(names)}"
+    )
+    return Refusal(422, "ValidationError", f"the context {context} has no column `{column}`",
+                   hint=hint, param="target")  # fmt: skip
+
+
 @dataclass
 class Call:
-    """One request as the fake saw it."""
+    """One request as the fake saw it.
+
+    `path` is the route's, under the project as the contract writes it;
+    `sent` is the path the client sent, `/v1/contexts` for a product route
+    whose project the key names.
+    """
 
     method: str
     path: str
@@ -158,6 +185,7 @@ class Call:
     body: bytes = b""
     table: pa.Table | None = None
     envelope: dict[str, Any] | None = None
+    sent: str = ""
 
 
 @dataclass
@@ -186,6 +214,10 @@ class Fake:
     # Bytes at the end of every chunk a signed upload session does not keep,
     # answering 308 with a `Range` that says what it holds.
     chunk_loss: int = 0
+    # Chunks a signed upload session takes before it answers 503 to the next
+    # one, as a connection dropped part way through does; 0 never cuts.
+    cut_after: int = 0
+    taken: int = 0
     polls_until_done: int = 2
     accept_predictions: int = 0
     # False answers `available: false` to `sources.list`, as a plane that connects no sources.
@@ -198,7 +230,11 @@ class Fake:
     trains: bool = True
     # The workspace's plan: on `free`, resumable uploads and synthetic batches are refused with 402.
     plan: str = "pro"
+    # The 503s a handler answers, one a call, before it answers.
     fail: dict[str, int] = field(default_factory=dict)
+    # Whether the fake says it replays every write by request id, as a plane
+    # with the generic replay does (`X-GF-Replay: request-id`).
+    replays: bool = False
     # The reasons of the 429s a handler answers, one a call, before it answers.
     throttle: dict[str, list[str]] = field(default_factory=dict)
     pending_logins: int = 1
@@ -329,7 +365,7 @@ def auth_status(fake: Fake, call: Call) -> Any:
     status.update(
         principal={"kind": "api-key", "id": fake.key["id"], "project": fake.project},
         key={**fake.key, "project": fake.project}, email="maya@acme.com", machine="maya-mbp",
-        workspace={"id": "acme", "display_name": "Acme Analytics"}, url=fake.link(),
+        organization=ORGANIZATION, workspace=ORGANIZATION, url=fake.link(),
         trains=fake.trains, limits=fake.limits,
     )  # fmt: skip
     return ok(status)
@@ -365,7 +401,7 @@ def device_token(fake: Fake, call: Call) -> Any:
         access_token=TOKEN, expires_at=expires, project=fake.project,
         key={"id": "key-0f1e2d3c4b5a69788796", "name": f"{login['client']}-{login['machine']}",
              "project": fake.project, "expires_at": expires, "ephemeral": notebook},
-        email="maya@acme.com", workspace={"id": "acme", "display_name": "Acme Analytics"},
+        email="maya@acme.com", organization=ORGANIZATION, workspace=ORGANIZATION,
         url=fake.link(),
     )  # fmt: skip
     return ok(token)
@@ -382,7 +418,7 @@ def _new_context(fake: Fake, payload: dict[str, Any], state: str) -> dict[str, A
         "freshness_seconds": payload.get("freshness_seconds"), "read_at": None, "error": None,
         "predictors": [], "experiments": [], "fine_tunes": [], "origin": origin(),
         "created": NOW, "updated": NOW,
-        "url": fake.link(f"data/contexts/{name}"), "_versions": [], "_rows": [],
+        "url": fake.link(f"contexts/{name}"), "_versions": [], "_rows": [],
     }  # fmt: skip
     if payload.get("columns"):
         ctx["columns"] = [{"name": k, "type": v, "missing": 0, "distinct": None}
@@ -465,16 +501,28 @@ def _content_range(call: Call) -> tuple[int, int]:
     return int(found[1]), int(found[3])
 
 
+def _probe(call: Call) -> bool:
+    """Whether a PUT to a session asks what it holds: no body, `Content-Range: bytes */total`."""
+    return not call.body and bool(
+        re.fullmatch(r"bytes \*/\d+", call.headers.get("content-range", ""))
+    )
+
+
 def _session(fake: Fake, call: Call, held: int, session: str) -> bytes:
     """What a signed resumable session keeps of a chunk: all but `chunk_loss` of its bytes.
 
     The chunk must start where the session holds bytes up to, as its last
-    308's `Range` said.
+    308's `Range` said. After `cut_after` chunks the session answers 503 to
+    the next, once.
     """
     assert call.query == {"uploadType": "resumable", "upload_id": session}, (
         "a signed upload URL keeps its query string"
     )
     assert "authorization" not in call.headers, "an upload URL carries no credential"
+    if fake.cut_after and fake.taken == fake.cut_after:
+        fake.cut_after = 0
+        raise Refusal(503, "Unavailable", "the connection dropped")
+    fake.taken += 1
     start, _ = _content_range(call)
     assert start == held, (
         f"a chunk starts at byte {held}, where the session holds up to"
@@ -485,13 +533,15 @@ def _session(fake: Fake, call: Call, held: int, session: str) -> bytes:
 def _resumed(held: int, total: int) -> Any:
     """A session's answer: 308 with the bytes it holds while it waits for more, 200 once it holds them all."""
     if held < total:
-        return 308, None, {"Range": f"bytes=0-{held - 1}"}
+        return 308, None, {"Range": f"bytes=0-{held - 1}"} if held else {}
     return ok(None)
 
 
 def contexts_signed_upload(fake: Fake, call: Call, name: str) -> Any:
     """A chunk sent to a context's signed upload URL, the object store's and not an API route."""
     upload = fake.uploads[name]
+    if _probe(call):
+        return _resumed(len(upload["data"]), upload["bytes"])
     session = _signed_session(name, upload["version"])
     kept = _session(fake, call, len(upload["data"]), session)
     return _resumed(_receive(fake, name, kept), upload["bytes"])
@@ -526,7 +576,7 @@ def _receive(fake: Fake, name: str, chunk: bytes) -> int:
 
 def contexts_get(fake: Fake, call: Call, name: str) -> Any:
     if name not in fake.contexts:
-        raise Refusal(404, "NotFound", f"no context named `{name}`")
+        raise no_context(fake, name)
     ctx = fake.contexts[name]
     if ctx.get("_polls"):
         ctx["_polls"] -= 1
@@ -639,7 +689,8 @@ def _run(
 ) -> dict[str, Any]:
     return {
         "experiment": experiment, "number": number, "state": state, "stale": False,
-        "models": [entry(m)["name"] for m in models], "metric": "auroc", "lower_is_better": False,
+        "models": [entry(m)["name"] for m in models], "precision": "fast", "metric": "auroc",
+        "lower_is_better": False,
         "held_rows": 6513, "context_rows": 26048, "repeats": 1,
         "leaderboard": [dict(e, state="queued", score=None, interval=None) for e in _entries(models)],
         "rows": 0, "credits": 0.0, "usd": 0.0, "created": NOW, "started": None, "finished": None,
@@ -677,11 +728,10 @@ def experiments_create(fake: Fake, call: Call) -> Any:
     payload = dict(call.payload)
     context = payload["context"]
     if context not in fake.contexts:
-        raise Refusal(404, "NotFound", f"no context named `{context}`")
+        raise no_context(fake, context)
     columns = [c["name"] for c in fake.contexts[context]["columns"]]
     if columns and payload["target"] not in columns:
-        raise Refusal(422, "ValidationError", f"the context {context} has no column `{payload['target']}`",
-                      hint="a similar column exists: `income`", param="target")  # fmt: skip
+        raise no_column(context, payload["target"], columns)
     task = payload.get("task") or "classification"
     models = payload.pop("models", None) or RECOMMENDED[task]
     if payload.pop("dry_run", False):
@@ -785,7 +835,7 @@ def _resolved(fake: Fake, spec: dict[str, Any]) -> dict[str, Any]:
     name, _, pinned = str(spec["context"]).partition("@")
     ctx = fake.contexts.get(name)
     if ctx is None:
-        raise Refusal(404, "NotFound", f"no context named `{name}`")
+        raise no_context(fake, name)
     return {"model": found["name"], "short": found["short"],
             "model_digest": found["artifact"]["digest"],
             "base_digest": (found.get("derived") or {}).get("base_digest"),
@@ -1012,7 +1062,7 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
     held = (payload.get("context") or {}).get("snapshot")
     return ok({
         "model": f"{CATALOG[0]['name']}@{CATALOG[0]['artifact']['digest']}", "task": "classification",
-        "predictor": predictor, "revision": 1 if predictor else None,
+        "precision": payload.get("precision") or "fast", "predictor": predictor, "revision": 1 if predictor else None,
         "environment": call.query.get("env", "production") if predictor else None,
         "context": {"source": "snapshot", "name": None, "version": None,
                     "digest": held or digest(str(predictor)), "rows": 26048, "as_of": None},
@@ -1106,7 +1156,7 @@ def sources_create(fake: Fake, call: Call) -> Any:
                                "state": "connected", "config": p["config"], "secret_expires": None,
                                "tested_at": NOW, "tables": len(tables), "contexts": 0,
                                "error": None, "origin": origin("cli"),
-                               "created": NOW, "url": fake.link(f"data/sources/{p['name']}"),
+                               "created": NOW, "url": fake.link(f"contexts/sources/{p['name']}"),
                                "_secret": p.get("secret")}  # fmt: skip
     return ok(_shown(fake.sources[p["name"]]))
 
@@ -1237,6 +1287,8 @@ def _received_snapshot(fake: Fake, name: str, chunk: bytes) -> int:
 def snapshots_upload(fake: Fake, call: Call, name: str) -> Any:
     """A chunk sent to a snapshot's upload URL, the resumable object store's and not an API route."""
     snap = fake.training[name]
+    if _probe(call):
+        return _resumed(len(snap["_data"]), snap["bytes"])
     kept = _session(fake, call, len(snap["_data"]), _signed_session(name, 1))
     return _resumed(_received_snapshot(fake, name, kept), snap["bytes"])
 
@@ -1372,7 +1424,7 @@ def runs_post(fake: Fake, call: Call) -> Any:
         "budget": p.get("budget"), "seed": p.get("seed", 0), "tags": p.get("tags", []),
         "plan": p.get("plan", {"steps": sum(ph["plan"]["steps"] for ph in p.get("phases", []))}),
         "created": 1761200000.0, "updated": 1761200000.0, "usage": None, "published": None,
-        "origin": origin(), "url": fake.link(f"fine-tunes/{p['name']}"),
+        "origin": origin(), "url": fake.link(f"fine-tunes/{p['name']}@ft{version}"),
         "_polls": fake.polls_until_done, "_events": [
             {"at": 1761200000.0, "kind": "created", "body": {"name": p["name"], "base": p["base"]}},
             {"at": 1761200000.0, "kind": "state", "body": {"state": "queued", "reason": None}}],
@@ -1465,6 +1517,22 @@ def runs_cancel(fake: Fake, call: Call, segment: str) -> Any:
 
 P = "/v1/projects/acme"
 N = r"([^/]+)"
+
+
+def implied(method: str, path: str) -> str:
+    """The project form of a path: `/v1/contexts` is the key's project's, `{P}/contexts`.
+
+    The plane answers a product route without the project prefix in the
+    caller's key's project (gfi's `routes.implied`), the contract's `org.`
+    twin of the project form; a route of its own, such as `/v1/auth/status`,
+    has no project form.
+    """
+    op = contract.operation(method, path)
+    if path.startswith("/v1/projects/") or op is None or op.id == op.base:
+        return path
+    return P + path[3:]
+
+
 ROUTES: list[tuple[str, str, Callable[..., Any]]] = [
     ("GET", "/v1/auth/status", auth_status),
     ("POST", "/v1/auth/logout", auth_logout),
@@ -1582,9 +1650,9 @@ def resource_problems(
     op: contract.Operation, path: str, envelope: dict[str, Any]
 ) -> list[str]:
     """How a request envelope's `resource` departs from what the route binds (`RESOURCES`)."""
-    if op.id not in RESOURCES:
+    if op.base not in RESOURCES:
         return [f"{op.id}: the fake names no resource for the route's envelope"]
-    kind, rule = RESOURCES[op.id]
+    kind, rule = RESOURCES[op.base]
     if rule == PAYLOAD:
         named = envelope["payload"].get("name")
     elif rule.startswith("{"):
@@ -1619,7 +1687,7 @@ def request_problems(
             problems.append(
                 f"{op.id}: project path/envelope mismatch, {sent.get('project')!r}"
             )
-        problems += resource_problems(op, call.path, sent)
+        problems += resource_problems(op, call.sent, sent)
     return [f"{op.id} request: {p}" for p in problems]
 
 
@@ -1713,18 +1781,24 @@ def serve(fake: Fake) -> Callable[[], None]:
             if parts.path in PAGES:
                 self.send(*_page(self.command, parts.path, query))
                 return
-            call = Call(self.command, parts.path, query, headers, body=body)
+            path = implied(self.command, parts.path)
+            call = Call(self.command, path, query, headers, body=body, sent=parts.path)
             rid = headers.get("x-gf-request-id", "r-none")
             status, result, extra = 500, None, {}
             upload = parts.path.startswith("/uploads/")
             op = None if upload else contract.operation(self.command, parts.path)
             envelope = not upload and not parts.path.startswith("/v1/device-logins")
+            if path != parts.path or not path.startswith(P + "/"):
+                old = {}
+            else:
+                # The old form of a product route, as the plane answers it.
+                successor = "/v1" + path.removeprefix(P)
+                old = {"Deprecation": "true",
+                       "Link": f'<{successor}>; rel="successor-version"'}  # fmt: skip
             try:
-                if (
-                    parts.path.startswith(P)
-                    and headers.get("x-gf-project") != fake.project
-                ):
-                    raise Refusal(400, "ValidationError", "X-GF-Project is missing")
+                named = headers.get("x-gf-project")
+                if named is not None and named != fake.project:
+                    raise Refusal(422, "ValidationError", "project key/header mismatch")
                 if envelope and headers.get("authorization") != f"Bearer {TOKEN}":
                     raise Refusal(401, "Unauthorized", "not logged in")
                 kind = headers.get("content-type", "")
@@ -1740,6 +1814,10 @@ def serve(fake: Fake) -> Callable[[], None]:
                         call.envelope, call.payload = value, value.get("payload")
                     else:
                         call.payload = value
+                if call.envelope is not None and "project" not in call.envelope:
+                    # The plane fills in the project an envelope leaves out,
+                    # the key's, on every route and in an Arrow stream too.
+                    call.envelope = {"project": fake.project, **call.envelope}
                 fake.calls.append(call)
                 if op is None and not upload:
                     raise Refusal(
@@ -1749,7 +1827,7 @@ def serve(fake: Fake) -> Callable[[], None]:
                 if refused:
                     fake.errors.extend(refused)
                     raise Refusal(422, "ValidationError", refused[0])
-                prediction = re.fullmatch(f"{P}/predictions/(.+)", parts.path)
+                prediction = re.fullmatch(f"{P}/predictions/(.+)", path)
                 if prediction:
                     status, result, extra = pending.pop(prediction[1])
                 else:
@@ -1780,6 +1858,9 @@ def serve(fake: Fake) -> Callable[[], None]:
                 )
             if status == 503:  # the contract: every 503 carries Retry-After
                 extra = {**extra, "Retry-After": "0"}
+            if fake.replays and status < 500:
+                extra = {**extra, "X-GF-Replay": "request-id"}
+            extra = {**extra, **old}
             raw, kind = json.dumps(data).encode(), "application/json"
             if status == 200 and call.table is not None and _accepts_arrow(headers):
                 raw, kind = _arrow_answer(data), ARROW

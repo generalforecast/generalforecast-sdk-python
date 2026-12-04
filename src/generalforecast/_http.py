@@ -23,6 +23,14 @@ Choices the spec leaves open, made here:
   is answered without its bytes.
 - A 429 is retried unless its reason is a standing limit
   (`STANDING_LIMITS`), which the contract says clients do not retry.
+- Every request is retried after a 502, 503 or 504 or a lost connection,
+  for about a minute (`RETRY_SECONDS`), as long as sending it again cannot
+  do the work twice: a read, a request that never left (a refused or timed
+  out connect), a route the plane replays by request id today
+  (`Request.retry`), or any write once the plane says it replays every
+  write by its request id (`REPLAY_HEADER`, `Connection.replays`). The
+  request id is made once per call, so every try carries the same one in
+  the envelope and in `X-GF-Request-ID`.
 """
 
 from __future__ import annotations
@@ -37,11 +45,13 @@ import ssl
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from generalforecast.errors import (
     Error,
+    Internal,
     InvalidInput,
     Unavailable,
     from_wire,
@@ -63,23 +73,40 @@ STANDING_LIMITS = frozenset(
     {"run_limit_reached", "quota_exceeded", "snapshot_quota_exceeded"}
 )
 MAX_RETRY_AFTER = 60.0
+# The most seconds one request spends waiting between its tries: enough to
+# ride out a load balancer swapping revisions or a plane restarting. A wait
+# for a run or an upload rides out longer outages itself (`_ops.wait`).
+RETRY_SECONDS = 60.0
+# A try's backoff doubles from this, to at most RETRY_MOST, then jitters.
+RETRY_FIRST = 1.0
+RETRY_MOST = 16.0
+# The header with which the plane says it replays every write by its request
+# id (`request-id`), so any write may be sent again. A plane that does not
+# send it replays only the routes whose `Request.retry` is true.
+REPLAY_HEADER = "x-gf-replay"
 # The most rows one page of a context's or a run's rows holds (the contract's
 # `limit` maximum).
 PAGE_ROWS = 1000
-MAX_REPLY_BYTES = 512 * 1024 * 1024
 
 LOG = logging.getLogger("generalforecast.http")
 
 
 @dataclass(frozen=True)
 class Request:
-    """One HTTP request, before the connection's project and credential are added.
+    """One HTTP request, before the connection's credential is added.
 
-    `path` is under `/v1/projects/{project}` when `scoped`, else from the
-    server's root; `url` instead sends to another origin (a signed upload
-    URL) with no credential. `payload` goes in the envelope, or as plain
-    JSON when `envelope` is false; `arrow` sends a table with the envelope
-    in its schema metadata; `body` sends bytes as they are.
+    `path` is under `/v1` when `scoped`, a product route of the organization
+    the credential belongs to, else from the server's root; `url` instead
+    sends to another origin (a signed upload URL) with no credential.
+    `payload` goes in the envelope, or as plain JSON when `envelope` is
+    false; `arrow` sends a table with the envelope in its schema metadata;
+    `body` sends bytes as they are.
+
+    `retry` says whether a try that may have reached the service may be
+    sent again: true for a route that is idempotent or that the plane
+    replays by request id today, false for one that no plane replays (the
+    device login's, which act for no one), None to go by the method: a
+    read or a PUT may, any other write once the plane replays every write.
     """
 
     method: str
@@ -99,12 +126,16 @@ class Request:
     respond_async: bool = False
     accept: frozenset[int] = frozenset()
 
-    @property
-    def safe(self) -> bool:
-        """Whether a try may be sent again after a transient failure."""
+    def safe(self, replays: bool) -> bool:
+        """Whether a try that may have reached the service may be sent again.
+
+        `replays` is whether the plane replays every write by request id.
+        """
         if self.retry is not None:
             return self.retry
-        return self.method in ("GET", "PUT", "DELETE")
+        return self.method in ("GET", "PUT", "DELETE") or (
+            replays and self.envelope and self.url is None
+        )
 
 
 @dataclass(frozen=True)
@@ -163,14 +194,21 @@ def device_login_token(device_code: str) -> Request:
 
 
 def contexts_create(payload: Mapping[str, Any]) -> Request:
-    """Creates a context from one origin (3.1)."""
-    return Request("POST", "/contexts", "context", payload["name"], payload=payload)
+    """Creates a context from one origin (3.1); replayed under its request id."""
+    return Request(
+        "POST", "/contexts", "context", payload["name"], payload=payload, retry=True
+    )
 
 
 def contexts_version(name: str, payload: Mapping[str, Any]) -> Request:
-    """Opens an upload of a new version of a snapshot context."""
+    """Opens an upload of a new version of a snapshot context; replayed under its request id."""
     return Request(
-        "POST", f"/contexts/{_segment(name)}/versions", "context", name, payload=payload
+        "POST",
+        f"/contexts/{_segment(name)}/versions",
+        "context",
+        name,
+        payload=payload,
+        retry=True,
     )
 
 
@@ -207,6 +245,25 @@ def upload_chunk(url: str, chunk: bytes, offset: int, total: int) -> Request:
     )
 
 
+def upload_status(url: str, total: int) -> Request:
+    """Asks a signed resumable upload URL how many bytes it holds, sending none.
+
+    The session answers 308, its `Range` saying the bytes it holds, while
+    it waits for more; 200 or 201 once it holds them all; 404 or 410 once
+    it is gone.
+    """
+    return Request(
+        "PUT",
+        "",
+        url=url,
+        body=b"",
+        content_type=OCTETS,
+        headers={"Content-Range": f"bytes */{total}"},
+        envelope=False,
+        accept=frozenset({308}),
+    )
+
+
 def contexts_refresh(name: str) -> Request:
     """Imports a new version of a source snapshot context."""
     return Request(
@@ -238,7 +295,7 @@ def contexts_get(name: str, version: int | None = None) -> Request:
 
 
 def contexts_list() -> Request:
-    """Lists the project's contexts."""
+    """Lists the organization's contexts."""
     return Request("GET", "/contexts", "context", "contexts")
 
 
@@ -289,14 +346,14 @@ def snapshot_put(digest: str, body: bytes) -> Request:
 
 
 def experiments_create(payload: Mapping[str, Any]) -> Request:
-    """Creates an experiment and starts run 1, or with `dry_run` estimates it."""
+    """Creates an experiment and starts run 1, or with `dry_run` estimates it; replayed under its request id."""
     return Request(
         "POST",
         "/experiments",
         "experiment",
         payload.get("name") or "experiments",
         payload=payload,
-        retry=bool(payload.get("dry_run")),
+        retry=True,
     )
 
 
@@ -325,24 +382,26 @@ def experiments_get(name: str, run: int | None = None) -> Request:
 
 
 def experiments_update(name: str, payload: Mapping[str, Any]) -> Request:
-    """Changes an experiment's setup; earlier runs become stale."""
+    """Changes an experiment's setup; earlier runs become stale. Replayed under its request id."""
     return Request(
         "POST",
         f"/experiments/{_segment(name)}/update",
         "experiment",
         name,
         payload=payload,
+        retry=True,
     )
 
 
 def experiments_run(name: str, payload: Mapping[str, Any]) -> Request:
-    """Starts a run of an experiment."""
+    """Starts a run of an experiment; replayed under its request id."""
     return Request(
         "POST",
         f"/experiments/{_segment(name)}/runs",
         "experiment",
         name,
         payload=payload,
+        retry=True,
     )
 
 
@@ -383,29 +442,38 @@ def experiments_slices(name: str, run: int, *, model: str | None) -> Request:
 
 
 def experiments_delete(name: str) -> Request:
-    """Deletes an experiment and its runs."""
+    """Deletes an experiment and its runs; replayed under its request id."""
     return Request(
         "POST",
         f"/experiments/{_segment(name)}/delete",
         "experiment",
         name,
         payload={},
+        retry=True,
     )
 
 
 def predictors_create(payload: Mapping[str, Any]) -> Request:
-    """Creates a predictor from a spec and deploys it (3.3)."""
-    return Request("POST", "/predictors", "predictor", payload["name"], payload=payload)
+    """Creates a predictor from a spec and deploys it (3.3); replayed under its request id."""
+    return Request(
+        "POST",
+        "/predictors",
+        "predictor",
+        payload["name"],
+        payload=payload,
+        retry=True,
+    )
 
 
 def predictors_update(name: str, payload: Mapping[str, Any]) -> Request:
-    """Makes a revision from a partial spec and deploys it."""
+    """Makes a revision from a partial spec and deploys it; replayed under its request id."""
     return Request(
         "POST",
         f"/predictors/{_segment(name)}/update",
         "predictor",
         name,
         payload=payload,
+        retry=True,
     )
 
 
@@ -472,9 +540,14 @@ def predictors_logs(name: str, env: str, params: Mapping[str, Any]) -> Request:
 
 
 def predictors_delete(name: str) -> Request:
-    """Deletes a predictor and its revisions."""
+    """Deletes a predictor and its revisions; replayed under its request id."""
     return Request(
-        "POST", f"/predictors/{_segment(name)}/delete", "predictor", name, payload={}
+        "POST",
+        f"/predictors/{_segment(name)}/delete",
+        "predictor",
+        name,
+        payload={},
+        retry=True,
     )
 
 
@@ -687,7 +760,7 @@ def sources_tables(name: str, prefix: str | None) -> Request:
 
 
 def keys_list() -> Request:
-    """Lists the project's keys."""
+    """Lists the organization's keys."""
     return Request("GET", "/keys", "api-key", "keys")
 
 
@@ -704,7 +777,7 @@ def keys_action(key: str, verb: str) -> Request:
 
 
 def models_list(task: str | None, all: bool) -> Request:
-    """Lists catalog models and the project's published fine-tune versions."""
+    """Lists catalog models and the organization's published fine-tune versions."""
     return Request(
         "GET",
         "/models",
@@ -780,28 +853,31 @@ def request_id() -> str:
 
 @dataclass
 class Connection:
-    """Where requests go and what they carry: server, credential, project, origin."""
+    """Where requests go and what they carry: server, credential, origin.
+
+    The service acts in the organization the credential belongs to. A
+    `project` named the deprecated way goes in `X-GF-Project` and the
+    envelope, which the service checks against the credential's own.
+    """
 
     url: str
     token: str | None
     project: str | None
     origin: str
     timeout: float = 40.0
-    retries: int = 3
+    retries: int = 8
     trust_env: bool = True
     user_agent: str = "generalforecast-python"
+    replays: bool = False
 
-    def chosen(self) -> str:
-        """The project a scoped route's path and every envelope name.
+    def learn(self, request: Request, status: int, headers: Mapping[str, str]) -> None:
+        """Keeps whether the plane replays every write, from a reply it gave.
 
-        Raises:
-            InvalidInput: When no project was chosen.
+        A 5xx may come from a load balancer in front of the plane, so it
+        changes nothing; nor does a reply from another origin.
         """
-        if not self.project:
-            raise InvalidInput(
-                "no project chosen", hint="pass project= or set GF_PROJECT"
-            )
-        return self.project
+        if request.url is None and status < 500:
+            self.replays = headers.get(REPLAY_HEADER, "").strip() == "request-id"
 
     def prepare(
         self, request: Request, rid: str
@@ -825,7 +901,7 @@ class Connection:
             url = request.url
             authorize = False
         elif request.scoped:
-            url = f"{self.url}/v1/projects/{_segment(self.chosen())}{request.path}"
+            url = f"{self.url}/v1{request.path}"
             authorize = True
         else:
             url = self.url + request.path
@@ -853,10 +929,15 @@ class Connection:
         return request.method, url, headers, body, dict(request.params) or None
 
     def envelope(self, request: Request, rid: str) -> dict[str, Any]:
-        """The `gf/v1` envelope around a request's payload, which names the project."""
+        """The `gf/v1` envelope around a request's payload.
+
+        The service fills in the project an envelope leaves out, the
+        credential's, on every route and in an Arrow stream's metadata too.
+        """
+        named = {"project": self.project} if self.project else {}
         return {
             "api_version": API_VERSION,
-            "project": self.chosen(),
+            **named,
             "request_id": rid,
             "resource": {"kind": request.kind, "name": request.name},
             "payload": request.payload if request.payload is not None else {},
@@ -873,11 +954,16 @@ def interpret(
     """
     kind = headers.get("content-type", "").split(";")[0].strip()
     if kind == ARROW and status < 300:
+        import pyarrow as pa
+
         from generalforecast import _data
 
-        table = _data.read_stream(content)
-        meta = (table.schema.metadata or {}).get(b"gf.result")
-        envelope = json.loads(meta) if meta else {}
+        try:
+            table = _data.read_stream(content)
+            meta = (table.schema.metadata or {}).get(b"gf.result")
+            envelope = json.loads(meta) if meta else {}
+        except (pa.ArrowException, ValueError) as error:
+            raise unreadable(error, rid) from None
         if not isinstance(envelope, Mapping):
             envelope = {}
         echoed = envelope.get("request_id")
@@ -926,21 +1012,100 @@ def transient(status: int, content: bytes) -> bool:
     return not isinstance(error, Mapping) or error.get("reason") not in STANDING_LIMITS
 
 
-def _retry_after(headers: Mapping[str, str], attempt: int) -> float:
-    raw = headers.get("retry-after")
-    if raw:
+def retry_after(headers: Mapping[str, str]) -> float | None:
+    """The seconds a reply's `Retry-After` asks for, in seconds or as an HTTP date, at most MAX_RETRY_AFTER."""
+    raw = headers.get("retry-after", "").strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
         try:
-            return min(max(float(raw), 0.0), MAX_RETRY_AFTER)
-        except ValueError:
-            pass
-    return min(0.5 * 2**attempt, 8.0) * (0.5 + random.random() / 2)
+            seconds = parsedate_to_datetime(raw).timestamp() - time.time()
+        except (TypeError, ValueError, IndexError, OverflowError):
+            return None
+    return min(max(seconds, 0.0), MAX_RETRY_AFTER)
 
 
-def _unreachable(error: Exception, url: str, rid: str) -> Error:
+def backoff(attempt: int) -> float:
+    """The seconds before try `attempt + 2`: doubling from RETRY_FIRST to RETRY_MOST, jittered down by up to half."""
+    return min(RETRY_FIRST * 2**attempt, RETRY_MOST) * (0.5 + random.random() / 2)
+
+
+def never_sent(error: Exception) -> bool:
+    """Whether a transport error happened before any of the request left: a refused or timed out connect."""
+    import httpx
+
+    return isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
+
+
+class Tries:
+    """One request's tries: whether a failed one is sent again, and after how long.
+
+    A try is sent again after a lost connection, a 502, 503 or 504, or a
+    429 that can pass, when sending it again cannot do the work twice, at
+    most `retries` times and within RETRY_SECONDS of waiting in all.
+    """
+
+    def __init__(self, connection: Connection, request: Request) -> None:
+        """Counts from the request's first try."""
+        self.connection, self.request = connection, request
+        self.attempt = 0
+        self.waited = 0.0
+
+    def _after(self, safe: bool, asked: float | None) -> float | None:
+        left = RETRY_SECONDS - self.waited
+        if not safe or self.attempt >= self.connection.retries or left <= 0:
+            return None
+        delay = min(asked if asked is not None else backoff(self.attempt), left)
+        self.attempt += 1
+        self.waited += delay
+        return delay
+
+    def lost(self, error: Exception) -> float | None:
+        """The seconds to wait before sending again after a transport error, or None to give up."""
+        safe = never_sent(error) or self.request.safe(self.connection.replays)
+        return self._after(safe, None)
+
+    def answered(
+        self, status: int, headers: Mapping[str, str], content: bytes
+    ) -> float | None:
+        """The seconds to wait before sending again after this reply, or None to keep it."""
+        if not transient(status, content):
+            return None
+        return self._after(
+            self.request.safe(self.connection.replays), retry_after(headers)
+        )
+
+
+def unreachable(error: Exception, url: str, rid: str, timeout: float) -> Error:
+    """The error for a request that got no reply: what the connection did, and where it went."""
+    import httpx
+
     host = urlsplit(url).netloc
+    if isinstance(error, httpx.ConnectTimeout):
+        message = f"could not connect to {host}: no answer in {timeout:g}s"
+    elif isinstance(error, httpx.ConnectError):
+        message = f"could not connect to {host}"
+    elif isinstance(error, httpx.TimeoutException):
+        message = f"{host} did not answer in {timeout:g}s"
+    else:
+        message = f"lost the connection to {host}"
     return Unavailable(
-        f"could not reach {host}: {type(error).__name__}",
-        hint="check the network, HTTPS_PROXY, and GF_URL; then try again",
+        message,
+        note=str(error) or None,
+        hint="check the network, HTTPS_PROXY and GF_URL",
+        request_id=rid,
+    )
+
+
+def unreadable(error: Exception, rid: str) -> Error:
+    """The error for a reply this client cannot read: the service's fault, not the caller's."""
+    detail = str(error).strip().splitlines()
+    return Internal(
+        "the service sent a reply this client cannot read",
+        note=f"{type(error).__name__}: {detail[0]}" if detail else type(error).__name__,
+        hint="retry; if it keeps failing, report it with the request id",
         request_id=rid,
     )
 
@@ -954,6 +1119,8 @@ class Transport:
 
         self.connection = connection
         self.closed = False
+        # The id of the request sent last, which a report of a bug names.
+        self.last_request_id: str | None = None
         self._client = httpx.Client(
             timeout=connection.timeout,
             verify=ssl_context(connection.trust_env),
@@ -973,9 +1140,9 @@ class Transport:
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        rid = request_id()
-        attempts = self.connection.retries + 1 if request.safe else 1
-        for attempt in range(attempts):
+        rid = self.last_request_id = request_id()
+        tries = Tries(self.connection, request)
+        while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
             try:
                 response = self._client.request(
@@ -983,22 +1150,28 @@ class Transport:
                 )
             except httpx.TransportError as error:
                 LOG.debug("%s %s failed: %s", method, url, error)
-                if attempt + 1 < attempts:
-                    self.sleep(_retry_after({}, attempt))
-                    continue
-                raise _unreachable(error, url, rid) from None
+                delay = tries.lost(error)
+                if delay is None:
+                    raise unreachable(
+                        error, url, rid, self.connection.timeout
+                    ) from None
+                self.sleep(delay)
+                continue
+            except httpx.DecodingError as error:
+                raise unreadable(error, rid) from None
             LOG.debug("%s %s %s %s", method, url, response.status_code, rid)
-            if attempt + 1 < attempts and transient(
-                response.status_code, response.content
-            ):
-                self.sleep(_retry_after(response.headers, attempt))
+            self.connection.learn(request, response.status_code, response.headers)
+            delay = tries.answered(
+                response.status_code, response.headers, response.content
+            )
+            if delay is not None:
+                self.sleep(delay)
                 continue
             if response.status_code in request.accept:
                 return Reply(response.status_code, None, response.headers, rid)
             return interpret(
                 response.status_code, response.headers, response.content, rid
             )
-        raise AssertionError("unreachable")
 
 
 class AsyncTransport:
@@ -1010,6 +1183,8 @@ class AsyncTransport:
 
         self.connection = connection
         self.closed = False
+        # The id of the request sent last, which a report of a bug names.
+        self.last_request_id: str | None = None
         self._client = httpx.AsyncClient(
             timeout=connection.timeout,
             verify=ssl_context(connection.trust_env),
@@ -1029,27 +1204,35 @@ class AsyncTransport:
 
         if self.closed:
             raise InvalidInput("this client is closed")
-        rid = request_id()
-        attempts = self.connection.retries + 1 if request.safe else 1
-        for attempt in range(attempts):
+        rid = self.last_request_id = request_id()
+        tries = Tries(self.connection, request)
+        while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
             try:
                 response = await self._client.request(
                     method, url, headers=headers, content=body, params=params
                 )
             except httpx.TransportError as error:
-                if attempt + 1 < attempts:
-                    await self.sleep(_retry_after({}, attempt))
-                    continue
-                raise _unreachable(error, url, rid) from None
-            if attempt + 1 < attempts and transient(
-                response.status_code, response.content
-            ):
-                await self.sleep(_retry_after(response.headers, attempt))
+                LOG.debug("%s %s failed: %s", method, url, error)
+                delay = tries.lost(error)
+                if delay is None:
+                    raise unreachable(
+                        error, url, rid, self.connection.timeout
+                    ) from None
+                await self.sleep(delay)
+                continue
+            except httpx.DecodingError as error:
+                raise unreadable(error, rid) from None
+            LOG.debug("%s %s %s %s", method, url, response.status_code, rid)
+            self.connection.learn(request, response.status_code, response.headers)
+            delay = tries.answered(
+                response.status_code, response.headers, response.content
+            )
+            if delay is not None:
+                await self.sleep(delay)
                 continue
             if response.status_code in request.accept:
                 return Reply(response.status_code, None, response.headers, rid)
             return interpret(
                 response.status_code, response.headers, response.content, rid
             )
-        raise AssertionError("unreachable")
