@@ -197,6 +197,12 @@ class Fake:
     # Bytes at the end of every chunk a signed upload session does not keep,
     # answering 308 with a `Range` that says what it holds.
     chunk_loss: int = 0
+    # An upload of up to this many bytes goes in one request (`route: single`).
+    single_bytes: int = 0
+    # How the next chunks fail, one an entry: `fail` keeps none of the chunk,
+    # `drop` keeps it and fails the answer, as a dropped connection does.
+    chunk_failures: list[str] = field(default_factory=list)
+    chunks_kept: int = 0
     polls_until_done: int = 2
     accept_predictions: int = 0
     # The final answers, as statuses, that polls of accepted predictions get
@@ -436,7 +442,7 @@ def _open_upload(fake: Fake, name: str, data: dict[str, Any]) -> Any:
         return ok({**fake.context_json(name), "unchanged": True})
     version = ctx["versions"] + 1
     fake.uploads[name] = {"version": version, "bytes": data["bytes"], "data": b"",
-                          "digest": data.get("digest")}  # fmt: skip
+                          "digest": data.get("digest"), "format": data["format"]}  # fmt: skip
     ctx["state"] = "uploading"
     ctx["file"] = data.get("file")
     out = fake.context_json(name)
@@ -445,7 +451,9 @@ def _open_upload(fake: Fake, name: str, data: dict[str, Any]) -> Any:
         if fake.signed_uploads
         else None
     )
-    out["upload"] = {"version": version, "url": url, "chunk_bytes": fake.chunk_bytes}
+    single = data["bytes"] <= fake.single_bytes
+    out["upload"] = {"version": version, "url": url, "route": "single" if single else "resumable",
+                     "chunk_bytes": data["bytes"] if single else fake.chunk_bytes}  # fmt: skip
     return ok(out)
 
 
@@ -487,10 +495,37 @@ def contexts_version(fake: Fake, call: Call, name: str) -> Any:
 
 
 def contexts_bytes(fake: Fake, call: Call, name: str, version: str) -> Any:
-    upload = fake.uploads[name]
-    assert int(version) == upload["version"]
-    assert int(call.query["offset"]) == len(upload["data"]), "chunks arrive in order"
-    return ok({"received": _receive(fake, name, call.body)})
+    """A chunk at `offset` of a version's upload, as the plane's bytes route takes one.
+
+    No bytes answers what is held; a chunk sent again is taken as the first
+    time; one past what is held is refused with what is held as `actual`.
+    """
+    upload = fake.uploads.get(name)
+    if upload is None or int(version) != upload["version"] or upload.get("done"):
+        raise Refusal(404, "NotFound", f"context {name} has no upload of version {version} open",
+                      param="version")  # fmt: skip
+    held, offset = len(upload["data"]), int(call.query["offset"])
+    if not call.body:
+        return ok({"received": held})
+    _failing(fake)
+    if offset > held:
+        raise Refusal(409, "Conflict", f"the upload of {name} holds {held:,} bytes, not {offset:,}",
+                      reason="upload_offset", actual=held,
+                      hint=f"send the bytes from byte {held:,}")  # fmt: skip
+    return ok({"received": _receive(fake, name, call.body, offset)})
+
+
+def _failing(fake: Fake) -> None:
+    """Fails a chunk as `chunk_failures` says: `ok` takes it, `fail` keeps none of it, `drop` keeps it and fails the answer, as a dropped connection does."""
+    taken = fake.chunk_failures and fake.chunk_failures[0] in ("ok", "fail")
+    if taken and fake.chunk_failures.pop(0) == "fail":
+        raise Refusal(500, "Internal", "the upload session failed")
+
+
+def _dropped(fake: Fake) -> None:
+    if fake.chunk_failures and fake.chunk_failures[0] == "drop":
+        fake.chunk_failures.pop(0)
+        raise Refusal(500, "Internal", "the connection was reset")
 
 
 def _content_range(call: Call) -> tuple[int, int]:
@@ -504,55 +539,64 @@ def _content_range(call: Call) -> tuple[int, int]:
     return int(found[1]), int(found[3])
 
 
-def _session(fake: Fake, call: Call, held: int, session: str) -> bytes:
-    """What a signed resumable session keeps of a chunk: all but `chunk_loss` of its bytes.
+def _session(fake: Fake, call: Call, session: str) -> tuple[int, bytes] | None:
+    """A chunk sent to a signed resumable session: its first byte and what the session keeps of it, all but `chunk_loss` bytes.
 
-    The chunk must start where the session holds bytes up to, as its last
-    308's `Range` said.
+    None for a `bytes */total` request of no bytes, which asks what is held.
     """
     assert call.query == {"uploadType": "resumable", "upload_id": session}, (
         "a signed upload URL keeps its query string"
     )
     assert "authorization" not in call.headers, "an upload URL carries no credential"
+    if re.fullmatch(r"bytes \*/\d+", call.headers.get("content-range", "")):
+        assert not call.body, "a status request sends no bytes"
+        return None
+    _failing(fake)
     start, _ = _content_range(call)
-    assert start == held, (
-        f"a chunk starts at byte {held}, where the session holds up to"
-    )
-    return call.body[: max(1, len(call.body) - fake.chunk_loss)]
+    return start, call.body[: max(1, len(call.body) - fake.chunk_loss)]
 
 
 def _resumed(held: int, total: int) -> Any:
     """A session's answer: 308 with the bytes it holds while it waits for more, 200 once it holds them all."""
     if held < total:
-        return 308, None, {"Range": f"bytes=0-{held - 1}"}
+        return 308, None, {"Range": f"bytes=0-{held - 1}"} if held else {}
     return ok(None)
 
 
 def contexts_signed_upload(fake: Fake, call: Call, name: str) -> Any:
     """A chunk sent to a context's signed upload URL, the object store's and not an API route."""
-    upload = fake.uploads[name]
-    session = _signed_session(name, upload["version"])
-    kept = _session(fake, call, len(upload["data"]), session)
-    return _resumed(_receive(fake, name, kept), upload["bytes"])
+    upload = fake.uploads.get(name)
+    if upload is None:
+        raise Refusal(410, "NotFound", "the upload session is gone")
+    sent = _session(fake, call, _signed_session(name, upload["version"]))
+    held = len(upload["data"])
+    if sent is not None and sent[0] <= held and not upload.get("done"):
+        held = _receive(fake, name, sent[1], sent[0])
+    return _resumed(held, upload["bytes"])
 
 
-def _receive(fake: Fake, name: str, chunk: bytes) -> int:
-    """Adds a chunk to a context's open upload, verifying the version on its last byte as the plane does.
+def _receive(fake: Fake, name: str, chunk: bytes, offset: int) -> int:
+    """Puts a chunk at `offset` of a context's open upload, verifying the version on its last byte as the plane does.
 
-    The plane hashes the table it was sent (`table_digest`), whatever
-    digest the upload announced, and drops a version whose rows are the
-    latest's.
+    A chunk sent again is taken as the first time. The plane hashes the
+    table it was sent (`table_digest`), whatever digest the upload
+    announced, reads Parquet or Arrow as it is uploaded, and drops a
+    version whose rows are the latest's. A dropped connection (`drop`)
+    keeps the chunk and fails the answer.
     """
     upload = fake.uploads[name]
-    upload["data"] += chunk
+    upload["data"] = upload["data"][:offset] + chunk
+    fake.chunks_kept += 1
     if len(upload["data"]) == upload["bytes"]:
-        table = _data.read_parquet(upload["data"])
+        upload["done"] = True
+        table = _read_upload(upload["format"], upload["data"])
         found = _data.table_digest(table)
         if upload["digest"] != found:
             fake.errors.append(f"context {name}: the upload announced {upload['digest']}, its table is {found}")  # fmt: skip
         ctx = fake.contexts[name]
         if found == ctx["digest"]:
             ctx.update(state="ready")
+            _dropped(fake)
             return len(upload["data"])
         ctx.update(state="verifying", version=upload["version"], versions=upload["version"],
                    digest=found, rows=table.num_rows, columns=_columns(table),
@@ -562,7 +606,20 @@ def _receive(fake: Fake, name: str, chunk: bytes) -> int:
         ctx["_rows"] = table.to_pylist()
         # A context's version is a snapshot of the project's, named by its digest.
         fake.snapshots[found] = table
+    _dropped(fake)
     return len(upload["data"])
+
+
+def _read_upload(kind: str, body: bytes) -> pa.Table:
+    """An upload's table, from the format it was announced in."""
+    if kind == "arrow":
+        source = pa.BufferReader(body)
+        try:
+            return pa.ipc.open_file(source).read_all()
+        except pa.ArrowInvalid:
+            return pa.ipc.open_stream(pa.BufferReader(body)).read_all()
+    assert kind == "parquet", f"the fake reads no {kind} upload"
+    return _data.read_parquet(body)
 
 
 def contexts_get(fake: Fake, call: Call, name: str) -> Any:
@@ -1181,7 +1238,7 @@ def predictors_batch(fake: Fake, call: Call, name: str) -> Any:
         "progress": {"chunks": {"done": 0, "running": 0, "total": None},
                      "rows": {"done": 0, "total": rows}},
         "cost": {"credits": 0.0, "usd": 0.0}, "errors": [], "error": None, "results": [],
-        "created": NOW, "finished": None, "expires": None, "origin": origin("cli"),
+        "created": EPOCH, "finished": None, "expires": None, "origin": origin("cli"),
         "_rid": rid, "_polls": fake.polls_until_done, "_table": table, "_parts": [],
     }  # fmt: skip
     return ok(
@@ -1194,7 +1251,7 @@ def predictors_batch(fake: Fake, call: Call, name: str) -> Any:
 def _end_job(fake: Fake, job: dict[str, Any]) -> None:
     rows = job["progress"]["rows"]["total"]
     chunks = max(1, -(-rows // 4096))
-    job.update(finished=NOW, expires="2026-11-28T09:12:04Z")
+    job.update(finished=EPOCH, expires=EPOCH + 7 * DAY)
     if fake.batch_ends == "failed":
         job.update(state="failed", error={"code": "ValidationError", "message": "the predictor's context changed",
                                           "class": "caller"},
@@ -1260,7 +1317,7 @@ def predictors_batches(fake: Fake, call: Call, name: str) -> Any:
 def predictors_batch_cancel(fake: Fake, call: Call, name: str, batch: str) -> Any:
     job = _job(fake, name, batch)
     if job["state"] not in ("done", "failed", "cancelled"):
-        job.update(state="cancelled", finished=NOW, expires="2026-11-28T09:12:04Z")
+        job.update(state="cancelled", finished=EPOCH, expires=EPOCH + 7 * DAY)
     return ok(_job_json(job))
 
 
@@ -1470,8 +1527,14 @@ def _received_snapshot(fake: Fake, name: str, chunk: bytes) -> int:
 def snapshots_upload(fake: Fake, call: Call, name: str) -> Any:
     """A chunk sent to a snapshot's upload URL, the resumable object store's and not an API route."""
     snap = fake.training[name]
-    kept = _session(fake, call, len(snap["_data"]), _signed_session(name, 1))
-    return _resumed(_received_snapshot(fake, name, kept), snap["bytes"])
+    sent = _session(fake, call, _signed_session(name, 1))
+    held = len(snap["_data"])
+    if sent is not None and held < snap["bytes"]:
+        assert sent[0] == held, (
+            f"a chunk starts at byte {held}, where the session holds up to"
+        )
+        held = _received_snapshot(fake, name, sent[1])
+    return _resumed(held, snap["bytes"])
 
 
 def snapshots_bytes(fake: Fake, call: Call, name: str) -> Any:

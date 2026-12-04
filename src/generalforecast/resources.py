@@ -126,7 +126,7 @@ class Contexts(_Sync):
     ) -> Context:
         """Creates a context from exactly one origin.
 
-        `data=` uploads a snapshot, version 1. `source=` with `table=` or
+        `data=` uploads a snapshot, version 1, as `upload` sends one. `source=` with `table=` or
         `sql=` imports one; with `live=True` it is read at call time and
         cached for `freshness` (1m to 24h). `live=True` with `columns=`
         (or `data=` to infer them and seed rows) makes a context fed
@@ -166,8 +166,22 @@ class Contexts(_Sync):
 
         Rows whose digest matches the latest version add none (`unchanged`),
         so CI and scripts can call it on every run.
+
+        `data` is a frame, an Arrow table, a `RecordBatchReader` or an
+        iterator of record batches, or a file; up to the service's
+        `upload_bytes` (64 GiB). A Parquet or Arrow file goes up as it is;
+        anything else is written to Parquet a batch at a time first, so no
+        table is held whole. The service picks the route by size: one
+        request, or resumable chunks, each sent again after a failure from
+        the bytes the service holds. An upload of a file keeps its session
+        in `.<file>.gf-upload` beside it until it is done, so running the
+        same upload again after a crash goes on from where it stopped.
         """
-        return self._run(_ops.context_upload(context, data, wait=wait, poll=poll))
+        return self._run(
+            _ops.context_upload(
+                self._client._state, context, data, wait=wait, poll=poll
+            )
+        )
 
     def refresh(
         self, context: str | Context, *, wait: bool = True, poll: float | None = None
@@ -1008,7 +1022,11 @@ class AsyncContexts(_Async):
         poll: float | None = None,
     ) -> Context:
         """See `Contexts.upload`."""
-        return await self._run(_ops.context_upload(context, data, wait=wait, poll=poll))
+        return await self._run(
+            _ops.context_upload(
+                self._client._state, context, data, wait=wait, poll=poll
+            )
+        )
 
     async def refresh(
         self, context: str | Context, *, wait: bool = True, poll: float | None = None

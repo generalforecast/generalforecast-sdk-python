@@ -84,19 +84,19 @@ export interface Envelope {
  * General Forecast service raises, with the enum code it is sent as, its status, its
  * class and what it means; it is the one table every service and client folds codes by.
  * Hosted fine-tuning's gates, with their `reason`: `PaymentRequired` 402
- * `plan_required` (fine-tuning, and the resumable uploads and synthetic batches that
- * feed it, need a Pro or Enterprise plan) and `credits_exhausted` (an enforced
- * workspace has used its credits, which also refuses predictions); `Unauthorized` 403
- * `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
- * `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
- * running as it may), `quota_exceeded` (the project's training data would pass its
- * quota) and `snapshot_quota_exceeded`. Those three 429s carry `limit` and `actual`,
- * are of class `caller` and lift only when the caller ends a run or deletes data; a 429
- * `rate_limited` is of class `capacity`, passes on its own and carries `Retry-After`. A
- * run's create is refused with `Conflict` 409 `run_active` (another run of the
- * fine-tune is still queued or running) or `base_mismatch` (the fine-tune's versions
- * train from another base), and with `ValidationError` 422 `base_is_fine_tune` (a
- * fine-tune sent as the base).
+ * `plan_required` (fine-tuning, and the training store's uploads and synthetic batches
+ * that feed it, need a Pro or Enterprise plan; a context's upload needs no plan) and
+ * `credits_exhausted` (an enforced workspace has used its credits, which also refuses
+ * predictions); `Unauthorized` 403 `fine_tuning_unavailable` (fine-tuning is not turned
+ * on for the project); `CapacityExceeded` 429 `run_limit_reached` (the project has as
+ * many runs queued or running as it may). No upload, context or snapshot is refused for
+ * a quota: a project keeps as many as it likes. That 429 carries `limit` and `actual`,
+ * is of class `caller` and lifts only when the caller ends a run; a 429 `rate_limited`
+ * is of class `capacity`, passes on its own and carries `Retry-After`. A run's create
+ * is refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
+ * queued or running) or `base_mismatch` (the fine-tune's versions train from another
+ * base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
+ * base).
  */
 export const ERROR_CODES = ["ValidationError", "NotFound", "Unauthorized", "CapacityExceeded", "ModelNotReady", "Internal", "Conflict", "Unsupported", "PaymentRequired", "AmbiguousReference", "Unavailable"] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -228,9 +228,42 @@ export interface Manifest {
 }
 
 /**
- * what a call is billed: its scored rows, and past the large-context line
- * (`large_context_cells` in the price book) the GPU seconds of its own execution.
- * `calls` is the model calls the engine made to answer it, its result's `timing.calls`
+ * the contexts a call's queries read: `count` contexts of `read` rows each (R', the
+ * context's `read`), as many as the engine encoded for the call (the context's
+ * `contexts`) or one they share, `paid` of them charged in this call (0 for a predictor
+ * revision's context its first call paid for), and the `queries` that read them
+ */
+export interface PricedContexts {
+  read: number;
+  count: number;
+  paid: number;
+  queries: number;
+}
+
+/**
+ * one model of a call as its price reads it, its price book key and its members
+ * (estimators times codes)
+ */
+export interface PricedModel {
+  model: string;
+  members: number;
+}
+
+/** the price book versions a price was computed in, its rates' and its models' */
+export interface PriceBookVersion {
+  rates: number;
+  models: string;
+}
+
+/**
+ * what a call is billed. `calls` is the model calls the engine made to answer it, its
+ * result's `timing.calls`. Where the call price meters the workspace, a call is billed
+ * its price, the context charge and the query charge, shown with what they were
+ * computed from: each size of context its queries read (`contexts`, R' each), F
+ * (`width`), Q (`queries`), its precision, each model's members and the price books'
+ * versions. Elsewhere it is billed its scored rows, and past the large-context line
+ * (`large_context_cells` in the price book) the GPU seconds of its own execution
+ * (`gpu_seconds`)
  */
 export interface Usage {
   calls?: number;
@@ -238,6 +271,14 @@ export interface Usage {
   credits: number;
   usd: number;
   gpu_seconds?: number | null;
+  context_credits?: number;
+  query_credits?: number;
+  contexts?: PricedContexts[];
+  width?: number;
+  queries?: number;
+  precision?: Precision;
+  models?: PricedModel[];
+  price_book?: PriceBookVersion;
 }
 
 /**
@@ -337,6 +378,7 @@ export interface ContextInfo {
   how?: ReadHow;
   why?: ReadWhy;
   contexts?: number;
+  width?: number;
 }
 
 /**
@@ -1152,6 +1194,20 @@ export interface RunUsage {
 }
 
 /**
+ * what a fine-tune is estimated to cost: rate x (compile_seconds + steps x
+ * step_seconds), the rate the price book's training rate
+ */
+export interface FineTuneEstimate {
+  credits: number;
+  usd: number;
+  steps: number;
+  compile_seconds: number;
+  step_seconds: number;
+  rate: number;
+  price_book: PriceBookVersion;
+}
+
+/**
  * the task metrics of the base's and the kept step's predictions on the report rows
  */
 export interface RunReportMetrics {
@@ -1228,6 +1284,7 @@ export interface Run {
   created: number;
   updated: number;
   usage?: RunUsage | null;
+  estimate?: FineTuneEstimate | null;
   published: RunPublished | null;
 }
 
@@ -1254,8 +1311,13 @@ export interface RunEvaluationRequest {
   report_share?: number;
 }
 
+/** a dry run's answer, what the run would cost */
+export interface RunEstimate {
+  estimate: FineTuneEstimate | null;
+}
+
 export interface RunReply extends Envelope {
-  result: Run;
+  result: Run | RunEstimate;
 }
 
 export interface RunList {
@@ -1279,6 +1341,7 @@ export interface RunCreate {
   name: Name;
   base: ModelField;
   data?: RunDataItem[];
+  dry_run?: boolean;
   target?: string;
   method: RunMethod;
   plan?: RunPlan | RunCurriculumPlan;
@@ -1411,7 +1474,7 @@ export interface SnapshotListReply extends Envelope {
 export interface SnapshotCreate {
   name: Name;
   bytes: number;
-  format: "parquet";
+  format: "parquet" | "csv" | "arrow";
   metadata: SnapshotMetadata;
   tags?: RunTag[];
 }
@@ -2020,12 +2083,14 @@ export interface Principal {
 }
 
 /**
- * the sizes this service takes data in, for a client to size its requests by instead of
- * copying them: one streamed snapshot (`snapshots.create` with an Arrow body, `?name=`)
- * holds at most `snapshot_rows` rows and `snapshot_bytes` bytes; a resumable upload at
- * most `upload_rows` rows and `upload_bytes` bytes, or `csv_bytes` for a CSV, sent in
- * chunks of `chunk_bytes` unless the upload names its own; a JSON request body holds at
- * most `request_bytes`
+ * the sizes this service takes data in, from the serving policy, for a client to pick a
+ * table's route by instead of copying them: a table of up to `snapshot_bytes` goes in
+ * one request (a call's own context, a streamed snapshot, `snapshots.create` with an
+ * Arrow body and `?name=`, or a context's upload in one `PUT`); a larger one is a
+ * resumable upload of up to `upload_bytes` (`csv_bytes` for a CSV, the same), sent in
+ * chunks of `chunk_bytes` unless the upload names its own. A table holds at most
+ * `upload_rows` rows (`snapshot_rows` the same); a JSON request body at most
+ * `request_bytes`. No quota bounds what a project keeps
  */
 export interface UploadLimits {
   snapshot_bytes: number;
@@ -2748,11 +2813,14 @@ export interface LargeContext {
 }
 
 /**
- * what a call or a run would cost from the live price book: model calls, scored rows,
- * credits (1 credit is $0.001) and dollars. `calls` is the model calls the queries of
- * each call decode in, as the engine's worker splits them by its shape buckets (the
- * engine's `gf_engine.hosting.estimate_calls`); no model bounds the queries of a call,
- * and an answered call's `timing.calls` says what it took
+ * what a call or a run would cost from the project's price book: model calls, scored
+ * rows, credits (1 credit is $0.001) and dollars. Where the call price meters the
+ * workspace, also a call's context and query charges with what they were computed from,
+ * as its answer's `usage` will show them; elsewhere, past the large-context line,
+ * `large_context`. `calls` is the model calls the queries of each call decode in, as
+ * the engine's worker splits them by its shape buckets (the engine's
+ * `gf_engine.hosting.estimate_calls`); no model bounds the queries of a call, and an
+ * answered call's `timing.calls` says what it took
  */
 export interface Estimate {
   calls: number;
@@ -2760,6 +2828,14 @@ export interface Estimate {
   credits: number;
   usd: number;
   large_context?: LargeContext;
+  context_credits?: number;
+  query_credits?: number;
+  contexts?: PricedContexts[];
+  width?: number;
+  queries?: number;
+  precision?: Precision;
+  models?: PricedModel[];
+  price_book?: PriceBookVersion;
   warnings?: string[];
 }
 
@@ -2816,6 +2892,7 @@ export interface ContextUploadTarget {
   version: number;
   url: string | null;
   chunk_bytes: number;
+  route?: "single" | "resumable";
 }
 
 /**
@@ -2983,9 +3060,9 @@ export interface BatchContextQueries {
 
 /**
  * `queries` is the table of queries, as `predict` takes them, one a row. `key` is its
- * column of query ids, unique and never empty, which the results are keyed and ordered
- * by; left out, each query's row number, as `row`. `env` is the environment whose
- * revision scores it.
+ * column of query ids, unique and never empty, which each row of the results carries;
+ * left out, each query's row number, as `row`. `env` is the environment whose revision
+ * scores it.
  */
 export interface BatchCreate {
   queries: BatchSnapshotQueries | BatchContextQueries;
@@ -3068,9 +3145,9 @@ export interface Batch {
   errors: BatchChunkError[];
   error: ApiError | null;
   results: BatchPart[];
-  created: string;
-  finished: string | null;
-  expires: string | null;
+  created: number;
+  finished: number | null;
+  expires: number | null;
   origin: Origin | null;
 }
 
@@ -3469,7 +3546,16 @@ export interface EstimateQuery {
   context_rows: number;
   queries: number;
   inputs?: number;
+  timestamps?: number;
   precision?: Precision;
+  shared?: boolean;
+  keys?: number;
+}
+
+export interface FineTuneEstimateQuery {
+  model: ModelField;
+  task?: Task;
+  steps: number;
 }
 
 export interface SourceCreate {
@@ -3606,7 +3692,7 @@ export interface PredictorInfoListReply extends Envelope {
 }
 
 export interface EstimateReply extends Envelope {
-  result: Estimate;
+  result: Estimate | FineTuneEstimate;
 }
 
 export interface SourceReply extends Envelope {
@@ -3650,7 +3736,7 @@ export interface PredictorDeployRequest extends Envelope {
 }
 
 export interface EstimateQueryRequest extends Envelope {
-  payload: EstimateQuery;
+  payload: EstimateQuery | FineTuneEstimateQuery;
 }
 
 export interface SourceCreateRequest extends Envelope {

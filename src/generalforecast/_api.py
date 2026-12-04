@@ -341,19 +341,20 @@ class ErrorCode(StrEnum):
     `x-reasons` lists every code a General Forecast service raises, with the enum code
     it is sent as, its status, its class and what it means; it is the one table every
     service and client folds codes by. Hosted fine-tuning's gates, with their `reason`:
-    `PaymentRequired` 402 `plan_required` (fine-tuning, and the resumable uploads and
-    synthetic batches that feed it, need a Pro or Enterprise plan) and
-    `credits_exhausted` (an enforced workspace has used its credits, which also refuses
-    predictions); `Unauthorized` 403 `fine_tuning_unavailable` (fine-tuning is not
-    turned on for the project); `CapacityExceeded` 429 `run_limit_reached` (the project
-    has as many runs queued or running as it may), `quota_exceeded` (the project's
-    training data would pass its quota) and `snapshot_quota_exceeded`. Those three 429s
-    carry `limit` and `actual`, are of class `caller` and lift only when the caller
-    ends a run or deletes data; a 429 `rate_limited` is of class `capacity`, passes on
-    its own and carries `Retry-After`. A run's create is refused with `Conflict` 409
-    `run_active` (another run of the fine-tune is still queued or running) or
-    `base_mismatch` (the fine-tune's versions train from another base), and with
-    `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the base).
+    `PaymentRequired` 402 `plan_required` (fine-tuning, and the training store's
+    uploads and synthetic batches that feed it, need a Pro or Enterprise plan; a
+    context's upload needs no plan) and `credits_exhausted` (an enforced workspace has
+    used its credits, which also refuses predictions); `Unauthorized` 403
+    `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
+    `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
+    running as it may). No upload, context or snapshot is refused for a quota: a
+    project keeps as many as it likes. That 429 carries `limit` and `actual`, is of
+    class `caller` and lifts only when the caller ends a run; a 429 `rate_limited` is
+    of class `capacity`, passes on its own and carries `Retry-After`. A run's create is
+    refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
+    queued or running) or `base_mismatch` (the fine-tune's versions train from another
+    base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
+    base).
     """
 
     ValidationError = "ValidationError"
@@ -618,13 +619,71 @@ class Manifest(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Usage(Payload):
-    """The Usage schema.
+class PricedContexts(Payload):
+    """The PricedContexts schema.
 
-    what a call is billed: its scored rows, and past the large-context line
-    (`large_context_cells` in the price book) the GPU seconds of its own execution.
+    the contexts a call's queries read: `count` contexts of `read` rows each (R', the
+    context's `read`), as many as the engine encoded for the call (the context's
+    `contexts`) or one they share, `paid` of them charged in this call (0 for a
+    predictor revision's context its first call paid for), and the `queries` that read
+    them
+    """
+
+    read: int
+    count: int
+    paid: int
+    queries: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("read", "read", True, _integer),
+        Field("count", "count", True, _integer),
+        Field("paid", "paid", True, _integer),
+        Field("queries", "queries", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PricedModel(Payload):
+    """The PricedModel schema.
+
+    one model of a call as its price reads it, its price book key and its members
+    (estimators times codes)
+    """
+
+    model: str
+    members: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("model", "model", True, _text),
+        Field("members", "members", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PriceBookVersion(Payload):
+    """The price book versions a price was computed in, its rates' and its models'."""
+
+    rates: int
+    models: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("rates", "rates", True, _integer),
+        Field("models", "models", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Usage(Payload):
+    """What a call is billed.
+
     `calls` is the model calls the engine made to answer it, its result's
-    `timing.calls`
+    `timing.calls`. Where the call price meters the workspace, a call is billed its
+    price, the context charge and the query charge, shown with what they were computed
+    from: each size of context its queries read (`contexts`, R' each), F (`width`), Q
+    (`queries`), its precision, each model's members and the price books' versions.
+    Elsewhere it is billed its scored rows, and past the large-context line
+    (`large_context_cells` in the price book) the GPU seconds of its own execution
+    (`gpu_seconds`)
     """
 
     rows: int
@@ -632,6 +691,14 @@ class Usage(Payload):
     usd: float
     calls: int | None = None
     gpu_seconds: float | None = None
+    context_credits: float | None = None
+    query_credits: float | None = None
+    contexts: tuple[PricedContexts, ...] | None = None
+    width: int | None = None
+    queries: int | None = None
+    precision: Precision | None = None
+    models: tuple[PricedModel, ...] | None = None
+    price_book: PriceBookVersion | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("calls", "calls", False, _integer),
@@ -639,6 +706,14 @@ class Usage(Payload):
         Field("credits", "credits", True, _number),
         Field("usd", "usd", True, _number),
         Field("gpu_seconds", "gpu_seconds", False, _union(_number, _null)),
+        Field("context_credits", "context_credits", False, _number),
+        Field("query_credits", "query_credits", False, _number),
+        Field("contexts", "contexts", False, _items(_record(PricedContexts))),
+        Field("width", "width", False, _integer),
+        Field("queries", "queries", False, _integer),
+        Field("precision", "precision", False, _decode_Precision),
+        Field("models", "models", False, _items(_record(PricedModel))),
+        Field("price_book", "price_book", False, _record(PriceBookVersion)),
     )
 
 
@@ -810,6 +885,7 @@ class ContextInfo(Payload):
     how: ReadHow | None = None
     why: ReadWhy | None = None
     contexts: int | None = None
+    width: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("source", "source", True, _decode_ContextKind),
@@ -825,6 +901,7 @@ class ContextInfo(Payload):
         Field("how", "how", False, _decode_ReadHow),
         Field("why", "why", False, _decode_ReadWhy),
         Field("contexts", "contexts", False, _integer),
+        Field("width", "width", False, _integer),
     )
 
 
@@ -2746,6 +2823,33 @@ class RunUsage(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class FineTuneEstimate(Payload):
+    """The FineTuneEstimate schema.
+
+    what a fine-tune is estimated to cost: rate x (compile_seconds + steps x
+    step_seconds), the rate the price book's training rate
+    """
+
+    credits: float
+    usd: float
+    steps: int
+    compile_seconds: float
+    step_seconds: float
+    rate: float
+    price_book: PriceBookVersion
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("credits", "credits", True, _number),
+        Field("usd", "usd", True, _number),
+        Field("steps", "steps", True, _integer),
+        Field("compile_seconds", "compile_seconds", True, _number),
+        Field("step_seconds", "step_seconds", True, _number),
+        Field("rate", "rate", True, _number),
+        Field("price_book", "price_book", True, _record(PriceBookVersion)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunReportMetrics(Payload):
     """The RunReportMetrics schema.
 
@@ -2873,6 +2977,7 @@ class Run(Payload):
     architecture: tuple[RunResolvedArchitectureChange, ...] | None = None
     warnings: tuple[RunWarning, ...] | None = None
     usage: RunUsage | None = None
+    estimate: FineTuneEstimate | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("origin", "origin", True, _record(Origin)),
@@ -2911,6 +3016,7 @@ class Run(Payload):
         Field("created", "created", True, _number),
         Field("updated", "updated", True, _number),
         Field("usage", "usage", False, _union(_record(RunUsage), _null)),
+        Field("estimate", "estimate", False, _union(_record(FineTuneEstimate), _null)),
         Field("published", "published", True, _union(_record(RunPublished), _null)),
     )
 
@@ -2964,6 +3070,17 @@ class RunEvaluationRequest(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RunEstimate(Payload):
+    """A dry run's answer, what the run would cost."""
+
+    estimate: FineTuneEstimate | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("estimate", "estimate", True, _union(_record(FineTuneEstimate), _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunReply(Payload):
     """The RunReply schema."""
 
@@ -2971,14 +3088,14 @@ class RunReply(Payload):
     project: Name
     request_id: str
     resource: Resource
-    result: Run
+    result: Run | RunEstimate
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
         Field("project", "project", True, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
-        Field("result", "result", True, _record(Run)),
+        Field("result", "result", True, _union(_record(Run), _record(RunEstimate))),
     )
 
 
@@ -3029,6 +3146,7 @@ class RunCreate(Payload):
     base: ModelField
     method: RunMethod
     data: tuple[RunDataItem, ...] | None = None
+    dry_run: bool | None = None
     target: str | None = None
     plan: RunPlan | RunCurriculumPlan | None = None
     phases: tuple[RunPhase, ...] | None = None
@@ -3042,6 +3160,7 @@ class RunCreate(Payload):
         Field("name", "name", True, _decode_Name),
         Field("base", "base", True, _decode_ModelField),
         Field("data", "data", False, _items(_decode_RunDataItem)),
+        Field("dry_run", "dry_run", False, _boolean),
         Field("target", "target", False, _text),
         Field("method", "method", True, _record(RunMethod)),
         Field(
@@ -3381,14 +3500,14 @@ class SnapshotCreate(Payload):
 
     name: Name
     bytes: int
-    format: Literal["parquet"] = "parquet"
+    format: Literal["parquet", "csv", "arrow"]
     metadata: SnapshotMetadata
     tags: tuple[RunTag, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("name", "name", True, _decode_Name),
         Field("bytes", "bytes", True, _integer),
-        Field("format", "format", True, _literal("parquet")),
+        Field("format", "format", True, _literal("parquet", "csv", "arrow")),
         Field("metadata", "metadata", True, _record(SnapshotMetadata)),
         Field("tags", "tags", False, _items(_decode_RunTag)),
     )
@@ -5064,12 +5183,14 @@ class Principal(Payload):
 class UploadLimits(Payload):
     """The UploadLimits schema.
 
-    the sizes this service takes data in, for a client to size its requests by instead
-    of copying them: one streamed snapshot (`snapshots.create` with an Arrow body,
-    `?name=`) holds at most `snapshot_rows` rows and `snapshot_bytes` bytes; a
-    resumable upload at most `upload_rows` rows and `upload_bytes` bytes, or
-    `csv_bytes` for a CSV, sent in chunks of `chunk_bytes` unless the upload names its
-    own; a JSON request body holds at most `request_bytes`
+    the sizes this service takes data in, from the serving policy, for a client to pick
+    a table's route by instead of copying them: a table of up to `snapshot_bytes` goes
+    in one request (a call's own context, a streamed snapshot, `snapshots.create` with
+    an Arrow body and `?name=`, or a context's upload in one `PUT`); a larger one is a
+    resumable upload of up to `upload_bytes` (`csv_bytes` for a CSV, the same), sent in
+    chunks of `chunk_bytes` unless the upload names its own. A table holds at most
+    `upload_rows` rows (`snapshot_rows` the same); a JSON request body at most
+    `request_bytes`. No quota bounds what a project keeps
     """
 
     snapshot_bytes: int
@@ -7261,11 +7382,14 @@ class LargeContext(Payload):
 class Estimate(Payload):
     """The Estimate schema.
 
-    what a call or a run would cost from the live price book: model calls, scored rows,
-    credits (1 credit is $0.001) and dollars. `calls` is the model calls the queries of
-    each call decode in, as the engine's worker splits them by its shape buckets (the
-    engine's `gf_engine.hosting.estimate_calls`); no model bounds the queries of a
-    call, and an answered call's `timing.calls` says what it took
+    what a call or a run would cost from the project's price book: model calls, scored
+    rows, credits (1 credit is $0.001) and dollars. Where the call price meters the
+    workspace, also a call's context and query charges with what they were computed
+    from, as its answer's `usage` will show them; elsewhere, past the large-context
+    line, `large_context`. `calls` is the model calls the queries of each call decode
+    in, as the engine's worker splits them by its shape buckets (the engine's
+    `gf_engine.hosting.estimate_calls`); no model bounds the queries of a call, and an
+    answered call's `timing.calls` says what it took
     """
 
     calls: int
@@ -7273,6 +7397,14 @@ class Estimate(Payload):
     credits: float
     usd: float
     large_context: LargeContext | None = None
+    context_credits: float | None = None
+    query_credits: float | None = None
+    contexts: tuple[PricedContexts, ...] | None = None
+    width: int | None = None
+    queries: int | None = None
+    precision: Precision | None = None
+    models: tuple[PricedModel, ...] | None = None
+    price_book: PriceBookVersion | None = None
     warnings: tuple[str, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
@@ -7281,6 +7413,14 @@ class Estimate(Payload):
         Field("credits", "credits", True, _number),
         Field("usd", "usd", True, _number),
         Field("large_context", "large_context", False, _record(LargeContext)),
+        Field("context_credits", "context_credits", False, _number),
+        Field("query_credits", "query_credits", False, _number),
+        Field("contexts", "contexts", False, _items(_record(PricedContexts))),
+        Field("width", "width", False, _integer),
+        Field("queries", "queries", False, _integer),
+        Field("precision", "precision", False, _decode_Precision),
+        Field("models", "models", False, _items(_record(PricedModel))),
+        Field("price_book", "price_book", False, _record(PriceBookVersion)),
         Field("warnings", "warnings", False, _items(_text)),
     )
 
@@ -7395,11 +7535,13 @@ class ContextUploadTarget(Payload):
     version: int
     url: str | None
     chunk_bytes: int
+    route: Literal["single", "resumable"] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("version", "version", True, _integer),
         Field("url", "url", True, _union(_text, _null)),
         Field("chunk_bytes", "chunk_bytes", True, _integer),
+        Field("route", "route", False, _literal("single", "resumable")),
     )
 
 
@@ -7760,8 +7902,8 @@ class BatchContextQueries(Payload):
 class BatchCreate(Payload):
     """`queries` is the table of queries, as `predict` takes them, one a row.
 
-    `key` is its column of query ids, unique and never empty, which the results are
-    keyed and ordered by; left out, each query's row number, as `row`. `env` is the
+    `key` is its column of query ids, unique and never empty, which each row of the
+    results carries; left out, each query's row number, as `row`. `env` is the
     environment whose revision scores it.
     """
 
@@ -7938,9 +8080,9 @@ class Batch(Payload):
     errors: tuple[BatchChunkError, ...]
     error: Error | None
     results: tuple[BatchPart, ...]
-    created: str
-    finished: str | None
-    expires: str | None
+    created: float
+    finished: float | None
+    expires: float | None
     origin: Origin | None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
@@ -7968,9 +8110,9 @@ class Batch(Payload):
         Field("errors", "errors", True, _items(_record(BatchChunkError))),
         Field("error", "error", True, _union(_record(Error), _null)),
         Field("results", "results", True, _items(_record(BatchPart))),
-        Field("created", "created", True, _text),
-        Field("finished", "finished", True, _union(_text, _null)),
-        Field("expires", "expires", True, _union(_text, _null)),
+        Field("created", "created", True, _number),
+        Field("finished", "finished", True, _union(_number, _null)),
+        Field("expires", "expires", True, _union(_number, _null)),
         Field("origin", "origin", True, _union(_record(Origin), _null)),
     )
 
@@ -8863,7 +9005,10 @@ class EstimateQuery(Payload):
     queries: int
     task: Task | None = None
     inputs: int | None = None
+    timestamps: int | None = None
     precision: Precision | None = None
+    shared: bool | None = None
+    keys: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
@@ -8871,7 +9016,25 @@ class EstimateQuery(Payload):
         Field("context_rows", "context_rows", True, _integer),
         Field("queries", "queries", True, _integer),
         Field("inputs", "inputs", False, _integer),
+        Field("timestamps", "timestamps", False, _integer),
         Field("precision", "precision", False, _decode_Precision),
+        Field("shared", "shared", False, _boolean),
+        Field("keys", "keys", False, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class FineTuneEstimateQuery(Payload):
+    """The FineTuneEstimateQuery schema."""
+
+    model: ModelField
+    steps: int
+    task: Task | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("model", "model", True, _decode_ModelField),
+        Field("task", "task", False, _decode_Task),
+        Field("steps", "steps", True, _integer),
     )
 
 
@@ -9398,14 +9561,19 @@ class EstimateReply(Payload):
     project: Name
     request_id: str
     resource: Resource
-    result: Estimate
+    result: Estimate | FineTuneEstimate
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
         Field("project", "project", True, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
-        Field("result", "result", True, _record(Estimate)),
+        Field(
+            "result",
+            "result",
+            True,
+            _union(_record(Estimate), _record(FineTuneEstimate)),
+        ),
     )
 
 
@@ -9607,14 +9775,19 @@ class EstimateQueryRequest(Payload):
     project: Name
     request_id: str
     resource: Resource
-    payload: EstimateQuery
+    payload: EstimateQuery | FineTuneEstimateQuery
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
         Field("project", "project", True, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
-        Field("payload", "payload", True, _record(EstimateQuery)),
+        Field(
+            "payload",
+            "payload",
+            True,
+            _union(_record(EstimateQuery), _record(FineTuneEstimateQuery)),
+        ),
     )
 
 

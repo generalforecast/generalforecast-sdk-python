@@ -143,6 +143,15 @@ API (`live=True` with `columns=`, then `append` and `label`). Uploads add a
 version only when the rows changed, so a CI re-run is a no-op. Any reference
 can pin a version: `"adult@2"`.
 
+An upload takes a table of up to 64 GiB: a Parquet or Arrow file goes up as
+it is, and a CSV, a frame or an iterator of record batches is written to
+Parquet a batch at a time, so none is held whole. The service picks the
+route by size, one request or resumable chunks, and a chunk that fails is
+sent again from the bytes the service holds. An upload of a file keeps its
+session in `.<file>.gf-upload` beside it, so `gf contexts upload NAME FILE`
+run again after a crash goes on from where it stopped, and shows how far it
+is as it goes.
+
 ## Models and estimators
 
 `gf.models.predict(model, context=..., queries=..., target=...)` sends the

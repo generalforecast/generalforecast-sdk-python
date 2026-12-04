@@ -1,12 +1,6 @@
 {
   "repository": "generalforecast/gfi",
   "path": "gf/api/openapi.yaml",
-  "commit": "88bcc458139e379adb31f42ebb57d33a65501b8a",
-  "merge": [
-    {
-      "commit": "008f09321fd997a484fc892dcdf190230f1bc9b9",
-      "base": "fd572d3218b98c17ce8fc29b77c7fd56d59d3431"
-    }
-  ],
-  "sha256": "05a3195a4f7e0c44535c10a5866e83acc5a8365252c7b1c1cd4e894c90a71942"
+  "commit": "c43e3c60f4c32299de472c6dc8a8e460fe5daab6",
+  "sha256": "f6c64886f465b2283b6fd9a0bb4cb9a0f48e72fd1b6b8b43a6c2e2ec1c2b2515"
 }

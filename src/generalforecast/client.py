@@ -134,7 +134,9 @@ class _Base:
         self._line: Progress = _Line(
             _origin.interactive() if progress is None else progress
         )
-        self._state = _ops.State()
+        self._state = _ops.State(
+            where=lambda: f"{self._connection.url} {self._connection.project or ''}"
+        )
         self._sleep: Callable[[float], Any] = time.sleep
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:

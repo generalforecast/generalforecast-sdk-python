@@ -171,10 +171,12 @@ def parameter_problems(op: Operation, where: str, values: dict[str, str]) -> lis
 def media_problems(op: Operation, content_type: str, body: bytes) -> list[str]:
     """How a request's body and its Content-Type depart from what the route takes."""
     request = op.body.get("requestBody")
-    if not body:
+    kind = content_type.split(";")[0].strip()
+    if not body and not (kind and kind in op.media()):
+        # A body of no bytes, sent as a type the route takes, is a body: an
+        # upload's chunk of none asks what is held.
         required = request is not None and _resolved(request).get("required")
         return ["the route requires a body"] if required else []
-    kind = content_type.split(";")[0].strip()
     if kind not in op.media():
         return [f"the route takes {', '.join(op.media()) or 'no body'}, not `{kind}`"]
     return []

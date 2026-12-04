@@ -3649,9 +3649,12 @@ paths:
         context's version, and the reply is the batch at once, `202`, with
         its `Location`. The hosted plane splits the queries into chunks of
         about a minute of GPU time each, sends them through the pool behind
-        interactive calls, sends again a chunk that failed in passing, and
-        meters each answered chunk as a call. Once every chunk is answered,
-        the batch is `done` and its `results` are Parquet parts ordered by
+        interactive calls, each with a deadline a fifth of a call's, and
+        meters each answered chunk once, as a call. A chunk the pool turns
+        away while it is busy waits as long as the pool says, without
+        counting against the batch; one the pool fails is sent again up to
+        5 times. Once every chunk is answered, the batch is `done` and its
+        `results` are Parquet parts in the queries' order, each row with its
         `key`, the queries' id column (each query's row number when left
         out), downloaded from each part's `url` with the same key. The same
         request id again answers the batch it made. A batch and its results
@@ -3704,7 +3707,7 @@ paths:
                       errors: []
                       error: null
                       results: []
-                      created: "2026-12-04T09:14:00Z"
+                      created: 1796375640
                       finished: null
                       expires: null
                       origin: {surface: cli, notebook: null, client: generalforecast/1.4.0, by: maya@acme.com}
@@ -3751,7 +3754,8 @@ paths:
         `failed` or `cancelled`. `progress` counts the chunks answered and in
         flight, and the rows answered, those of chunks in flight as the pool
         reports them. `cost` is what the answered chunks were metered.
-        `errors` are the latest chunk failures, each with the tries it took;
+        `errors` are the latest chunk failures, each with how often the pool
+        failed it; a chunk the pool turned away while busy has not failed.
         `error` says why a failed batch failed. `results` are its Parquet
         parts once it is `done`.
       parameters:
@@ -3785,13 +3789,13 @@ paths:
                         rows: {done: 250000, total: 250000}
                       cost: {credits: 500.0, usd: 0.5}
                       errors:
-                      - {chunk: 12, rows: 8192, attempts: 1, code: Unavailable, message: "hosted inference is starting; retry shortly", reason: provider_unavailable}
+                      - {chunk: 12, rows: 8192, attempts: 1, code: Internal, message: "the worker crashed", reason: internal_error}
                       error: null
                       results:
                       - {part: 0, rows: 250000, bytes: 6815744, url: /v1/projects/acme/predictors/card-pricing/batches/batch-5d0c4a1e9b7f3a2c8e6d4b1a/results/0}
-                      created: "2026-12-04T09:14:00Z"
-                      finished: "2026-12-04T09:31:00Z"
-                      expires: "2026-12-11T09:31:00Z"
+                      created: 1796375640
+                      finished: 1796376660
+                      expires: 1796981460
                       origin: {surface: cli, notebook: null, client: generalforecast/1.4.0, by: maya@acme.com}
         "404":
           description: no such batch of the predictor, or it expired
@@ -3855,9 +3859,9 @@ paths:
                       errors: []
                       error: null
                       results: []
-                      created: "2026-12-04T09:14:00Z"
-                      finished: "2026-12-04T09:20:00Z"
-                      expires: "2026-12-11T09:20:00Z"
+                      created: 1796375640
+                      finished: 1796376000
+                      expires: 1796980800
                       origin: null
         "404":
           description: no such batch of the predictor, or it expired
@@ -3871,10 +3875,10 @@ paths:
       tags: [hosted]
       summary: one Parquet part of a done batch's answers
       description: |
-        Its rows ordered by the batch's `key`, which is its first column,
-        then the answer's columns as an Arrow prediction answer has them:
-        `label` and `p_<class>` for a classifier, `value` and `q_<level>`
-        for a regressor. Sent as it is read.
+        Its rows in the queries' order, each with the batch's `key`, its
+        first column, then the answer's columns as an Arrow prediction
+        answer has them: `label` and `p_<class>` for a classifier, `value`
+        and `q_<level>` for a regressor. Sent as it is read.
       parameters:
       - $ref: "#/components/parameters/project"
       - $ref: "#/components/parameters/predictor"
@@ -3926,9 +3930,24 @@ paths:
                   request_id: r-e6b6d9f422b20f239389a868d23e548d
                   resource: {kind: estimate, name: estimate}
                   payload: {model: tabpfn-3.5, task: classification, context_rows: 412000, queries: 412000, inputs: 48}
+              call_price:
+                summary: a predictor's calls grouped by key, where the call price meters the workspace
+                value:
+                  api_version: gf/v1
+                  project: acme
+                  request_id: r-9a41c7e2d05b4f6e8c3a1b7d9e2f4a60
+                  resource: {kind: estimate, name: estimate}
+                  payload: {model: mitra-2, task: classification, context_rows: 50000, queries: 100000, inputs: 20, keys: 5000}
+              fine_tune:
+                value:
+                  api_version: gf/v1
+                  project: acme
+                  request_id: r-5c0e8f2a7b9d41e3a6f0c2d4e6b8a1c3
+                  resource: {kind: estimate, name: estimate}
+                  payload: {model: tabicl-v2, task: classification, steps: 200}
       responses:
         "200":
-          description: "calls, rows, credits and dollars"
+          description: "calls, rows, credits and dollars, with a call's charges where the call price meters the workspace; or a fine-tune's estimate"
           content:
             application/json:
               schema:
@@ -3960,6 +3979,34 @@ paths:
                       large_context: {gpu_seconds: 300.0, credits: 600.0, usd: 0.6}
                       warnings:
                       - "tabpfn-3.5 was trained on up to 10,000 rows; quality past that is untested"
+                call_price:
+                  value:
+                    api_version: gf/v1
+                    project: acme
+                    request_id: r-9a41c7e2d05b4f6e8c3a1b7d9e2f4a60
+                    resource: {kind: estimate, name: estimate}
+                    result:
+                      calls: 4
+                      rows: 100000
+                      credits: 2764.511
+                      usd: 2.764511
+                      context_credits: 2564.511
+                      query_credits: 200.0
+                      contexts: [{read: 1024, count: 5000, paid: 5000, queries: 100000}]
+                      width: 20
+                      queries: 100000
+                      precision: fast
+                      models: [{model: mitra-2, members: 1}]
+                      price_book: {rates: 0, models: "2026-12-04"}
+                      warnings:
+                      - "mitra-2 was trained on up to 5,120 rows; quality past that is untested"
+                fine_tune:
+                  value:
+                    api_version: gf/v1
+                    project: acme
+                    request_id: r-5c0e8f2a7b9d41e3a6f0c2d4e6b8a1c3
+                    resource: {kind: estimate, name: estimate}
+                    result: {credits: 279.76, usd: 0.27976, steps: 200, compile_seconds: 50.6, step_seconds: 0.4464, rate: 2.0, price_book: {rates: 0, models: "2026-12-04"}}
   /v1/projects/{project}/sources:
     get:
       operationId: sources.list
@@ -5156,16 +5203,20 @@ paths:
         adds; `uploaded`, `synthetic` and any
         tag starting `synthetic-` are refused in `tags` with 422.
 
-        A JSON payload opens a resumable upload of a Parquet table of up to
-        8 GiB, with its size and training metadata. `url` is a resumable
-        session to `PUT` the bytes to, in `chunk_bytes` chunks with
-        `Content-Range`; a plane without object storage answers `url: null`
-        and takes the same chunks at `snapshots.bytes`. Once every declared
-        byte is stored, the plane
-        verifies the upload on its own: it reads the Parquet footer, checks
-        the named columns exist and hashes the rows, and the snapshot
-        becomes `ready`, or `rejected` with an `error`. An upload left open
-        for a day expires.
+        A JSON payload opens a resumable upload of a Parquet table, a CSV
+        file or an Arrow file or stream of up to 64 GiB (the serving
+        policy's `upload.bytes`), with its size and training metadata. No
+        quota bounds what a project keeps. `url` is a resumable session to
+        `PUT` the bytes to, in `chunk_bytes` chunks with `Content-Range`, one
+        `PUT` for an upload of up to 32 MiB; a chunk sent again after a
+        dropped connection is taken as the first time, and the session's
+        `Range` says where to go on from. A plane without object storage
+        answers `url: null` and takes the same chunks at `snapshots.bytes`.
+        Once every declared byte is stored, the plane verifies the upload on
+        its own: it reads a CSV or Arrow upload into Parquet a block at a
+        time, reads the Parquet footer, checks the named columns exist and
+        hashes the rows, and the snapshot becomes `ready`, or `rejected`
+        with an `error`. An upload left open for a day expires.
 
         An Arrow IPC stream body is a table of at most 32 MiB, any
         request's bound, `ready` at once; its rows are bounded by its bytes
@@ -5298,7 +5349,7 @@ paths:
                       expires: null
                       created: 1761200000.0
         '402':
-          description: the workspace's plan takes no resumable upload or synthetic batch (the Free plan), or its credits are used
+          description: the workspace's plan does not include fine-tuning, whose training data and synthetic batches these are (the Free plan), or its credits are used
           content:
             application/json:
               schema:
@@ -5315,7 +5366,7 @@ paths:
                       name: credit-2026-01
                     error:
                       code: PaymentRequired
-                      message: the Free plan takes tables of up to 100,000 rows and 256 MiB and does not include fine-tuning; upgrade to Pro to send larger tables and fine-tune models
+                      message: the Free plan does not include fine-tuning; upgrade to Pro to fine-tune models
                       reason: plan_required
         '409':
           description: the name is another table's; a name is never reused
@@ -5563,7 +5614,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/SyntheticBatchCreatedReply'
         '402':
-          description: the workspace's plan takes no resumable upload or synthetic batch (the Free plan), or its credits are used
+          description: the workspace's plan does not include fine-tuning, whose training data and synthetic batches these are (the Free plan), or its credits are used
           content:
             application/json:
               schema:
@@ -5580,7 +5631,7 @@ paths:
                       name: credit-warmup
                     error:
                       code: PaymentRequired
-                      message: the Free plan takes tables of up to 100,000 rows and 256 MiB and does not include fine-tuning; upgrade to Pro to send larger tables and fine-tune models
+                      message: the Free plan does not include fine-tuning; upgrade to Pro to fine-tune models
                       reason: plan_required
         '409':
           description: the batch exists with another payload, or one of its table names is taken
@@ -5942,7 +5993,7 @@ paths:
                     resource: {kind: snapshot, name: credit-2026-01}
                     result: {name: credit-2026-01, received: 8388608, bytes: 52428800}
         "402":
-          description: the workspace's plan takes no resumable upload or synthetic batch (the Free plan), or its credits are used
+          description: the workspace's plan does not include fine-tuning, whose training data and synthetic batches these are (the Free plan), or its credits are used
           content:
             application/json:
               schema:
@@ -5959,7 +6010,7 @@ paths:
                       name: credit-2026-01
                     error:
                       code: PaymentRequired
-                      message: the Free plan takes tables of up to 100,000 rows and 256 MiB and does not include fine-tuning; upgrade to Pro to send larger tables and fine-tune models
+                      message: the Free plan does not include fine-tuning; upgrade to Pro to fine-tune models
                       reason: plan_required
   /v1/projects/{project}/runs:
     get:
@@ -7095,7 +7146,7 @@ paths:
                         - {name: sso:write, description: Reserved; SSO changes need an account admin, enforced: false, key_grantable: false, roles: [admin]}
                       bootstrap: consumed
                       trains: true
-                      limits: {snapshot_bytes: 33554432, snapshot_rows: 10000000, upload_bytes: 8589934592, upload_rows: 10000000, csv_bytes: 268435456, chunk_bytes: 8388608, request_bytes: 1048576}
+                      limits: {snapshot_bytes: 33554432, snapshot_rows: 10000000, upload_bytes: 68719476736, upload_rows: 10000000, csv_bytes: 68719476736, chunk_bytes: 8388608, request_bytes: 1048576}
                       key: {id: key-0f1e2d3c4b5a69788796, name: cli-tejas-mbp, project: acme, expires_at: 1769076000.0}
                       email: tejas@example.com
                       machine: tejas-mbp
@@ -8736,17 +8787,17 @@ components:
         service and client folds codes by.
 
         Hosted fine-tuning's gates, with their `reason`:
-        `PaymentRequired` 402 `plan_required` (fine-tuning, and the resumable
-        uploads and synthetic batches that feed it, need a Pro or Enterprise
-        plan) and `credits_exhausted` (an enforced workspace has
+        `PaymentRequired` 402 `plan_required` (fine-tuning, and the training
+        store's uploads and synthetic batches that feed it, need a Pro or
+        Enterprise plan; a context's upload needs no plan) and `credits_exhausted` (an enforced workspace has
         used its credits, which also refuses predictions);
         `Unauthorized` 403 `fine_tuning_unavailable` (fine-tuning is not
         turned on for the project);
         `CapacityExceeded` 429 `run_limit_reached` (the project has as many
-        runs queued or running as it may), `quota_exceeded` (the project's
-        training data would pass its quota) and `snapshot_quota_exceeded`.
-        Those three 429s carry `limit` and `actual`, are of class `caller`
-        and lift only when the caller ends a run or deletes data; a 429
+        runs queued or running as it may). No upload, context or snapshot is
+        refused for a quota: a project keeps as many as it likes. That 429
+        carries `limit` and `actual`, is of class `caller`
+        and lifts only when the caller ends a run; a 429
         `rate_limited` is of class `capacity`, passes on its own and carries
         `Retry-After`.
         A run's create is refused with `Conflict` 409 `run_active` (another
@@ -8792,6 +8843,7 @@ components:
         SnapshotHeld: {code: Conflict, status: 409, class: caller, meaning: "a revision or run still holds the snapshot"}
         SourceIdentityMissing: {code: Conflict, status: 409, class: caller, meaning: "the project has no source identity yet"}
         ProgramsIncomplete: {code: Conflict, status: 409, class: caller, meaning: "the release's programs are not all built"}
+        ProgramsMirrorConflict: {code: Conflict, status: 409, class: caller, meaning: "a release's programs mirror holds other bytes than the release"}
         BackupIntegrityError: {code: Conflict, status: 409, class: caller, meaning: "the backup failed its integrity check"}
         InvalidRequest: {code: ValidationError, status: [400, 505], class: caller, meaning: "the HTTP request is malformed"}
         RequestLineTooLong: {code: ValidationError, status: 414, class: caller, meaning: "the request line is too long"}
@@ -9092,10 +9144,15 @@ components:
     Usage:
       type: object
       description: |
-        what a call is billed: its scored rows, and past the large-context
-        line (`large_context_cells` in the price book) the GPU seconds of its
-        own execution. `calls` is the model calls the engine made to answer
-        it, its result's `timing.calls`
+        what a call is billed. `calls` is the model calls the engine made to
+        answer it, its result's `timing.calls`. Where the call price meters
+        the workspace, a call is billed its price, the context charge and
+        the query charge, shown with what they were computed from: each
+        size of context its queries read (`contexts`, R' each), F
+        (`width`), Q (`queries`), its precision, each model's members and
+        the price books' versions. Elsewhere it is billed its scored rows,
+        and past the large-context line (`large_context_cells` in the price
+        book) the GPU seconds of its own execution (`gpu_seconds`)
       required: [rows, credits, usd]
       additionalProperties: false
       properties:
@@ -9104,6 +9161,52 @@ components:
         credits: {type: number, minimum: 0}
         usd: {type: number, minimum: 0}
         gpu_seconds: {type: [number, "null"], minimum: 0}
+        context_credits: {type: number, minimum: 0}
+        query_credits: {type: number, minimum: 0}
+        contexts:
+          type: array
+          items: {$ref: "#/components/schemas/PricedContexts"}
+        width: {type: integer, minimum: 0}
+        queries: {type: integer, minimum: 0}
+        precision: {$ref: "#/components/schemas/Precision"}
+        models:
+          type: array
+          items: {$ref: "#/components/schemas/PricedModel"}
+        price_book: {$ref: "#/components/schemas/PriceBookVersion"}
+
+    PricedContexts:
+      type: object
+      description: |
+        the contexts a call's queries read: `count` contexts of `read` rows
+        each (R', the context's `read`), as many as the engine encoded for
+        the call (the context's `contexts`) or one they share, `paid` of
+        them charged in this call (0 for a predictor revision's context its
+        first call paid for), and the `queries` that read them
+      required: [read, count, paid, queries]
+      additionalProperties: false
+      properties:
+        read: {type: integer, minimum: 0}
+        count: {type: integer, minimum: 0}
+        paid: {type: integer, minimum: 0}
+        queries: {type: integer, minimum: 0}
+
+    PricedModel:
+      type: object
+      description: one model of a call as its price reads it, its price book key and its members (estimators times codes)
+      required: [model, members]
+      additionalProperties: false
+      properties:
+        model: {type: string}
+        members: {type: integer, minimum: 1}
+
+    PriceBookVersion:
+      type: object
+      description: the price book versions a price was computed in, its rates' and its models'
+      required: [rates, models]
+      additionalProperties: false
+      properties:
+        rates: {type: integer, minimum: 0}
+        models: {type: string}
 
     Timing:
       type: object
@@ -9264,6 +9367,7 @@ components:
             share, one a `selection.group_by` key, one a query reading its
             nearest rows, or one a forecast series; each once however many
             queries read it, and none the device held already
+        width: {type: integer, minimum: 0, description: "the context's encoder width in model features (F), a timestamp counting as 5; with `read` and `contexts`, what a plane prices the call by"}
 
     Reading:
       type: object
@@ -10619,6 +10723,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/RunUsage'
           - type: 'null'
+        estimate:
+          description: what its plan's steps are estimated to cost; null for a base the price book has no fine-tune price for
+          anyOf:
+          - $ref: '#/components/schemas/FineTuneEstimate'
+          - type: 'null'
         published:
           description: the version the run published, once it has; null until then, and for a run that
             ends without publishing
@@ -11137,7 +11246,20 @@ components:
         - result
         properties:
           result:
-            $ref: '#/components/schemas/Run'
+            oneOf:
+            - $ref: '#/components/schemas/Run'
+            - $ref: '#/components/schemas/RunEstimate'
+    RunEstimate:
+      type: object
+      description: a dry run's answer, what the run would cost
+      required:
+      - estimate
+      additionalProperties: false
+      properties:
+        estimate:
+          anyOf:
+          - $ref: '#/components/schemas/FineTuneEstimate'
+          - type: 'null'
     RunList:
       type: object
       required:
@@ -11216,6 +11338,9 @@ components:
             Never sent with `phases`.
           items:
             $ref: '#/components/schemas/RunDataItem'
+        dry_run:
+          type: boolean
+          description: check and price the run without starting it; the answer is its `estimate`
         target:
           type: string
           minLength: 1
@@ -11554,10 +11679,10 @@ components:
         bytes:
           type: integer
           minimum: 1
-          maximum: 8589934592
+          maximum: 68719476736
         format:
           type: string
-          const: parquet
+          enum: [parquet, csv, arrow]
         metadata:
           $ref: '#/components/schemas/SnapshotMetadata'
         tags:
@@ -12744,14 +12869,16 @@ components:
     UploadLimits:
       type: object
       description: |
-        the sizes this service takes data in, for a client to size its
-        requests by instead of copying them: one streamed snapshot
-        (`snapshots.create` with an Arrow body, `?name=`) holds at most
-        `snapshot_rows` rows and `snapshot_bytes` bytes; a resumable upload
-        at most `upload_rows` rows and `upload_bytes` bytes, or
-        `csv_bytes` for a CSV, sent in chunks of `chunk_bytes` unless the
-        upload names its own; a JSON request body holds at most
-        `request_bytes`
+        the sizes this service takes data in, from the serving policy, for a
+        client to pick a table's route by instead of copying them: a table
+        of up to `snapshot_bytes` goes in one request (a call's own context,
+        a streamed snapshot, `snapshots.create` with an Arrow body and
+        `?name=`, or a context's upload in one `PUT`); a larger one is a
+        resumable upload of up to `upload_bytes` (`csv_bytes` for a CSV,
+        the same), sent in chunks of `chunk_bytes` unless the upload names
+        its own. A table holds at most `upload_rows` rows (`snapshot_rows`
+        the same); a JSON request body at most `request_bytes`. No quota
+        bounds what a project keeps
       required: [snapshot_bytes, snapshot_rows, upload_bytes, upload_rows, csv_bytes, chunk_bytes, request_bytes]
       additionalProperties: false
       properties:
@@ -13870,8 +13997,12 @@ components:
     Estimate:
       type: object
       description: |
-        what a call or a run would cost from the live price book: model
-        calls, scored rows, credits (1 credit is $0.001) and dollars. `calls`
+        what a call or a run would cost from the project's price book:
+        model calls, scored rows, credits (1 credit is $0.001) and dollars.
+        Where the call price meters the workspace, also a call's context and
+        query charges with what they were computed from, as its answer's
+        `usage` will show them; elsewhere, past the large-context line,
+        `large_context`. `calls`
         is the model calls the queries of each call decode in, as the
         engine's worker splits them by its shape buckets (the engine's
         `gf_engine.hosting.estimate_calls`); no model bounds the queries of
@@ -13885,9 +14016,37 @@ components:
         usd: {type: number}
         large_context:
           $ref: "#/components/schemas/LargeContext"
+        context_credits: {type: number}
+        query_credits: {type: number}
+        contexts:
+          type: array
+          items: {$ref: "#/components/schemas/PricedContexts"}
+        width: {type: integer, minimum: 0}
+        queries: {type: integer, minimum: 0}
+        precision: {$ref: "#/components/schemas/Precision"}
+        models:
+          type: array
+          items: {$ref: "#/components/schemas/PricedModel"}
+        price_book: {$ref: "#/components/schemas/PriceBookVersion"}
         warnings:
           type: array
           items: {type: string}
+
+    FineTuneEstimate:
+      type: object
+      description: |
+        what a fine-tune is estimated to cost: rate x (compile_seconds +
+        steps x step_seconds), the rate the price book's training rate
+      required: [credits, usd, steps, compile_seconds, step_seconds, rate, price_book]
+      additionalProperties: false
+      properties:
+        credits: {type: number}
+        usd: {type: number}
+        steps: {type: integer, minimum: 1}
+        compile_seconds: {type: number}
+        step_seconds: {type: number}
+        rate: {type: number}
+        price_book: {$ref: "#/components/schemas/PriceBookVersion"}
 
     SourceKind:
       type: string
@@ -13999,7 +14158,14 @@ components:
           - string
           - "null"
           description: "a signed URL for the chunks, or null for the `bytes` route"
-        chunk_bytes: {type: integer, minimum: 1}
+        chunk_bytes:
+          type: integer
+          minimum: 1
+          description: "the bytes of each chunk: the upload's whole size for one of up to 32 MiB, sent in one `PUT`"
+        route:
+          type: string
+          enum: [single, resumable]
+          description: "how the bytes go, by their size: one `PUT`, or resumable chunks, each sent again as it is after a dropped connection"
 
     Context:
       type: object
@@ -14342,9 +14508,9 @@ components:
       type: object
       description: |
         `queries` is the table of queries, as `predict` takes them, one a row.
-        `key` is its column of query ids, unique and never empty, which the
-        results are keyed and ordered by; left out, each query's row number,
-        as `row`. `env` is the environment whose revision scores it.
+        `key` is its column of query ids, unique and never empty, which each
+        row of the results carries; left out, each query's row number, as
+        `row`. `env` is the environment whose revision scores it.
       required: [queries]
       additionalProperties: false
       properties:
@@ -14463,9 +14629,15 @@ components:
         results:
           type: array
           items: {$ref: "#/components/schemas/BatchPart"}
-        created: {type: string, format: date-time}
-        finished: {type: [string, "null"], format: date-time}
-        expires: {type: [string, "null"], format: date-time}
+        created:
+          type: number
+          description: when the batch was created, in seconds since the epoch, as every resource's `created`
+        finished:
+          type: [number, "null"]
+          description: when it ended, in seconds since the epoch; null while it runs
+        expires:
+          type: [number, "null"]
+          description: when it and its results are removed, in seconds since the epoch; null while it runs
         origin:
           oneOf:
           - $ref: "#/components/schemas/Origin"
@@ -15257,7 +15429,29 @@ components:
           type: integer
           minimum: 1
           description: "the context's input columns; a context's cells, its rows by its inputs, place it against the large-context line. Left out, a context is taken to have 32"
+        timestamps:
+          type: integer
+          minimum: 0
+          description: "how many of the inputs are timestamps, each 5 model features"
         precision: {$ref: "#/components/schemas/Precision"}
+        shared:
+          type: boolean
+          description: "true for a predictor's context, which its calls share: past the model's cap it reads one shared core, and the first call of a revision pays its context charge"
+        keys:
+          type: integer
+          minimum: 1
+          description: "how many distinct `selection.group_by` keys the queries name: where each query reads a context of its own, each key's queries share one"
+
+    FineTuneEstimateQuery:
+      type: object
+      required: [model, steps]
+      additionalProperties: false
+      properties:
+        model:
+          $ref: "#/components/schemas/ModelField"
+        task:
+          $ref: "#/components/schemas/Task"
+        steps: {type: integer, minimum: 1}
 
     Source:
       type: object
@@ -15586,7 +15780,9 @@ components:
         required: [result]
         properties:
           result:
-            $ref: "#/components/schemas/Estimate"
+            oneOf:
+            - $ref: "#/components/schemas/Estimate"
+            - $ref: "#/components/schemas/FineTuneEstimate"
 
     SourceReply:
       allOf:
@@ -15685,7 +15881,9 @@ components:
         required: [payload]
         properties:
           payload:
-            $ref: "#/components/schemas/EstimateQuery"
+            oneOf:
+            - $ref: "#/components/schemas/EstimateQuery"
+            - $ref: "#/components/schemas/FineTuneEstimateQuery"
 
     SourceCreateRequest:
       allOf:
