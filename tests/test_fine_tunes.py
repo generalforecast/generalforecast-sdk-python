@@ -5,6 +5,7 @@ import asyncio
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 import generalforecast as gf
@@ -414,3 +415,45 @@ def test_the_async_client_fine_tunes_too(fake):
     run, events, seen, lineage = asyncio.run(go())
     assert run.state == "finished" and events[-2].kind == "published"
     assert seen == [e.kind for e in events] == [e.kind for e in lineage.events]
+
+
+def test_create_uploads_a_parquet_file_a_batch_at_a_time(fake, tmp_path, monkeypatch):
+    # A large file is never read whole, nor held as Parquet in memory: its
+    # rows go to the service as the whole table's would.
+    from generalforecast import _data
+
+    frame = credit(40)
+    frame["kind"] = pd.Categorical([["b", "a", None][i % 3] for i in range(40)])
+    frame["note"] = [None if i % 4 else f"n{i}" for i in range(40)]
+    path = tmp_path / "credit.parquet"
+    frame.to_parquet(path, row_group_size=10)
+    expected = _data.table_digest(_data.table(frame))
+
+    def whole(path):
+        raise AssertionError("the file was read whole")
+
+    monkeypatch.setattr(_data, "_from_file", whole)
+    monkeypatch.setattr(_data, "SPOOL_ROWS", 7)
+    fake.chunk_bytes = 256
+    snap = gf.snapshots.create("p", path, target="defaulted", task="classification")
+    assert snap.state == "ready" and snap.rows == 40 and snap.digest == expected
+
+
+def test_a_spooled_table_is_the_table_it_was_given(tmp_path):
+    import pyarrow.parquet as pq
+
+    from generalforecast import _data
+
+    frame = credit(25)
+    spooled = _data.spooled(frame)
+    try:
+        assert (spooled.rows, spooled.columns) == (25, 2)
+        found = pq.read_table(pa.BufferReader(bytes(spooled.body)))
+        assert found.equals(_data.normalized(_data.table(frame)))
+    finally:
+        spooled.close()
+    empty = _data.spooled(frame.iloc[:0])
+    try:
+        assert empty.rows == 0 and len(empty.body) > 0
+    finally:
+        empty.close()
