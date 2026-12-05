@@ -172,3 +172,70 @@ def test_gf_contexts_upload_shows_how_far_a_big_file_is(monkeypatch, fake, tmp_p
     assert "KiB of" in err and "%)" in err
     code, _, log = gf_cli(monkeypatch, "contexts", "upload", "accounts", str(path))
     assert code == 0 and log.count("Uploading") == 0  # unchanged: nothing sent
+
+
+def test_an_upload_waits_while_another_of_its_context_finishes(fake):
+    gf.contexts.create("accounts", data=rows(10))
+    fake.busy["accounts"] = 2
+    fake.slept.clear()
+    ctx = gf.contexts.upload("accounts", rows(20))
+    assert ctx.version == 2 and ctx.rows == 20
+    assert len(fake.calls_to("POST", r".*/contexts/accounts/versions")) == 3
+    assert fake.slept[:2] == [1.0, 2.0]
+    fake.busy["accounts"] = _ops.BUSY_TRIES
+    with pytest.raises(gf.Conflict) as error:
+        gf.contexts.upload("accounts", rows(30))
+    assert error.value.reason == "context_busy"
+
+
+def test_a_first_upload_that_lost_the_race_to_create_uploads_a_version(fake):
+    fake.raced.add("accounts")
+    ctx = gf.contexts.upload("accounts", rows(20))
+    assert ctx.state == "ready" and ctx.version == 1 and ctx.rows == 20
+    created = fake.calls_to("POST", r".*/contexts")
+    versions = fake.calls_to("POST", r".*/contexts/accounts/versions")
+    assert len(created) == 1 and len(versions) == 2
+    # An explicit create still refuses a name that is taken.
+    fake.raced.add("other")
+    with pytest.raises(gf.Conflict) as error:
+        gf.contexts.create("other", data=rows(5))
+    assert error.value.reason == "already_exists"
+
+
+def test_one_client_sends_a_contexts_versions_one_at_a_time(fake):
+    import threading
+
+    fake.chunk_bytes = 256
+    gf.contexts.create("accounts", data=rows(10))
+    with gf.Client() as shared:
+        failures = []
+
+        def upload(count: int) -> None:
+            try:
+                shared.contexts.upload("accounts", rows(count))
+            except gf.Error as error:  # pragma: no cover - the test fails on it
+                failures.append(error)
+
+        threads = [threading.Thread(target=upload, args=(100 + i,)) for i in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    assert not failures and not fake.overlaps
+    assert fake.contexts["accounts"]["versions"] == 5
+
+
+def test_an_async_client_sends_a_contexts_versions_one_at_a_time(fake):
+    import asyncio
+
+    fake.chunk_bytes = 256
+
+    async def main() -> None:
+        async with gf.AsyncClient() as shared:
+            await shared.contexts.create("accounts", data=rows(10))
+            await asyncio.gather(
+                *(shared.contexts.upload("accounts", rows(100 + i)) for i in range(3))
+            )
+
+    asyncio.run(main())
+    assert not fake.overlaps and fake.contexts["accounts"]["versions"] == 4

@@ -4,7 +4,7 @@
 """Every operation, once, as a generator both clients drive.
 
 An operation yields `_http.Request`s and gets their `Reply`s back, yields
-`Sleep` to wait, `Say` to update the progress line, `Reached` to mark a
+`Sleep` to wait, `Exclusive` to hold a key against the client's other runs, `Say` to update the progress line, `Reached` to mark a
 step done (the CLI prints a line for it), `Emit` to hand an item to an
 iterator and `Notify` to call a caller's callback; it returns the result. `Client` runs the steps in the calling thread and `AsyncClient`
 awaits them, so the two behave alike.
@@ -119,6 +119,17 @@ class Emit:
     """Hand this item to the caller's iterator."""
 
     item: Any
+
+
+@dataclass(frozen=True)
+class Exclusive:
+    """Take `key` for this run alone, waiting while another run of the client holds it; with `release`, let it go.
+
+    A run lets go of what it holds when it ends, however it ends.
+    """
+
+    key: str
+    release: bool = False
 
 
 @dataclass(frozen=True)
@@ -461,10 +472,63 @@ def context_create(
         payload["columns"] = _types(columns, "columns")
 
     def opened(spec: dict[str, Any]) -> Op:
-        return (yield _http.contexts_create({**payload, "data": spec}))
+        return (
+            yield from _opening(
+                name, lambda: _http.contexts_create({**payload, "data": spec})
+            )
+        )
 
-    found = yield from _uploaded(state, name, data, opened)
-    return (yield from _settle(found, wait, poll=poll))
+    return (yield from _one_upload(state, name, data, opened, wait, poll))
+
+
+# How many times an upload is opened while another upload of its context is
+# finishing (409 `context_busy`), waiting as a failed chunk does between.
+BUSY_TRIES = 8
+
+
+def _opening(name: str, request: Callable[[], _http.Request]) -> Op:
+    """Sends the request that opens an upload; again, after a wait, while another upload of the context is finishing.
+
+    Raises:
+        Conflict: `context_busy` still after BUSY_TRIES tries, or any other conflict.
+    """
+    tries = 0
+    while True:
+        try:
+            return (yield request())
+        except Conflict as error:
+            tries += 1
+            if error.reason != "context_busy" or tries >= BUSY_TRIES:
+                raise
+            yield Say(f"Waiting for another upload of {name} to finish")
+            yield Sleep(_chunk_wait(tries))
+
+
+def _one_upload(
+    state: State,
+    name: str,
+    data: Any,
+    opened: Callable[[dict[str, Any]], Op],
+    wait: bool,
+    poll: float | None,
+) -> Op:
+    """Uploads a version and waits for it, holding the context against the client's other uploads of it.
+
+    The service takes one upload of a context at a time: another one sent
+    while it is open is refused (`context_busy`) or replaces it. So one
+    client sends a context's versions one at a time: another thread's or
+    task's upload of it waits until this one is ready.
+    """
+    key = f"context {name}"
+    yield Exclusive(key)
+    try:
+        found = yield from _uploaded(state, name, data, opened)
+        found = yield from _settle(found, wait, poll=poll)
+    except Error:
+        yield Exclusive(key, release=True)
+        raise
+    yield Exclusive(key, release=True)
+    return found
 
 
 # How many times in a row a chunk may fail, or add nothing to what the
@@ -737,18 +801,27 @@ def context_upload(
     name = name_of(context, "context")
 
     def opened(spec: dict[str, Any]) -> Op:
-        try:
-            return (yield _http.contexts_version(name, {"data": spec}))
-        except NotFound:
-            _checked_name(name, "context")
-            return (
-                yield _http.contexts_create(
-                    {"name": name, "kind": "snapshot", "data": spec}
-                )
+        def version() -> _http.Request:
+            return _http.contexts_version(name, {"data": spec})
+
+        def create() -> _http.Request:
+            return _http.contexts_create(
+                {"name": name, "kind": "snapshot", "data": spec}
             )
 
-    found = yield from _uploaded(state, name, data, opened)
-    return (yield from _settle(found, wait, poll=poll))
+        try:
+            return (yield from _opening(name, version))
+        except NotFound:
+            _checked_name(name, "context")
+        try:
+            return (yield from _opening(name, create))
+        except Conflict as error:
+            # Another first upload created it meanwhile: this one is a version.
+            if error.reason != "already_exists":
+                raise
+        return (yield from _opening(name, version))
+
+    return (yield from _one_upload(state, name, data, opened, wait, poll))
 
 
 def context_refresh(

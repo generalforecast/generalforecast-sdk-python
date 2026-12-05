@@ -203,6 +203,12 @@ class Fake:
     # `drop` keeps it and fails the answer, as a dropped connection does.
     chunk_failures: list[str] = field(default_factory=list)
     chunks_kept: int = 0
+    # How many times an upload of a context is refused while another of it finishes.
+    busy: dict[str, int] = field(default_factory=dict)
+    # Contexts another client creates just before this one's create arrives.
+    raced: set[str] = field(default_factory=set)
+    # The contexts an upload was opened of while another of theirs was still open.
+    overlaps: list[str] = field(default_factory=list)
     polls_until_done: int = 2
     accept_predictions: int = 0
     # The final answers, as statuses, that polls of accepted predictions get
@@ -441,6 +447,9 @@ def _open_upload(fake: Fake, name: str, data: dict[str, Any]) -> Any:
     if ctx["digest"] == data.get("digest"):
         return ok({**fake.context_json(name), "unchanged": True})
     version = ctx["versions"] + 1
+    open_ = fake.uploads.get(name)
+    if open_ is not None and not open_.get("done"):
+        fake.overlaps.append(name)
     fake.uploads[name] = {"version": version, "bytes": data["bytes"], "data": b"",
                           "digest": data.get("digest"), "format": data["format"]}  # fmt: skip
     ctx["state"] = "uploading"
@@ -468,6 +477,10 @@ def _signed_session(name: str, version: int) -> str:
 
 def contexts_create(fake: Fake, call: Call) -> Any:
     payload = call.payload
+    if payload["name"] in fake.raced:
+        # Another client's first upload created it a moment before.
+        fake.raced.discard(payload["name"])
+        _new_context(fake, {"name": payload["name"], "kind": "snapshot"}, "ready")
     if payload["name"] in fake.contexts:
         raise Refusal(409, "Conflict", f"a context named {payload['name']} exists",
                       reason="already_exists")  # fmt: skip
@@ -488,9 +501,18 @@ def contexts_create(fake: Fake, call: Call) -> Any:
     return ok(fake.context_json(payload["name"]))
 
 
+def _busy(fake: Fake, name: str) -> None:
+    """Refuses an upload while another of the context is finishing, as `busy` says, as the plane does (409 `context_busy`)."""
+    if fake.busy.get(name):
+        fake.busy[name] -= 1
+        raise Refusal(409, "Conflict", f"context {name} took another upload as version 2 at the same time",
+                      reason="context_busy", hint="send one upload of a context at a time")  # fmt: skip
+
+
 def contexts_version(fake: Fake, call: Call, name: str) -> Any:
     if name not in fake.contexts:
         raise Refusal(404, "NotFound", f"no context {name}")
+    _busy(fake, name)
     return _open_upload(fake, name, call.payload["data"])
 
 
