@@ -20,6 +20,7 @@ from generalforecast import _ops
 from generalforecast._ops import UNSET
 from generalforecast.types import (
     STANDARD_PERMISSIONS,
+    Batch,
     ColumnType,
     Context,
     Deploy,
@@ -47,6 +48,7 @@ from generalforecast.types import (
     SyntheticBatch,
     Task,
     WriteReceipt,
+    _rebind,
 )
 
 if TYPE_CHECKING:
@@ -91,7 +93,7 @@ class _Sync:
         self._client = client
 
     def _run(self, op: _ops.Op) -> Any:
-        return self._client._run(op)
+        return _rebind(self._client._run(op), self._client)
 
 
 class _Async:
@@ -99,7 +101,7 @@ class _Async:
         self._client = client
 
     async def _run(self, op: _ops.Op) -> Any:
-        return await self._client._run(op)
+        return _rebind(await self._client._run(op), self._client)
 
 
 class Contexts(_Sync):
@@ -124,7 +126,7 @@ class Contexts(_Sync):
     ) -> Context:
         """Creates a context from exactly one origin.
 
-        `data=` uploads a snapshot, version 1. `source=` with `table=` or
+        `data=` uploads a snapshot, version 1, as `upload` sends one. `source=` with `table=` or
         `sql=` imports one; with `live=True` it is read at call time and
         cached for `freshness` (1m to 24h). `live=True` with `columns=`
         (or `data=` to infer them and seed rows) makes a context fed
@@ -164,8 +166,22 @@ class Contexts(_Sync):
 
         Rows whose digest matches the latest version add none (`unchanged`),
         so CI and scripts can call it on every run.
+
+        `data` is a frame, an Arrow table, a `RecordBatchReader` or an
+        iterator of record batches, or a file; up to the service's
+        `upload_bytes` (64 GiB). A Parquet or Arrow file goes up as it is;
+        anything else is written to Parquet a batch at a time first, so no
+        table is held whole. The service picks the route by size: one
+        request, or resumable chunks, each sent again after a failure from
+        the bytes the service holds. An upload of a file keeps its session
+        in `.<file>.gf-upload` beside it until it is done, so running the
+        same upload again after a crash goes on from where it stopped.
         """
-        return self._run(_ops.context_upload(context, data, wait=wait, poll=poll))
+        return self._run(
+            _ops.context_upload(
+                self._client._state, context, data, wait=wait, poll=poll
+            )
+        )
 
     def refresh(
         self, context: str | Context, *, wait: bool = True, poll: float | None = None
@@ -459,10 +475,21 @@ class Predictors(_Sync):
         *,
         env: str = "production",
         as_of: datetime | str | None = None,
+        request_id: str | None = None,
     ) -> Predictions:
-        """Scores queries; they go as Arrow, in parts by bytes."""
+        """Scores queries; they go as Arrow, in parts of at most 8 MiB and 100,000 rows.
+
+        Each part carries a request id made from `request_id` (a fresh one
+        when None): the same queries sent again with the same `request_id`,
+        as a failed call's error suggests, are answered from the parts the
+        service already answered. The result's `warnings`, also raised as
+        `gf.ContextWarning`, say where the call read fewer context rows than
+        the predictor holds.
+        """
         return self._run(
-            _ops.predictor_predict(predictor, queries, env=env, as_of=as_of)
+            _ops.predictor_predict(
+                predictor, queries, env=env, as_of=as_of, request_id=request_id
+            )
         )
 
     def promote(
@@ -524,6 +551,90 @@ class Predictors(_Sync):
     def delete(self, predictor: str | PredictorInfo) -> None:
         """Deletes a predictor and its revisions."""
         self._run(_ops.predictor_delete(predictor))
+
+    def batch(
+        self,
+        predictor: str | PredictorInfo,
+        queries: DataLike | Context | Snapshot,
+        *,
+        key: str | None = None,
+        env: str = "production",
+        precision: Literal["fast", "exact"] | None = None,
+        wait: bool = False,
+        timeout: float | None = None,
+        poll: float | None = None,
+        request_id: str | None = None,
+    ) -> Batch:
+        """Starts a batch job of many queries, scored in chunks behind calls; returns the `Batch`.
+
+        For more queries than a call answers in time: 100,000 to
+        10,000,000. `queries` is a training snapshot, a snapshot context
+        (its latest version, or the version the `Context` names), or rows,
+        which go up once in resumable chunks as the context
+        `adhoc-<digest>`. `key` is the queries' id column, unique and never
+        empty, which the results are keyed and ordered by; left out, each
+        query's row number. With `wait` it returns once the batch has ended;
+        otherwise call `wait()` on it. The same `request_id` again answers
+        the batch it started.
+        """
+        return self._run(
+            _ops.predictor_batch(
+                self._client._state,
+                predictor,
+                queries,
+                key=key,
+                env=env,
+                precision=precision,
+                wait=wait,
+                timeout=timeout,
+                poll=poll,
+                request_id=request_id,
+            )
+        )
+
+    def batches(self, predictor: str | PredictorInfo) -> builtins.list[Batch]:
+        """A predictor's batches still kept (7 days after each ends), newest first."""
+        return self._run(_ops.batch_list(predictor))
+
+    def get_batch(self, predictor: str | PredictorInfo, batch: str | Batch) -> Batch:
+        """A batch, by its id."""
+        return self._run(_ops.batch_get(predictor, batch))
+
+    def wait_batch(
+        self,
+        predictor: str | PredictorInfo,
+        batch: str | Batch,
+        *,
+        timeout: float | None = None,
+        poll: float | None = None,
+    ) -> Batch:
+        """Polls a batch until it ends.
+
+        Raises:
+            Error: When the batch failed, with why.
+            Timeout: Past `timeout` seconds; the batch carries on.
+        """
+        return self._run(
+            _ops.batch_wait(batch, predictor=predictor, timeout=timeout, poll=poll)
+        )
+
+    def cancel_batch(self, predictor: str | PredictorInfo, batch: str | Batch) -> Batch:
+        """Cancels a batch's chunks still to be answered; those answered stay metered."""
+        return self._run(_ops.batch_cancel(predictor, batch))
+
+    def batch_results(
+        self,
+        predictor: str | PredictorInfo,
+        batch: str | Batch,
+        *,
+        path: str | os.PathLike[str] | None = None,
+    ) -> Any:
+        """A done batch's answers: one Arrow table, or with `path` a Parquet file written a part at a time, its `Path`.
+
+        Raises:
+            Conflict: For a batch that is not done.
+        """
+        return self._run(_ops.batch_results(batch, path, predictor=predictor))
 
 
 class Sources(_Sync):
@@ -618,16 +729,19 @@ class Models(_Sync):
         queries: DataLike,
         target: str,
         task: Task | None = None,
+        request_id: str | None = None,
         **predictor_fields: Any,
     ) -> Predictions:
         """Scores queries with a model and a context sent once by digest.
 
-        The context goes up once as an Arrow snapshot named by its digest
-        (nothing is sent again for the same rows); the queries go as Arrow
-        in parts by bytes.
+        The context goes up once, named by its digest, nothing sent again
+        for the same rows: as one Arrow snapshot within the sizes the
+        service publishes for one request, past them in resumable chunks as
+        the context `adhoc-<digest>`. The queries go as Arrow in parts.
+        `request_id` is as `gf.predictors.predict` takes it.
 
         Raises:
-            CapacityExceeded: At once, before any request, for a context past the snapshot ceiling.
+            CapacityExceeded: At once, before any request, for a context past what an upload holds.
         """
         return self._run(
             _ops.model_predict(
@@ -638,6 +752,7 @@ class Models(_Sync):
                 target=target,
                 task=task,
                 fields=predictor_fields,
+                request_id=request_id,
             )
         )
 
@@ -907,7 +1022,11 @@ class AsyncContexts(_Async):
         poll: float | None = None,
     ) -> Context:
         """See `Contexts.upload`."""
-        return await self._run(_ops.context_upload(context, data, wait=wait, poll=poll))
+        return await self._run(
+            _ops.context_upload(
+                self._client._state, context, data, wait=wait, poll=poll
+            )
+        )
 
     async def refresh(
         self, context: str | Context, *, wait: bool = True, poll: float | None = None
@@ -1188,10 +1307,13 @@ class AsyncPredictors(_Async):
         *,
         env: str = "production",
         as_of: datetime | str | None = None,
+        request_id: str | None = None,
     ) -> Predictions:
         """See `Predictors.predict`."""
         return await self._run(
-            _ops.predictor_predict(predictor, queries, env=env, as_of=as_of)
+            _ops.predictor_predict(
+                predictor, queries, env=env, as_of=as_of, request_id=request_id
+            )
         )
 
     async def promote(
@@ -1253,6 +1375,74 @@ class AsyncPredictors(_Async):
     async def delete(self, predictor: str | PredictorInfo) -> None:
         """See `Predictors.delete`."""
         await self._run(_ops.predictor_delete(predictor))
+
+    async def batch(
+        self,
+        predictor: str | PredictorInfo,
+        queries: DataLike | Context | Snapshot,
+        *,
+        key: str | None = None,
+        env: str = "production",
+        precision: Literal["fast", "exact"] | None = None,
+        wait: bool = False,
+        timeout: float | None = None,
+        poll: float | None = None,
+        request_id: str | None = None,
+    ) -> Batch:
+        """See `Predictors.batch`."""
+        return await self._run(
+            _ops.predictor_batch(
+                self._client._state,
+                predictor,
+                queries,
+                key=key,
+                env=env,
+                precision=precision,
+                wait=wait,
+                timeout=timeout,
+                poll=poll,
+                request_id=request_id,
+            )
+        )
+
+    async def batches(self, predictor: str | PredictorInfo) -> builtins.list[Batch]:
+        """See `Predictors.batches`."""
+        return await self._run(_ops.batch_list(predictor))
+
+    async def get_batch(
+        self, predictor: str | PredictorInfo, batch: str | Batch
+    ) -> Batch:
+        """See `Predictors.get_batch`."""
+        return await self._run(_ops.batch_get(predictor, batch))
+
+    async def wait_batch(
+        self,
+        predictor: str | PredictorInfo,
+        batch: str | Batch,
+        *,
+        timeout: float | None = None,
+        poll: float | None = None,
+    ) -> Batch:
+        """See `Predictors.wait_batch`."""
+        return await self._run(
+            _ops.batch_wait(batch, predictor=predictor, timeout=timeout, poll=poll)
+        )
+
+    async def cancel_batch(
+        self, predictor: str | PredictorInfo, batch: str | Batch
+    ) -> Batch:
+        """See `Predictors.cancel_batch`."""
+        return await self._run(_ops.batch_cancel(predictor, batch))
+
+    async def batch_results(
+        self,
+        predictor: str | PredictorInfo,
+        batch: str | Batch,
+        *,
+        path: str | os.PathLike[str] | None = None,
+    ) -> Any:
+        """See `Predictors.batch_results`."""
+        return await self._run(_ops.batch_results(batch, path, predictor=predictor))
 
 
 class AsyncSources(_Async):
@@ -1344,6 +1534,7 @@ class AsyncModels(_Async):
         queries: DataLike,
         target: str,
         task: Task | None = None,
+        request_id: str | None = None,
         **predictor_fields: Any,
     ) -> Predictions:
         """See `Models.predict`."""
@@ -1356,6 +1547,7 @@ class AsyncModels(_Async):
                 target=target,
                 task=task,
                 fields=predictor_fields,
+                request_id=request_id,
             )
         )
 

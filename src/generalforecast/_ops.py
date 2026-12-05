@@ -4,7 +4,7 @@
 """Every operation, once, as a generator both clients drive.
 
 An operation yields `_http.Request`s and gets their `Reply`s back, yields
-`Sleep` to wait, `Say` to update the progress line, `Reached` to mark a
+`Sleep` to wait, `Exclusive` to hold a key against the client's other runs, `Say` to update the progress line, `Reached` to mark a
 step done (the CLI prints a line for it), `Emit` to hand an item to an
 iterator and `Notify` to call a caller's callback; it returns the result. `Client` runs the steps in the calling thread and `AsyncClient`
 awaits them, so the two behave alike.
@@ -19,14 +19,17 @@ import os
 import re
 import socket
 import time
+import warnings
 from collections.abc import Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from generalforecast import _data, _http
+from generalforecast import _data, _http, _uploads
 from generalforecast.errors import (
     AmbiguousReference,
+    Conflict,
+    ContextWarning,
     Error,
     InvalidInput,
     NotFound,
@@ -41,6 +44,7 @@ from generalforecast.types import (
     SOURCE_KINDS,
     STANDARD_PERMISSIONS,
     TASKS,
+    Batch,
     Context,
     ContextUse,
     Deploy,
@@ -118,6 +122,17 @@ class Emit:
 
 
 @dataclass(frozen=True)
+class Exclusive:
+    """Take `key` for this run alone, waiting while another run of the client holds it; with `release`, let it go.
+
+    A run lets go of what it holds when it ends, however it ends.
+    """
+
+    key: str
+    release: bool = False
+
+
+@dataclass(frozen=True)
 class Notify:
     """Call the caller's callback with this value."""
 
@@ -131,6 +146,8 @@ class State:
 
     snapshots: set[str] = field(default_factory=set)
     limits: UploadLimits | None = None
+    # The server and project requests go to, which an upload's kept session names.
+    where: Callable[[], str] = lambda: ""
 
 
 Op = Generator[Any, Any, Any]
@@ -357,17 +374,6 @@ def _types(columns: Mapping[str, str], what: str) -> dict[str, str]:
     return out
 
 
-def _upload_spec(rows: Any, body: bytes, data: Any) -> dict[str, Any]:
-    """An upload's announcement; its digest is the service's, so unchanged rows send no bytes."""
-    return {
-        "format": "parquet",
-        "bytes": len(body),
-        "file": _data.file_name(data),
-        "digest": _data.table_digest(rows),
-        "rows": rows.num_rows,
-    }
-
-
 def context_create(
     state: State,
     name: str,
@@ -449,7 +455,7 @@ def context_create(
         )
         found = load(Context, reply.result)
         if rows is not None and rows.num_rows:
-            yield from _write(state, name, "append", _records(rows), None, {})
+            yield from _append(state, name, rows, None)
             reply = yield _http.contexts_get(name)
             found = load(Context, reply.result)
         return found
@@ -461,43 +467,178 @@ def context_create(
         )
     if targets:
         raise InvalidInput("targets= is for live contexts fed through the API")
-    rows = _data.normalized(_data.table(data))
-    body = _data.parquet(rows)
-    payload = {
-        "name": name,
-        "kind": "snapshot",
-        "data": _upload_spec(rows, body, data),
-        "id": id,
-        "time": time,
-    }
+    payload: dict[str, Any] = {"name": name, "kind": "snapshot", "id": id, "time": time}
     if columns is not None:
         payload["columns"] = _types(columns, "columns")
-    reply = yield _http.contexts_create(payload)
-    found = yield from _upload(name, reply.result, body, rows, data)
-    return (yield from _settle(found, wait, poll=poll))
+
+    def opened(spec: dict[str, Any]) -> Op:
+        return (
+            yield from _opening(
+                name, lambda: _http.contexts_create({**payload, "data": spec})
+            )
+        )
+
+    return (yield from _one_upload(state, name, data, opened, wait, poll))
 
 
-def _upload(
-    name: str, result: Mapping[str, Any], body: bytes, rows: Any, data: Any
+# How many times an upload is opened while another upload of its context is
+# finishing (409 `context_busy`), waiting as a failed chunk does between.
+BUSY_TRIES = 8
+
+
+def _opening(name: str, request: Callable[[], _http.Request]) -> Op:
+    """Sends the request that opens an upload; again, after a wait, while another upload of the context is finishing.
+
+    Raises:
+        Conflict: `context_busy` still after BUSY_TRIES tries, or any other conflict.
+    """
+    tries = 0
+    while True:
+        try:
+            return (yield request())
+        except Conflict as error:
+            tries += 1
+            if error.reason != "context_busy" or tries >= BUSY_TRIES:
+                raise
+            yield Say(f"Waiting for another upload of {name} to finish")
+            yield Sleep(_chunk_wait(tries))
+
+
+def _one_upload(
+    state: State,
+    name: str,
+    data: Any,
+    opened: Callable[[dict[str, Any]], Op],
+    wait: bool,
+    poll: float | None,
 ) -> Op:
-    """Sends an opened upload's bytes, to a signed URL or the bytes route."""
-    found = load(Context, result)
-    upload = result.get("upload")
-    if found.unchanged or not isinstance(upload, Mapping):
-        return found
-    version = int(upload.get("version") or found.version or 1)
-    yield Say(
-        f"Uploading {_data.file_name(data) or name}  {rows.num_rows:,} rows, "
-        f"{rows.num_columns:,} columns, {_data.size(len(body))}"
-    )
-    yield from _chunks(
+    """Uploads a version and waits for it, holding the context against the client's other uploads of it.
+
+    The service takes one upload of a context at a time: another one sent
+    while it is open is refused (`context_busy`) or replaces it. So one
+    client sends a context's versions one at a time: another thread's or
+    task's upload of it waits until this one is ready.
+    """
+    key = f"context {name}"
+    yield Exclusive(key)
+    try:
+        found = yield from _uploaded(state, name, data, opened)
+        found = yield from _settle(found, wait, poll=poll)
+    except Error:
+        yield Exclusive(key, release=True)
+        raise
+    yield Exclusive(key, release=True)
+    return found
+
+
+# How many times in a row a chunk may fail, or add nothing to what the
+# service holds, before the upload stops; the waits between double from a
+# second to CHUNK_WAIT_MOST, about five minutes in all.
+CHUNK_TRIES = 10
+CHUNK_WAIT_MOST = 60.0
+
+
+def _chunk_wait(failures: int) -> float:
+    return min(2.0 ** (failures - 1), CHUNK_WAIT_MOST)
+
+
+def _uploaded(
+    state: State,
+    name: str,
+    data: Any,
+    opened: Callable[[dict[str, Any]], Op],
+) -> Op:
+    """Uploads rows as a context's version: opens the upload, unless an earlier run's session goes on, and sends its bytes.
+
+    `opened` opens the upload from its announcement and returns the reply.
+    Rows equal to the latest version's send no bytes (`unchanged`).
+    """
+    upload = _uploads.prepare(data)
+    upload.label = upload.file or name
+    try:
+        return (yield from _upload_version(state, name, upload, opened))
+    finally:
+        upload.close()
+
+
+def _upload_version(
+    state: State,
+    name: str,
+    upload: _uploads.Upload,
+    opened: Callable[[dict[str, Any]], Op],
+) -> Op:
+    where = state.where()
+    target = _uploads.saved(upload, where, name)
+    held = 0
+    if target is not None:
+        found_held = yield from _ask_held(name, target, upload.size, quiet=True)
+        if found_held is None:
+            _uploads.forget(upload)
+            target = None
+        else:
+            held = found_held
+            yield Say(
+                f"Resuming {upload.label}  {_data.size(held)} of "
+                f"{_data.size(upload.size)} held",
+                log=f"Resuming {upload.label}",
+            )
+    if target is None:
+        reply = yield from opened(upload.announcement())
+        found = load(Context, reply.result)
+        opening = reply.result.get("upload") if reply.result else None
+        if found.unchanged or not isinstance(opening, Mapping):
+            return found
+        target = {
+            "version": int(opening.get("version") or found.version or 1),
+            "url": opening.get("url"),
+            "chunk_bytes": int(opening.get("chunk_bytes") or upload.size),
+            "route": opening.get("route") or "resumable",
+        }
+        _uploads.save(upload, where, name, target)
+    sent = yield from _send(
         name,
-        body,
         upload,
-        upload["chunk_bytes"],
-        lambda offset, piece: _http.contexts_bytes(name, version, offset, piece),
+        target,
+        held,
+        _plane_chunk(name, target),
+        lambda: _ask_held(name, target, upload.size),
     )
+    reply = yield _http.contexts_get(name)
+    found = load(Context, reply.result)
+    if not sent and found.version != target["version"]:
+        # The session ended before the service said it held every byte, and
+        # no version came of it.
+        _uploads.forget(upload)
+        raise Unavailable(
+            f"the upload of {name} ended before every byte arrived",
+            hint="run it again",
+        )
+    _uploads.forget(upload)
     return replace(found, state="uploading" if found.state == "ready" else found.state)
+
+
+def _plane_chunk(
+    name: str, target: Mapping[str, Any]
+) -> Callable[[int, bytes], _http.Request]:
+    version = int(target["version"])
+    return lambda offset, piece: _http.contexts_bytes(name, version, offset, piece)
+
+
+def _ask_held(
+    name: str, target: Mapping[str, Any], total: int, *, quiet: bool = False
+) -> Op:
+    """The bytes the service holds of an open upload; None when its session is gone, or, with `quiet`, cannot be asked."""
+    url = target.get("url")
+    try:
+        if url:
+            reply = yield _http.upload_status(url, total)
+        else:
+            reply = yield _plane_chunk(name, target)(0, b"")
+    except Error as error:
+        if quiet or error.status in (404, 410):
+            return None
+        raise
+    return _held(reply, total)
 
 
 def _held(reply: _http.Reply, total: int) -> int:
@@ -514,37 +655,99 @@ def _held(reply: _http.Reply, total: int) -> int:
     return received if isinstance(received, int) else total
 
 
-def _chunks(
-    name: str,
-    body: bytes,
-    upload: Mapping[str, Any],
-    chunk: int,
-    plane: Callable[[int, bytes], _http.Request],
-) -> Op:
-    """Sends an upload's bytes in `chunk`-byte chunks, each from where the service holds them to.
+def _retried(error: Error) -> bool:
+    """Whether a chunk's failure may pass when it is sent again: a lost connection, a 5xx, 408 or 429, or a refusal saying what is held."""
+    status = error.status
+    return (
+        status is None
+        or status >= 500
+        or status in (408, 429)
+        or isinstance(error.actual, int)
+    )
 
-    The chunks go to the upload's signed `url`, or to the plane's bytes
-    route (`plane`) when the service gave none.
+
+def _send(
+    name: str,
+    upload: _uploads.Upload,
+    target: Mapping[str, Any],
+    held: int,
+    plane: Callable[[int, bytes], _http.Request],
+    ask: Callable[[], Op] | None,
+) -> Op:
+    """Sends an upload's bytes from `held` on, by the route the service gave.
+
+    `route: single` is one request of every byte; `resumable` is chunks of
+    `chunk_bytes`, to the signed `url` or, with none, the plane's bytes
+    route (`plane`). A chunk that fails is sent again after a wait that
+    doubles, from where the service says it holds the bytes to (`ask`, or
+    the refusal's `actual`); the upload stops after CHUNK_TRIES failures in
+    a row, and a run of the same upload goes on from there.
+
+    Returns whether the service said it held every byte; False when its
+    session ended first, as once a dropped connection lost the answer to
+    the last chunk.
 
     Raises:
-        Unavailable: When a chunk added nothing to what the service holds.
+        Error: The last failure, once CHUNK_TRIES chunks in a row failed.
     """
-    url = upload.get("url")
-    total, offset = len(body), 0
+    url = target.get("url")
+    total = upload.size
+    chunk = total if target.get("route") == "single" else int(target["chunk_bytes"])
+    offset, failures = held, 0
+    first = (
+        f"Uploading {upload.label}  {upload.rows:,} rows, {upload.columns:,} columns, "
+        f"{_data.size(total)}"
+    )
+    yield Say(first, log=first)
     while offset < total:
-        piece = body[offset : offset + chunk]
-        reply = yield (
-            _http.upload_chunk(url, piece, offset, total)
-            if url
-            else plane(offset, piece)
-        )
-        held = _held(reply, total)
-        if held <= offset:
-            raise Unavailable(
-                f"the upload of {name} stopped at byte {offset:,} of {total:,}",
-                hint="try again",
+        if offset:
+            yield Say(
+                f"Uploading {upload.label}  {_data.size(offset)} of {_data.size(total)} "
+                f"({100 * offset // total}%)",
+                log=first,
             )
-        offset = held
+        piece = bytes(upload.body[offset : offset + chunk])
+        try:
+            reply = yield (
+                _http.upload_chunk(url, piece, offset, total)
+                if url
+                else plane(offset, piece)
+            )
+            now = _held(reply, total)
+        except Error as error:
+            if not _retried(error) or failures + 1 >= CHUNK_TRIES:
+                stopped = (
+                    f"the upload of {name} stopped at byte {offset:,} of {total:,}"
+                )
+                error.note = f"{error.note}; {stopped}" if error.note else stopped
+                raise
+            failures += 1
+            yield Sleep(_chunk_wait(failures))
+            now = offset
+            if isinstance(error.actual, int) and error.status and error.status < 500:
+                now = error.actual
+            elif ask is not None:
+                try:
+                    asked = yield from ask()
+                except Error:
+                    continue
+                if asked is None:
+                    return False
+                now = asked
+            offset = min(now, total)
+            continue
+        if now <= offset:
+            failures += 1
+            if failures >= CHUNK_TRIES:
+                raise Unavailable(
+                    f"the upload of {name} stopped at byte {offset:,} of {total:,}",
+                    hint="run it again to go on from there",
+                )
+            yield Sleep(_chunk_wait(failures))
+        else:
+            failures = 0
+        offset = min(now, total)
+    return True
 
 
 def _settle(
@@ -580,26 +783,45 @@ def _settle(
 
 
 def context_upload(
-    context: Any, data: Any, *, wait: bool = True, poll: float | None = None
+    state: State,
+    context: Any,
+    data: Any,
+    *,
+    wait: bool = True,
+    poll: float | None = None,
 ) -> Op:
     """Uploads a new version of a snapshot context, unless its rows are unchanged.
 
     A context of that name that does not exist yet is created from the
     rows, as version 1, so one call serves a first run and every later one.
+    The rows go up as `_uploads.prepare` makes them, by the route the
+    service gives, and an upload of a file cut off before goes on from what
+    the service holds.
     """
     name = name_of(context, "context")
-    rows = _data.normalized(_data.table(data))
-    body = _data.parquet(rows)
-    spec = _upload_spec(rows, body, data)
-    try:
-        reply = yield _http.contexts_version(name, {"data": spec})
-    except NotFound:
-        _checked_name(name, "context")
-        reply = yield _http.contexts_create(
-            {"name": name, "kind": "snapshot", "data": spec}
-        )
-    found = yield from _upload(name, reply.result, body, rows, data)
-    return (yield from _settle(found, wait, poll=poll))
+
+    def opened(spec: dict[str, Any]) -> Op:
+        def version() -> _http.Request:
+            return _http.contexts_version(name, {"data": spec})
+
+        def create() -> _http.Request:
+            return _http.contexts_create(
+                {"name": name, "kind": "snapshot", "data": spec}
+            )
+
+        try:
+            return (yield from _opening(name, version))
+        except NotFound:
+            _checked_name(name, "context")
+        try:
+            return (yield from _opening(name, create))
+        except Conflict as error:
+            # Another first upload created it meanwhile: this one is a version.
+            if error.reason != "already_exists":
+                raise
+        return (yield from _opening(name, version))
+
+    return (yield from _one_upload(state, name, data, opened, wait, poll))
 
 
 def context_refresh(
@@ -611,15 +833,11 @@ def context_refresh(
     return (yield from _settle(load(Context, reply.result), wait, "Refreshing", poll))
 
 
-def _records(rows: Any) -> list[dict[str, Any]]:
-    return [_jsonable(row) for row in rows.to_pylist()]
-
-
 JSON_PART_VALUES = 60_000
 # The room a write's envelope takes in its request body beside its items.
 ENVELOPE_BYTES = 4096
 # The rows or labels one write to a live context carries at most, as the contract has it.
-WRITE_ITEMS = 100
+WRITE_ITEMS = 10_000
 
 
 def json_parts(
@@ -672,13 +890,38 @@ def _write(
     return WriteReceipt(name, total, base, sequence)
 
 
+def _append(state: State, name: str, data: Any, key: str | None) -> Op:
+    """Appends rows as Arrow streams of at most WRITE_ITEMS rows and one request's bytes each.
+
+    Each part is a write of its own id, `key` or a fresh one, numbered
+    when there are several, so sending a part again adds its rows once.
+    """
+    rows = _data.normalized(_data.table(data))
+    if not rows.num_rows:
+        raise InvalidInput("there are no rows to append", param="data")
+    base = key or f"append-{os.urandom(8).hex()}"
+    limits = yield from upload_limits(state)
+    parts = _data.split(
+        rows, max_bytes=limits.snapshot_bytes - ENVELOPE_BYTES, max_rows=WRITE_ITEMS
+    )
+    total = sequence = 0
+    for index, part in enumerate(parts):
+        write_id = base if len(parts) == 1 else f"{base}-{index + 1}"
+        if len(parts) > 1:
+            yield Say(f"Appending to {name}  part {index + 1} of {len(parts)}")
+        reply = yield _http.contexts_append_arrow(name, {"write_id": write_id}, part)
+        result = reply.result or {}
+        total += int(result.get("rows") or part.num_rows)
+        sequence = int(result.get("sequence") or sequence)
+    return WriteReceipt(name, total, base, sequence)
+
+
 def context_append(
     state: State, context: Any, data: Any, *, idempotency_key: str | None = None
 ) -> Op:
-    """Appends rows to an API-fed live context."""
+    """Appends rows to an API-fed live context, sent as Arrow."""
     name = name_of(context, "context")
-    rows = _records(_data.table(data))
-    return (yield from _write(state, name, "append", rows, idempotency_key, {}))
+    return (yield from _append(state, name, data, idempotency_key))
 
 
 def context_label(
@@ -1065,6 +1308,7 @@ def _deployed(
     deploy: Deploy, wait: bool, timeout: float | None, poll: float | None = None
 ) -> Op:
     yield Reached(deploy)
+    warn(deploy.warnings)
     if not wait or deploy.action == "unchanged":
         return deploy
     number = deploy.revision.number if deploy.revision else None
@@ -1177,13 +1421,91 @@ WAITING = {
     "starting": "waiting for a GPU (cold start)",
     "running": "predicting",
 }
+PHASES = {
+    "queued": "queued behind other calls",
+    "loading": "loading the model",
+    "fit": "fitting",
+    "encode": "encoding",
+    "decode": "predicting",
+}
+
+
+def _waiting(state: str, progress: Any) -> str:
+    """What an accepted prediction is doing: its state, or the phase its progress says, how far and how long it has left."""
+    if not isinstance(progress, Mapping) or not progress.get("phase"):
+        return WAITING.get(state, state)
+    from generalforecast.term import duration
+
+    phase = str(progress["phase"])
+    text = PHASES.get(phase, phase)
+    position = progress.get("position")
+    if phase == "queued" and isinstance(position, int):
+        text += f", {position:,} ahead"
+    percent = progress.get("percent")
+    if isinstance(percent, (int, float)):
+        text += f"  {percent:.0f}%"
+    eta = progress.get("eta_seconds")
+    if isinstance(eta, (int, float)) and eta > 0:
+        text += f", about {duration(eta)} left"
+    if progress.get("long_call_limit"):
+        text += "  (waiting for another long call of the project to end)"
+    return text
+
+
+# How many times a prediction part is sent again, under its request id, after
+# a poll's final answer says sending it again may pass: one with Retry-After,
+# or a 503 or 504 (the service restarted, or the part ran past its deadline).
+# The service attaches a part still running to its earlier try, and starts
+# afresh only one whose final answer was such a failure.
+RESENDS = 3
+RESEND_STATUSES = (503, 504)
+
+
+def warn(texts: Sequence[str]) -> None:
+    """Raises each of an answer's warnings as a `ContextWarning`."""
+    for text in texts:
+        warnings.warn(text, ContextWarning, stacklevel=4)
+
+
+class _Resend(Exception):
+    """A poll's final answer after which the part is sent again."""
+
+    def __init__(self, error: Error) -> None:
+        super().__init__(error.message)
+        self.error = error
 
 
 def _answered(request: _http.Request, label: str, log: str) -> Op:
     """Sends a prediction part and follows a 202 until it is answered.
 
+    Every try carries the part's one request id. A poll's final answer
+    that may pass when sent again sends the part again, at most RESENDS
+    times, rather than polling the answer the service keeps.
+    """
+    if request.request_id is None:
+        request = replace(request, request_id=_http.request_id())
+    resends = 0
+    while True:
+        try:
+            return (yield from _followed(request, label, log))
+        except _Resend as resend:
+            error = resend.error
+            if resends >= RESENDS:
+                raise error from None
+            resends += 1
+            yield Say(f"{label}  sending again after {error.code}", log=log)
+            wait = error.retry_after
+            yield Sleep(wait if wait is not None else _poll(resends))
+
+
+def _followed(request: _http.Request, label: str, log: str) -> Op:
+    """Sends a part once and polls it until it is answered.
+
     The service's Retry-After counts from when it answered; a call or poll
     that waited on the service for that long already polls again at once.
+
+    Raises:
+        _Resend: For a poll's final answer after which the part may pass.
     """
     began = time.monotonic()
     reply = yield request
@@ -1191,7 +1513,7 @@ def _answered(request: _http.Request, label: str, log: str) -> Op:
         took = time.monotonic() - began
         status = reply.result or {}
         state = str(status.get("state") or "starting")
-        yield Say(f"{label}  {WAITING.get(state, state)}", log=log)
+        yield Say(f"{label}  {_waiting(state, status.get('progress'))}", log=log)
         wait = status.get("retry_after") or reply.headers.get("retry-after") or 1
         left = min(max(float(wait), 0.0), 30.0) - took
         if left > 0:
@@ -1200,7 +1522,12 @@ def _answered(request: _http.Request, label: str, log: str) -> Op:
         if not location:
             raise InvalidInput("the service accepted a prediction without saying where")
         began = time.monotonic()
-        reply = yield _http.prediction_get(location)
+        try:
+            reply = yield _http.prediction_get(location)
+        except Error as error:
+            if error.retry_after is not None or error.status in RESEND_STATUSES:
+                raise _Resend(error) from None
+            raise
     return reply
 
 
@@ -1265,6 +1592,7 @@ def predictions_of(reply: _http.Reply) -> Predictions:
         context=load(ContextUse, context) if isinstance(context, Mapping) else None,
         notes=tuple(str(n) for n in result.get("notes") or ()),
         calls=int(used("calls", 0)),
+        warnings=tuple(str(w) for w in result.get("warnings") or ()),
     )
 
 
@@ -1295,7 +1623,42 @@ def combined(parts: Sequence[Predictions]) -> Predictions:
         else None,
         notes=tuple(dict.fromkeys(n for p in parts for n in p.notes)),
         calls=sum(p.calls for p in parts),
+        warnings=tuple(dict.fromkeys(w for p in parts for w in p.warnings)),
     )
+
+
+def call_id(value: str | None) -> str:
+    """A call's request id: the one given, checked as the service checks one, or a fresh one."""
+    if value is None:
+        return _http.request_id()
+    if not (
+        isinstance(value, str)
+        and 0 < len(value) <= 64
+        and all(33 <= ord(c) <= 126 for c in value)
+    ):
+        raise InvalidInput(
+            f"invalid request id `{value}`: expected up to 64 printable ASCII characters",
+            param="request_id",
+        )
+    return value
+
+
+def _part_id(call: str, index: int, request: _http.Request) -> str:
+    """A part's request id: the call's, its number, and a digest of what it sends.
+
+    Sending the call again with its request id sends each part under the
+    same id, so the service answers a part it already answered from what it
+    kept (an hour) and bills it once; a part whose queries or fields
+    changed gets another id.
+    """
+    import hashlib
+
+    digest = hashlib.sha256(
+        json.dumps(request.payload, sort_keys=True, default=str).encode()
+    )
+    if request.arrow is not None:
+        digest.update(_data.stream(request.arrow))
+    return f"{call}-{index + 1}-{digest.hexdigest()[:16]}"
 
 
 def _scored(
@@ -1303,24 +1666,61 @@ def _scored(
     request: Callable[[Any], _http.Request],
     what: str,
     series: Sequence[str] = (),
+    request_id: str | None = None,
 ) -> Op:
-    """Sends the queries in parts; the progress line says `Predicting N rows {what}`."""
+    """Sends the queries in parts; the progress line says `Predicting N rows {what}`.
+
+    A part that fails after its retries raises with the parts answered
+    before it as the error's `partial`; the same call sent again with the
+    error's `request_id` is answered from them.
+    """
+    call = call_id(request_id)
     rows = _data.table(queries, what="queries")
     parts = _data.split(rows, series=series)
     label = f"Predicting {rows.num_rows:,} rows {what}"
-    answers = []
+    answers: list[Predictions] = []
     for index, part in enumerate(parts):
         shown = (
             label if len(parts) == 1 else f"{label}  part {index + 1} of {len(parts)}"
         )
         yield Say(shown, log=label)
-        reply = yield from _answered(request(part), shown, label)
+        sent = request(part)
+        sent = replace(sent, request_id=_part_id(call, index, sent))
+        try:
+            reply = yield from _answered(sent, shown, label)
+        except Error as error:
+            raise _unanswered(error, call, answers, len(parts)) from None
         answers.append(predictions_of(reply))
-    return combined(answers)
+    found = combined(answers)
+    warn(found.warnings)
+    return found
 
 
-def predictor_predict(predictor: Any, queries: Any, *, env: str, as_of: Any) -> Op:
-    """Scores queries with a predictor, in parts by bytes."""
+def _unanswered(
+    error: Error, call: str, answers: Sequence[Predictions], parts: int
+) -> Error:
+    """A part's error, keeping the parts answered before it and the call's request id."""
+    if parts == 1:
+        return error
+    error.partial = combined(answers) if answers else None
+    done = sum(p.rows for p in answers)
+    answered = (
+        f"{len(answers)} of {parts} parts were answered ({done:,} rows); send the "
+        f'call again with request_id="{call}" to reuse them'
+    )
+    error.note = f"{error.note}; {answered}" if error.note else answered
+    return error
+
+
+def predictor_predict(
+    predictor: Any,
+    queries: Any,
+    *,
+    env: str,
+    as_of: Any,
+    request_id: str | None = None,
+) -> Op:
+    """Scores queries with a predictor, in parts by bytes and rows."""
     name = name_of(predictor, "predictor")
     payload: dict[str, Any] = {}
     if as_of is not None:
@@ -1332,6 +1732,7 @@ def predictor_predict(predictor: Any, queries: Any, *, env: str, as_of: Any) -> 
             queries,
             lambda part: _http.predictors_predict(name, env, payload, part),
             f"with {name} in {env}",
+            request_id=request_id,
         )
     )
 
@@ -1375,10 +1776,206 @@ def predictor_delete(predictor: Any) -> Op:
     yield _http.predictors_delete(name_of(predictor, "predictor"))
 
 
-def snapshot(state: State, data: Any, *, what: str = "context") -> Op:
-    """Uploads a table once as an Arrow snapshot named by its digest; returns the digest.
+def _batch_queries(state: State, queries: Any, key: str | None) -> Op:
+    """What a batch's `queries` names: a training snapshot, a context's version, or rows uploaded as a context.
 
-    Refuses a table past the service's snapshot limits before sending it.
+    Rows (a frame, an Arrow table or a file) go up in resumable chunks as
+    the context `adhoc-<digest>`, as a call's large context does, and the
+    batch names that version; the same rows again send nothing.
+    """
+    if isinstance(queries, Snapshot):
+        return {"snapshot": queries.name}
+    if isinstance(queries, Context):
+        ref: dict[str, Any] = {"context": queries.name}
+        if queries.version:
+            ref["version"] = queries.version
+        return ref
+    if isinstance(queries, Mapping) and (
+        queries.keys() == {"snapshot"}
+        or queries.keys() in ({"context"}, {"context", "version"})
+    ):
+        return dict(queries)
+    rows = _data.normalized(_data.table(queries, what="queries"))
+    if key is not None and key not in rows.column_names:
+        raise InvalidInput(
+            f"the queries have no column `{key}`",
+            hint="name the column that holds each query's id, or leave key out "
+            "to key the results by row number",
+            param="key",
+        )
+    name = adhoc_name(_data.table_digest(rows))
+    found = yield from context_upload(state, name, rows)
+    return {"context": found.name, "version": found.version}
+
+
+def _batch_of(reply: _http.Reply) -> Batch:
+    found = load(Batch, reply.result or {})
+    return replace(found, request_id=reply.request_id)
+
+
+def predictor_batch(
+    state: State,
+    predictor: Any,
+    queries: Any,
+    *,
+    key: str | None,
+    env: str,
+    precision: str | None,
+    wait: bool,
+    timeout: float | None,
+    poll: float | None,
+    request_id: str | None,
+) -> Op:
+    """Starts a batch job of a predictor's queries; with `wait`, until it ends."""
+    name = name_of(predictor, "predictor")
+    payload: dict[str, Any] = {
+        "queries": (yield from _batch_queries(state, queries, key))
+    }
+    if key is not None:
+        payload["key"] = key
+    if env != "production":
+        payload["env"] = env
+    if precision is not None:
+        payload["precision"] = precision
+    request = _http.predictors_batch(name, payload)
+    reply = yield replace(request, request_id=call_id(request_id))
+    found = _batch_of(reply)
+    yield Reached(found)
+    if not wait:
+        return found
+    return (yield from batch_wait(found, timeout=timeout, poll=poll))
+
+
+def batch_get(predictor: Any, batch: Any) -> Op:
+    """Reads a batch of a predictor's."""
+    name = name_of(predictor, "predictor")
+    reply = yield _http.predictors_batch_get(name, _batch_id(batch))
+    return _batch_of(reply)
+
+
+def _batch_id(batch: Any) -> str:
+    found = batch.id if isinstance(batch, Batch) else batch
+    if not isinstance(found, str) or not found:
+        raise InvalidInput(
+            "a batch is its id, `batch-...`, or the Batch", param="batch"
+        )
+    return found
+
+
+def batch_list(predictor: Any) -> Op:
+    """A predictor's batches still kept, newest first."""
+    reply = yield _http.predictors_batches(name_of(predictor, "predictor"))
+    return [load(Batch, item) for item in (reply.result or {}).get("batches") or ()]
+
+
+def batch_cancel(predictor: Any, batch: Any) -> Op:
+    """Cancels a batch's chunks still to be answered."""
+    name = name_of(predictor, "predictor")
+    reply = yield _http.predictors_batch_cancel(name, _batch_id(batch))
+    return _batch_of(reply)
+
+
+def _batch_progress(found: Batch) -> Say:
+    chunks = (
+        f"  {found.chunks_done:,} of {found.chunks:,} chunks" if found.chunks else ""
+    )
+    text = f"Scoring {found.predictor} batch {found.id}  {found.state}"
+    rows = f"  {found.rows_done:,} of {found.rows:,} rows" if found.rows else ""
+    return Say(text + rows + chunks, log=f"Scoring {found.predictor} batch {found.id}")
+
+
+def batch_wait(
+    batch: Any,
+    *,
+    predictor: Any = None,
+    timeout: float | None = None,
+    poll: float | None = None,
+) -> Op:
+    """Polls a batch until it ends, every `poll` seconds; raises when it failed."""
+    found = (
+        batch if isinstance(batch, Batch) else (yield from batch_get(predictor, batch))
+    )
+    deadline = _deadline(timeout, poll)
+    attempt = 0
+    while not found.done:
+        if _past(deadline):
+            raise _not_done(
+                f"batch {found.id} of {found.predictor}",
+                timeout,
+                f"gf.predictors.wait_batch({found.predictor!r}, {found.id!r}) picks it up again",
+            )
+        yield _batch_progress(found)
+        yield Sleep(_poll(attempt, poll, scale=3.0))
+        attempt += 1
+        found = yield from batch_get(found.predictor, found.id)
+    if found.state == "failed":
+        raise failed(
+            f"batch {found.id} of {found.predictor} failed",
+            found.error,
+            code="BatchFailed",
+            hint=f"{found.rows_done:,} of {found.rows:,} rows were answered and metered",
+        )
+    return found
+
+
+def batch_results(batch: Any, path: Any = None, *, predictor: Any = None) -> Op:
+    """A done batch's answers, its parts in order: one Arrow table, or written to a Parquet file at `path`.
+
+    Raises:
+        Conflict: For a batch that is not done.
+    """
+    import pyarrow as pa
+
+    found = (
+        batch if isinstance(batch, Batch) else (yield from batch_get(predictor, batch))
+    )
+    if found.state != "done":
+        raise Conflict(
+            f"batch {found.id} is {found.state}; its results come once it is done",
+            hint=f"gf.predictors.wait_batch({found.predictor!r}, {found.id!r}) waits for it",
+        )
+    tables = []
+    writer = None
+    target = None if path is None else os.fspath(os.path.expanduser(path))
+    try:
+        for index, part in enumerate(found.parts):
+            yield Say(
+                f"Downloading {found.id}  part {index + 1} of {len(found.parts)}",
+                log=f"Downloading {found.id}",
+            )
+            reply = yield _http.batch_results(part.url)
+            table = _data.read_parquet(reply.content or b"")
+            if target is None:
+                tables.append(table)
+                continue
+            import pyarrow.parquet as pq
+
+            if writer is None:
+                writer = pq.ParquetWriter(target, table.schema, compression="zstd")
+            writer.write_table(table.cast(writer.schema))
+    finally:
+        if writer is not None:
+            writer.close()
+    if target is not None:
+        if writer is None:
+            raise InvalidInput(f"batch {found.id} has no result parts to write")
+        from pathlib import Path
+
+        return Path(target)
+    if not tables:
+        return pa.table({})
+    return pa.concat_tables(tables, promote_options="permissive")
+
+
+def snapshot(state: State, data: Any, *, what: str = "context") -> Op:
+    """Puts a table where a call reads it by digest; returns the digest and its rows.
+
+    The route follows the sizes the service publishes (`auth.status`'s
+    `limits`): a table within one request's `snapshot_rows` and
+    `snapshot_bytes` goes as one Arrow snapshot named by its digest; a
+    larger one is uploaded in resumable chunks as the context
+    `adhoc-<digest>` (`ADHOC`), whose version's digest the call names. A
+    table the service already holds is not sent again.
     """
     rows = _data.normalized(_data.table(data, what=what))
     digest = _data.table_digest(rows)
@@ -1386,25 +1983,36 @@ def snapshot(state: State, data: Any, *, what: str = "context") -> Op:
         return digest, rows.num_rows
     body = _data.stream(rows)
     limits = yield from upload_limits(state)
-    _data.check_table(
-        what,
-        rows.num_rows,
-        len(body),
-        (limits.snapshot_rows, limits.snapshot_bytes),
-        holds="snapshot",
-        hint='store it as a context, `gf.contexts.create("name", data=rows)`, which '
-        "uploads in chunks, and pass that context instead",
-        param=what,
-    )
-    try:
-        yield _http.snapshot_probe(digest)
-    except NotFound:
-        yield Say(
-            f"Uploading the {what}  {rows.num_rows:,} rows, {_data.size(len(body))}"
+    if rows.num_rows <= limits.snapshot_rows and len(body) <= limits.snapshot_bytes:
+        try:
+            yield _http.snapshot_probe(digest)
+        except NotFound:
+            yield Say(
+                f"Uploading the {what}  {rows.num_rows:,} rows, {_data.size(len(body))}"
+            )
+            yield _http.snapshot_put(digest, body)
+    else:
+        _data.check_table(
+            what,
+            rows.num_rows,
+            len(body),
+            (limits.upload_rows, limits.upload_bytes),
+            holds="upload",
+            hint="sample or aggregate it first, or deploy a predictor on a stored context",
+            param=what,
         )
-        yield _http.snapshot_put(digest, body)
+        found = yield from context_upload(state, adhoc_name(digest), rows)
+        digest = found.digest or digest
     state.snapshots.add(digest)
     return digest, rows.num_rows
+
+
+ADHOC = "adhoc-"
+
+
+def adhoc_name(digest: str) -> str:
+    """The context a call's large table is uploaded as: `adhoc-` and the start of its digest."""
+    return ADHOC + digest.removeprefix("sha256:")[:16]
 
 
 def model_predict(
@@ -1416,8 +2024,9 @@ def model_predict(
     target: str,
     task: str | None,
     fields: Mapping[str, Any],
+    request_id: str | None = None,
 ) -> Op:
-    """Scores queries with a model, its context sent once by digest."""
+    """Scores queries with a model, its context sent once and named by digest (`snapshot`)."""
     for key in fields:
         if key not in PREDICTOR_FIELDS or key in ("context", "model", "target", "task"):
             raise InvalidInput(
@@ -1450,6 +2059,7 @@ def model_predict(
             lambda part: _http.predict(payload, part),
             f"with {model}  {rows:,} context rows",
             series,
+            request_id,
         )
     )
 
@@ -1749,13 +2359,28 @@ def _snapshot_upload(
         payload["tags"] = list(tags)
     reply = yield _http.snapshots_open(payload)
     opened = reply.result or {}
-    yield Say(f"Uploading {name}  {spooled.rows:,} rows, {_data.size(len(parquet))}")
-    yield from _chunks(
+    upload = _uploads.Upload(
+        body=parquet,
+        size=len(parquet),
+        format="parquet",
+        digest=spooled.digest,
+        rows=spooled.rows,
+        columns=spooled.columns,
+        file=None,
+        label=name,
+    )
+    target = {
+        "url": opened.get("url"),
+        "chunk_bytes": opened.get("chunk_bytes") or limits.chunk_bytes,
+        "route": opened.get("route") or "resumable",
+    }
+    yield from _send(
         name,
-        parquet,
-        opened,
-        opened.get("chunk_bytes") or limits.chunk_bytes,
+        upload,
+        target,
+        0,
         lambda offset, piece: _http.snapshots_bytes(name, piece, offset, len(parquet)),
+        (lambda: _ask_held(name, target, len(parquet))) if target["url"] else None,
     )
     found = load(Snapshot, opened)
     attempt = 0

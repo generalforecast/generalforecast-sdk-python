@@ -180,6 +180,9 @@ def deploy(call: Call) -> list[Any]:
     if apart:
         out.say()
     if call.values.get("dry_run"):
+        for planned in plan:
+            for warning in planned.warnings:
+                out.warning(f"{planned.predictor}: {warning}")
         return plan
     waits = {k: call.values[k] for k in ("wait", "timeout") if k in call.values}
     deployed = []
@@ -189,6 +192,8 @@ def deploy(call: Call) -> list[Any]:
             continue
         started = call.seconds()
         found = sdk(spec, env=env, **waits)[0]
+        for warning in found.warnings:
+            out.warning(f"{found.predictor}: {warning}")
         if waits.get("wait", True):
             number = found.revision.number if found.revision else None
             out.status(
@@ -219,6 +224,48 @@ def deploy_view(call: Call, deploys: list[Any]) -> None:
         None,
     )
     call.out.view(url.split("#/predictors")[0] + "#/predictors" if url else None)
+
+
+BATCH = Arg("BATCH", "The batch's id, batch-...")
+OUT = Flag(
+    "out",
+    "Write the results to this Parquet file once the batch is done",
+    TEXT,
+    to=None,
+    metavar="F",
+)
+
+
+def _out(call: Call) -> str | None:
+    path = call.options.get("out")
+    if path is not None and Path(path).suffix.lower() not in (".parquet", ".pq"):
+        raise Usage(
+            f"--out `{path}` is not a .parquet file",
+            hint="results are written as Parquet",
+        )
+    return path
+
+
+def _results(call: Call, batch: Any) -> Any:
+    """Writes a done batch's results to `--out`, when given."""
+    path = _out(call)
+    if path is not None and batch.state == "done":
+        call.state["results"] = call.method("predictors.batch_results")(
+            call.name, batch, path=path
+        )
+    return batch
+
+
+def batch(call: Call) -> Any:
+    """`gf predictors batch NAME --queries F`: starts a batch, waits for it unless `--no-wait`, writes `--out`."""
+    _out(call)
+    return _results(call, call.invoke(wait=call.values.get("wait", True)))
+
+
+def batch_get(call: Call) -> Any:
+    """`gf predictors get-batch` and `wait-batch`: reads or waits for a batch, then writes `--out`."""
+    _out(call)
+    return _results(call, call.invoke())
 
 
 def run_create(call: Call) -> Any:
@@ -396,6 +443,21 @@ COMMANDS_LIST = [
         _flag("q", "Only entries matching this text", metavar="TEXT"),
         _flag("since", "Entries from this time", metavar="T"), _flag("until", "Entries up to this time", metavar="T"),
         Flag("follow", "Keep printing entries as they are written", YES, to=None))),
+    _command("predictors batch", "Score many queries as a batch job, in chunks behind calls", _views.batch_shown,
+             NAME, run=batch, reached=_views.batch_job_started, needs=("queries",), flags=(
+                 Flag("queries", "The queries: a .parquet, .csv, .arrow or .jsonl file", metavar="F"),
+                 _flag("key", "The queries' id column, which keys and orders the results (default: row number)"),
+                 ENV, _flag("precision", "fast or exact (default: fast)", choice("fast", "exact")),
+                 OUT, *WAIT)),
+    _command("predictors batches", "List a predictor's batches, newest first", _views.batches_list, NAME,
+             key="batches"),
+    _command("predictors get-batch", "Show a batch, and write its results once it is done", _views.batch_shown,
+             NAME, BATCH, run=batch_get, flags=(OUT,)),
+    _command("predictors wait-batch", "Wait for a batch to end, and write its results", _views.batch_shown,
+             NAME, BATCH, run=batch_get, flags=(Flag("wait", "Wait at most this many seconds", SECONDS, to="timeout"),
+                                               OUT)),
+    _command("predictors cancel-batch", "Cancel a batch's chunks still to be answered", _views.batch_shown,
+             NAME, BATCH),
     _command("predictors delete", "Delete a predictor and its revisions", _views.deleted("predictor"), NAME,
              flags=(YES_FLAG,), before=predictor_and_revisions, ask=_views.predictor_question),
     _command("sources list", "List the workspace's sources", _views.sources_list),

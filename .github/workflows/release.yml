@@ -13,8 +13,24 @@ jobs:
   checks:
     uses: ./.github/workflows/ci.yml
 
+  # The SDK releases against gfi's spec as main has it: the pin is a commit of
+  # gfi's main, and no open gfi branch is merged into the copy.
+  spec:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: The pinned spec is gfi's main
+        env:
+          GH_TOKEN: ${{ secrets.GFI_READ_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Add a GFI_READ_TOKEN secret: a token that reads generalforecast/gfi."
+            exit 1
+          fi
+          python3 api/sync.py --check --upstream --release
+
   build:
-    needs: checks
+    needs: [checks, spec]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

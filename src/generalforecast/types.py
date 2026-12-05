@@ -3,7 +3,8 @@
 
 """The objects the SDK returns and the specs it takes: frozen dataclasses.
 
-They hold data only; no method makes a network call. Times are
+They hold data only; no method makes a network call, except a `Batch`'s,
+which acts through the client that returned it. Times are
 timezone-aware `datetime`s and money is `credits` (1 credit = $0.001) beside
 `usd`. Every reference a method takes is a name or the object itself, whose
 `name` is used.
@@ -29,6 +30,10 @@ if TYPE_CHECKING:
 
 __all__ = [
     "STANDARD_PERMISSIONS",
+    "AcceptLimits",
+    "Batch",
+    "BatchChunkError",
+    "BatchPart",
     "BatchTable",
     "Change",
     "Column",
@@ -43,6 +48,7 @@ __all__ = [
     "EnvironmentFailure",
     "Estimate",
     "Experiment",
+    "Extent",
     "FineTuneRun",
     "Holdout",
     "Key",
@@ -80,6 +86,7 @@ __all__ = [
     "Task",
     "Timing",
     "TrainedOn",
+    "TransportLimits",
     "UploadLimits",
     "WriteReceipt",
 ]
@@ -625,21 +632,67 @@ class Estimate:
         return text + ")"
 
 
+SELECTION_STRATEGIES = ("exact",)
+
+
 @dataclass(frozen=True)
 class Selection:
-    """How a predictor draws each query's context from a large one: a core plus neighbors."""
+    """How a predictor draws each query's context from a large one: a core plus neighbors.
+
+    `seed` draws the core. `group_by` names a column whose value keys each
+    query's context: a query reads the core and up to `neighbors` rows of
+    its key, and queries of one key share one context; only a predictor
+    deployed to the hosted platform reads contexts by key, and an ad hoc
+    call refuses it. `strategy="exact"`, alone, reads every context row or
+    refuses the call with `CapacityExceeded` where the context is past the
+    rows the model reads whole: never a core or retrieved rows.
+    """
 
     core: float | int | None = None
     neighbors: float | int | None = None
     kind: Literal["stratified", "random"] | None = None
     recent: int | None = None
     seed: int = 0
+    strategy: Literal["exact"] | None = None
+    group_by: str | None = None
+
+    def __post_init__(self) -> None:
+        """Refuses a strategy the service does not take, or `exact` with anything that draws rows.
+
+        Raises:
+            InvalidInput: For such a selection.
+        """
+        if self.group_by is not None and (
+            not isinstance(self.group_by, str) or not self.group_by
+        ):
+            raise InvalidInput(
+                "invalid selection `group_by`: expected a column name",
+                param="selection.group_by",
+            )
+        if self.strategy is None:
+            return
+        if self.strategy not in SELECTION_STRATEGIES:
+            raise InvalidInput(
+                f"invalid selection strategy `{self.strategy}`: expected `exact`",
+                param="selection.strategy",
+            )
+        drawn = [
+            k
+            for k in ("core", "neighbors", "kind", "recent", "group_by")
+            if getattr(self, k) is not None
+        ] + (["seed"] if self.seed else [])
+        if drawn:
+            raise InvalidInput(
+                f"selection strategy `exact` reads every row, so it takes no `{drawn[0]}`",
+                hint='pass gf.Selection(strategy="exact") alone',
+                param=f"selection.{drawn[0]}",
+            )
 
     def to_json(self) -> dict[str, Any]:
-        """The selection as a spec sends it."""
+        """The selection as a spec sends it, defaults left out."""
         out = {
             k: getattr(self, k)
-            for k in ("core", "neighbors", "kind", "recent")
+            for k in ("strategy", "core", "neighbors", "kind", "recent", "group_by")
             if getattr(self, k) is not None
         }
         if self.seed:
@@ -886,6 +939,7 @@ class Resolved:
     inputs: tuple[str, ...] = ()
     types: Mapping[str, ColumnType] = field(default_factory=dict)
     context_rows: int | None = None
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -965,7 +1019,11 @@ class Change:
 
 @dataclass(frozen=True)
 class Deploy:
-    """What deploying one spec did, or with `dry_run` would do."""
+    """What deploying one spec did, or with `dry_run` would do.
+
+    `warnings` say how the revision's calls will read fewer context rows
+    than it holds.
+    """
 
     predictor: str
     env: str = "production"
@@ -973,6 +1031,7 @@ class Deploy:
     changes: tuple[Change, ...] = ()
     revision: Revision | None = None
     environment: Environment | None = None
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -994,17 +1053,33 @@ class Timing:
 
 @dataclass(frozen=True)
 class ContextUse:
-    """How much of the context a call read: whole, or retrieved past the device's memory.
+    """How much of the context a call read, the service's `Reading`.
 
-    `cells` is rows times input columns, what the large-context line is
-    drawn on; the service leaves `used`, `core` and `cells` out when it has
-    nothing to say, and then the whole context was read.
+    `rows` is the context's rows and `read` those each query read; `how`
+    they were drawn: `whole`, a `core` every query shares, or per query a
+    core and its nearest rows (`retrieved`). `why` says why `read` is fewer
+    than `rows`: `whole_limit` (past the rows the model reads whole),
+    `device_fallback` (out of device memory, retried smaller) or `selection`
+    (the selection declared it); None where it read every row. `contexts`
+    is the distinct contexts encoded for the call, one a `group_by` key or
+    a query reading its nearest rows. `used`,
+    `core` and `cells` are the older fields beside them; a service that
+    sends no `read` read the whole context.
     """
 
     rows: int = 0
     used: Literal["exact", "retrieved"] = "exact"
     core: int | None = None
     cells: int | None = None
+    read: int | None = None
+    how: Literal["whole", "core", "retrieved"] | None = None
+    why: Literal["whole_limit", "device_fallback", "selection"] | None = None
+    contexts: int | None = None
+
+    @property
+    def truncated(self) -> bool:
+        """Whether each query read fewer rows than the context holds."""
+        return self.read is not None and self.read < self.rows
 
 
 @dataclass(frozen=True, repr=False)
@@ -1016,7 +1091,8 @@ class Predictions:
     `gpu_seconds` is the large-context meter, set only past its line;
     `timing` keeps queueing and cold start apart from compute. `calls` is
     the model calls the engine made, its `timing.calls`, which the usage
-    copies.
+    copies. `warnings` say where the call read fewer context rows than it
+    was given; `notes` what else the caller should know of the answer.
     """
 
     predictor: str | None
@@ -1034,6 +1110,7 @@ class Predictions:
     context: ContextUse | None = None
     notes: tuple[str, ...] = ()
     calls: int = 0
+    warnings: tuple[str, ...] = ()
 
     def to_pandas(self) -> pandas.DataFrame:
         """The predictions as a DataFrame."""
@@ -1240,15 +1317,54 @@ class TrainedOn:
 
 
 @dataclass(frozen=True)
-class Limits:
-    """The context rows and inputs a model was trained and measured to; a call past them carries a note.
+class Extent:
+    """A bound in rows and in cells, rows times model features; both hold."""
 
-    No count of queries is a limit: a call's queries decode in as many
-    model calls as the device needs, which `Timing.calls` counts.
+    rows: int = 0
+    cells: int = 0
+
+
+@dataclass(frozen=True)
+class AcceptLimits:
+    """What a stored context a predictor deploys on may hold."""
+
+    rows: int = 0
+    columns: int = 0
+    cells: int = 0
+    bytes: int = 0
+
+
+@dataclass(frozen=True)
+class TransportLimits:
+    """What one request carries: its bytes, a JSON body's bytes and values, and a call's query rows."""
+
+    bytes: int = 0
+    json_bytes: int = 0
+    json_values: int = 0
+    query_rows: int = 0
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What a context may hold and how a model reads it.
+
+    `context_rows` is the rows a predictor's context reads whole and
+    `inputs` the input columns. `accept` is what a stored context a
+    predictor deploys on may hold; `whole` what is read whole on the device;
+    `inline` what a call's own context holds; past `whole` a stored context
+    is read by `beyond` (`retrieval`) unless the selection is exact.
+    `transport` is what one request carries. A forecaster has `accept` and
+    `transport` alone.
     """
 
     context_rows: int | None = None
     inputs: int | None = None
+    accept: AcceptLimits | None = None
+    whole: Extent | None = None
+    inline: Extent | None = None
+    beyond: str | None = None
+    retrieved_rows: int | None = None
+    transport: TransportLimits | None = None
 
 
 @dataclass(frozen=True)
@@ -1694,3 +1810,177 @@ class FineTuneRun:
 
     def _mime_(self) -> tuple[str, str]:
         return ("text/html", self._repr_html_())
+
+
+BATCH_ENDED = ("done", "failed", "cancelled")
+
+
+@dataclass(frozen=True)
+class BatchPart:
+    """One Parquet part of a done batch's answers."""
+
+    part: int = 0
+    rows: int = 0
+    bytes: int = 0
+    url: str = ""
+
+
+@dataclass(frozen=True)
+class BatchChunkError:
+    """A chunk's latest failure, the tries it took, and the queries it holds."""
+
+    chunk: int = 0
+    rows: int = 0
+    attempts: int = 0
+    code: str = ""
+    message: str = ""
+    reason: str | None = None
+    hint: str | None = None
+
+
+@dataclass(frozen=True, repr=False)
+class Batch:
+    """A batch job: a predictor's queries scored in chunks behind calls, kept 7 days after it ends.
+
+    `state` is `planning`, `running`, `assembling`, then `done`, `failed`
+    or `cancelled`. `rows_done` of `rows` are answered, in `chunks_done` of
+    `chunks` (None while it is planned); `credits` and `usd` are what the
+    answered chunks were metered. `errors` are the latest chunk failures,
+    and `error` why a failed batch failed. `parts` are its results, Parquet parts
+    once it is done, ordered by `key`, the queries' id column (`row`, each
+    query's row number, when the batch named none).
+
+    `wait`, `refresh`, `cancel` and `results` act through the client that
+    returned the batch; from an `AsyncClient` they are awaited.
+    """
+
+    id: str
+    predictor: str = ""
+    environment: str = "production"
+    state: Literal[
+        "planning", "running", "assembling", "done", "failed", "cancelled"
+    ] = "planning"
+    queries: Mapping[str, Any] = field(default_factory=dict)
+    key: str = "row"
+    precision: str = "fast"
+    rows: int = 0
+    rows_done: int = 0
+    chunks: int | None = None
+    chunks_done: int = 0
+    chunks_running: int = 0
+    credits: float = 0.0
+    usd: float = 0.0
+    errors: tuple[BatchChunkError, ...] = ()
+    error: str | None = None
+    parts: tuple[BatchPart, ...] = ()
+    created: datetime | None = None
+    finished: datetime | None = None
+    expires: datetime | None = None
+    request_id: str | None = None
+    _client: Any = field(default=None, init=False, repr=False, compare=False)
+
+    @classmethod
+    def _load(cls, data: Mapping[str, Any]) -> Batch:
+        progress = data.get("progress") or {}
+        chunks = progress.get("chunks") or {}
+        rows = progress.get("rows") or {}
+        cost = data.get("cost") or {}
+        error = data.get("error")
+        if isinstance(error, Mapping):
+            error = error.get("message") or str(error)
+        return cls(
+            id=str(data.get("id") or ""),
+            predictor=str(data.get("predictor") or ""),
+            environment=str(data.get("environment") or "production"),
+            state=data.get("state") or "planning",
+            queries=dict(data.get("queries") or {}),
+            key=str(data.get("key") or "row"),
+            precision=str(data.get("precision") or "fast"),
+            rows=int(rows.get("total") or (data.get("queries") or {}).get("rows") or 0),
+            rows_done=int(rows.get("done") or 0),
+            chunks=chunks.get("total"),
+            chunks_done=int(chunks.get("done") or 0),
+            chunks_running=int(chunks.get("running") or 0),
+            credits=float(cost.get("credits") or 0.0),
+            usd=float(cost.get("usd") or 0.0),
+            errors=tuple(loads(BatchChunkError, data.get("errors"))),
+            error=error if isinstance(error, str) else None,
+            parts=tuple(loads(BatchPart, data.get("results"))),
+            created=instant(data.get("created")),
+            finished=instant(data.get("finished")),
+            expires=instant(data.get("expires")),
+        )
+
+    @property
+    def done(self) -> bool:
+        """Whether the batch has ended: done, failed or cancelled."""
+        return self.state in BATCH_ENDED
+
+    def _bound(self, client: Any) -> Batch:
+        object.__setattr__(self, "_client", client)
+        return self
+
+    def _call(self, op: Any) -> Any:
+        if self._client is None:
+            raise InvalidInput(
+                f"batch {self.id} was not returned by a client",
+                hint="read it with gf.predictors.get_batch(predictor, id)",
+            )
+        client = self._client
+        result = client._run(op)
+        if hasattr(result, "__await__"):
+
+            async def bound() -> Any:
+                return _rebind(await result, client)
+
+            return bound()
+        return _rebind(result, client)
+
+    def refresh(self) -> Batch:
+        """The batch as the service has it now."""
+        from generalforecast import _ops
+
+        return self._call(_ops.batch_get(self.predictor, self.id))
+
+    def wait(self, timeout: float | None = None, *, poll: float | None = None) -> Batch:
+        """Polls until the batch ends, every `poll` seconds.
+
+        Raises:
+            Error: When the batch failed, with why.
+            Timeout: Past `timeout` seconds; the batch carries on.
+        """
+        from generalforecast import _ops
+
+        return self._call(_ops.batch_wait(self, timeout=timeout, poll=poll))
+
+    def cancel(self) -> Batch:
+        """Cancels the chunks still to be answered; those already answered stay metered."""
+        from generalforecast import _ops
+
+        return self._call(_ops.batch_cancel(self.predictor, self.id))
+
+    def results(self, path: Any = None) -> Any:
+        """A done batch's answers: one Arrow table, or with `path` a Parquet file written a part at a time.
+
+        Raises:
+            Conflict: For a batch that is not done.
+        """
+        from generalforecast import _ops
+
+        return self._call(_ops.batch_results(self, path))
+
+    def __repr__(self) -> str:
+        """`Batch batch-5d0c... running  74,000 of 250,000 rows  148 credits ($0.148)`."""
+        text = f"Batch {self.id} {self.state}  {self.rows_done:,} of {self.rows:,} rows"
+        return text + f"  {self.credits:g} credits ({money(self.usd)})"
+
+
+def _rebind(value: Any, client: Any) -> Any:
+    """A result with every `Batch` in it bound to the client."""
+    if isinstance(value, Batch):
+        return value._bound(client)
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, Batch):
+                item._bound(client)
+    return value

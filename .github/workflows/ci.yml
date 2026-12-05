@@ -29,6 +29,23 @@ jobs:
       - run: uv run ruff format --check .
       - name: The generated API types match api/openapi.yaml
         run: uv run python api/generate.py --check
+      - name: api/openapi.yaml matches its pin, api/pin.json
+        run: uv run python api/sync.py --check
+
+  spec:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: The pinned spec is gfi's
+        env:
+          # A token that reads generalforecast/gfi, which is private.
+          GH_TOKEN: ${{ secrets.GFI_READ_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::GFI_READ_TOKEN is not set, so api/openapi.yaml was not compared with gfi's spec"
+            exit 0
+          fi
+          python3 api/sync.py --check --upstream
 
   test:
     runs-on: ${{ matrix.os }}

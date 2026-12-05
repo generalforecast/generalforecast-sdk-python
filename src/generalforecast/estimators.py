@@ -4,9 +4,10 @@
 """scikit-learn style estimators over `models.predict`.
 
 Hosted, in-context: fit uploads your rows and trains nothing; predict reads
-them as context. `fit` uploads the rows once as an Arrow snapshot named by
-its digest, so rows the service already holds are never sent again, and
-refuses at once, with `CapacityExceeded`, a context too big to send;
+them as context. `fit` uploads the rows once, named by their digest (one
+Arrow snapshot, or past one request's size a resumable upload), so rows the
+service already holds are never sent again, and refuses at once, with
+`CapacityExceeded`, a context past what an upload holds;
 `predict` sends the queries only. With `verbose`, each call prints one
 line to stderr; `usage_` adds up every call since `fit` and `last_usage_`
 holds the last one's. `estimate` prices a call without making it.

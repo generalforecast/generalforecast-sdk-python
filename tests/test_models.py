@@ -31,7 +31,8 @@ def test_list_and_get_return_the_same_model_shape(fake):
     one = gf.models.get("tabicl-v2", task="classification")
     assert one == next(m for m in models if m.id == one.id)
     # `limits` are the model's own, as the engine's catalog gives them.
-    assert one.kind == "catalog" and one.limits == gf.types.Limits(100000, 10000)
+    assert one.kind == "catalog" and one.limits.context_rows == 100000
+    assert one.limits.inputs == 512 and one.limits.transport.query_rows == 100000
     assert one.digest and one.digest.startswith("sha256:")
     assert one.trained_on.rows == 100000
     with pytest.raises(gf.AmbiguousReference):
@@ -164,21 +165,31 @@ def test_predict_takes_predictor_fields_and_refuses_others(fake):
     assert error.value.hint == "a similar name exists: `horizon`"
 
 
-def test_a_context_past_the_services_snapshot_limits_fails_before_it_is_sent(fake):
+def test_a_context_past_one_request_is_uploaded_in_chunks_and_named_by_digest(fake):
     # The limits are the service's, as `auth.status` says them, asked once.
     fake.limits["snapshot_bytes"] = 1000
-    with pytest.raises(gf.CapacityExceeded) as error:
-        gf.models.predict("tabicl-v2", context=frame(500), queries=frame(1), target="y")
-    assert error.value.limit == 1000 and error.value.actual > 1000
-    assert "gf.contexts.create" in error.value.hint
-    fake.limits.update(snapshot_bytes=1 << 25, snapshot_rows=100)
+    context = frame(500)
+    gf.models.predict("tabicl-v2", context=context, queries=frame(1), target="y")
+    assert not fake.calls_to("PUT", r".*/snapshots")
+    created = fake.calls_to("POST", r".*/contexts")[0].payload
+    assert created["name"].startswith("adhoc-") and created["kind"] == "snapshot"
+    sent = fake.calls_to("POST", r".*/predict")[0].envelope["payload"]["context"]
+    assert sent == {"snapshot": created["data"]["digest"]}
+    # The same rows again send nothing, from this client or another.
+    gf.models.predict("tabicl-v2", context=context, queries=frame(1), target="y")
+    with gf.Client() as other:
+        other.models.predict("tabicl-v2", context=context, queries=frame(1), target="y")
+    assert len(fake.calls_to("POST", r".*/contexts")) == 1
+    assert len(fake.uploads) == 1
+    # Past what an upload holds, nothing is sent.
+    fake.limits.update(upload_rows=100)
     with gf.Client() as other, pytest.raises(gf.CapacityExceeded) as error:
         other.models.predict(
             "tabicl-v2", context=frame(101), queries=frame(1), target="y"
         )
     assert (error.value.limit, error.value.actual) == (100, 101)
-    assert not fake.calls_to("PUT", r".*/snapshots")
-    assert len(fake.calls_to("GET", r"/v1/auth/status")) == 2
+    assert len(fake.calls_to("POST", r".*/contexts")) == 1
+    assert len(fake.calls_to("GET", r"/v1/auth/status")) == 3
 
 
 def test_estimators_fit_uploads_and_fail_fast(fake):
@@ -204,7 +215,7 @@ def test_estimators_fit_uploads_and_fail_fast(fake):
         "inputs": X.shape[1],
         "task": "classification",
     }
-    fake.limits["snapshot_bytes"] = 100
+    fake.limits.update(snapshot_bytes=100, upload_bytes=100)
     puts = len(fake.calls_to("PUT", r".*/snapshots"))
     with gf.Client() as other, pytest.raises(gf.CapacityExceeded):
         gf.Classifier(client=other).fit(X, y)
