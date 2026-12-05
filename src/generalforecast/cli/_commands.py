@@ -454,7 +454,7 @@ COMMANDS_LIST = [
              NAME, run=batch, reached=_views.batch_job_started, needs=("queries",), flags=(
                  Flag("queries", "The queries: a .parquet, .csv, .arrow or .jsonl file", metavar="F"),
                  _flag("key", "The queries' id column, which keys and orders the results (default: row number)"),
-                 ENV, _flag("precision", "fast or exact (default: fast)", choice("fast", "exact")),
+                 ENV, PRECISION,
                  OUT, *WAIT)),
     _command("predictors batches", "List a predictor's batches, newest first", _views.batches_list, NAME,
              key="batches"),

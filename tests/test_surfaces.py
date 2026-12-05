@@ -253,6 +253,25 @@ def test_a_batch_uploads_its_queries_once_waits_and_writes_its_results(adult, tm
     assert error.value.param == "key"
 
 
+def test_a_batch_sends_its_precision_and_refuses_an_unknown_one_before_any_upload(
+    adult,
+):
+    rows = queries(20)
+    gf.predictors.batch("adult-income", rows, precision="exact")
+    sent = adult.calls_to("POST", r".*/predictors/adult-income/batches")
+    assert sent[-1].payload["precision"] == "exact"
+    gf.predictors.batch("adult-income", rows)
+    sent = adult.calls_to("POST", r".*/predictors/adult-income/batches")
+    assert "precision" not in sent[-1].payload
+    uploaded = len(adult.uploads)
+    fresh = queries(30)
+    with pytest.raises(gf.InvalidInput) as refused:
+        gf.predictors.batch("adult-income", fresh, precision="fast_half")
+    assert refused.value.param == "precision"
+    assert len(adult.uploads) == uploaded
+    assert len(adult.calls_to("POST", r".*/predictors/adult-income/batches")) == 2
+
+
 def test_a_failed_batch_raises_with_why(adult):
     adult.batch_ends = "failed"
     with pytest.raises(gf.Error) as error:

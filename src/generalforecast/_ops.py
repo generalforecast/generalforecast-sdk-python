@@ -1841,7 +1841,7 @@ def predictor_batch(
     *,
     key: str | None,
     env: str,
-    precision: str | None,
+    precision: str,
     wait: bool,
     timeout: float | None,
     poll: float | None,
@@ -1849,6 +1849,8 @@ def predictor_batch(
 ) -> Op:
     """Starts a batch job of a predictor's queries; with `wait`, until it ends."""
     name = name_of(predictor, "predictor")
+    # Refused before anything is sent, the queries' upload included.
+    chosen = precision_json(precision)
     payload: dict[str, Any] = {
         "queries": (yield from _batch_queries(state, queries, key))
     }
@@ -1856,8 +1858,7 @@ def predictor_batch(
         payload["key"] = key
     if env != "production":
         payload["env"] = env
-    if precision is not None:
-        payload["precision"] = precision
+    payload.update(chosen)
     request = _http.predictors_batch(name, payload)
     reply = yield replace(request, request_id=call_id(request_id))
     found = _batch_of(reply)

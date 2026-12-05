@@ -577,7 +577,7 @@ class Predictors(_Sync):
         *,
         key: str | None = None,
         env: str = "production",
-        precision: Literal["fast", "exact"] | None = None,
+        precision: Precision = "fast",
         wait: bool = False,
         timeout: float | None = None,
         poll: float | None = None,
@@ -593,7 +593,8 @@ class Predictors(_Sync):
         empty, which the results are keyed and ordered by; left out, each
         query's row number. With `wait` it returns once the batch has ended;
         otherwise call `wait()` on it. The same `request_id` again answers
-        the batch it started.
+        the batch it started. `precision` is `fast`, or `exact` for float32
+        matrix multiplies, priced higher, checked before anything is sent.
         """
         return self._run(
             _ops.predictor_batch(
@@ -1414,7 +1415,7 @@ class AsyncPredictors(_Async):
         *,
         key: str | None = None,
         env: str = "production",
-        precision: Literal["fast", "exact"] | None = None,
+        precision: Precision = "fast",
         wait: bool = False,
         timeout: float | None = None,
         poll: float | None = None,
