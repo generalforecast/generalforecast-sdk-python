@@ -46,7 +46,7 @@ from generalforecast.cli._spec import (
     switch,
 )
 from generalforecast.term import duration, plural
-from generalforecast.types import TASKS
+from generalforecast.types import PRECISIONS, TASKS
 
 # Seconds between pages of `gf predictors logs --follow`.
 FOLLOW_SECONDS = 2.0
@@ -82,6 +82,13 @@ def _flag(
     name: str, help: str, kind: Kind = TEXT, metavar: str = "C", **more: Any
 ) -> Flag:
     return Flag(name, help, kind, metavar=metavar if kind is TEXT else None, **more)
+
+
+PRECISION = _flag(
+    "precision",
+    "fast, or exact for float32 matrix multiplies, priced higher (default: fast)",
+    choice(*PRECISIONS),
+)
 
 
 SQL = (
@@ -342,11 +349,11 @@ COMMANDS_LIST = [
     _command("experiments create", "Create an experiment and start run 1", _views.run_ended,
              run=experiment_create, reached=_views.experiment_created,
              flags=(*SETUP[-1:], *SETUP[1:2], _flag("name", "The name (default: CONTEXT-TARGET)", metavar="N"),
-                    SETUP[0], *SETUP[2:-1], MODELS, *WAIT)),
+                    SETUP[0], *SETUP[2:-1], MODELS, PRECISION, *WAIT)),
     _command("experiments estimate", "Price run 1 of an experiment without starting it", _views.experiment_estimate,
-             flags=(*SETUP[-1:], *SETUP[1:2], *SETUP[2:-1], MODELS)),
+             flags=(*SETUP[-1:], *SETUP[1:2], *SETUP[2:-1], MODELS, PRECISION)),
     _command("experiments run", "Start another run with the same setup", _views.run_ended, NAME,
-             flags=(MODELS, *WAIT)),
+             flags=(MODELS, PRECISION, *WAIT)),
     _command("experiments update", "Change an experiment's setup; earlier runs become stale",
              _views.experiment_updated, NAME, flags=SETUP),
     _command("experiments get", "Show an experiment's leaderboard", _views.leaderboard, NAME,
@@ -381,7 +388,7 @@ COMMANDS_LIST = [
              _views.predictors_revisions, NAME, before=_get("predictors.get"), key="revisions"),
     _command("predictors predict", "Score rows with a predictor", _views.predicted, NAME, flags=(
         Flag("queries", "The rows to score", metavar="F"), ENV,
-        _flag("as-of", "Read a live context as it was then", metavar="T"), OUTPUT)),
+        _flag("as-of", "Read a live context as it was then", metavar="T"), PRECISION, OUTPUT)),
     _command("predictors promote", "Point an environment at what another serves", _views.promoted, NAME,
              before=_get("predictors.get"), flags=(
                  Flag("from", "The environment to take from (default: staging)", to="from_env", metavar="E"),
@@ -430,7 +437,7 @@ COMMANDS_LIST = [
     _command("models predict", "Score rows with a model and context rows sent once by digest", _views.predicted,
              NAME, flags=(Flag("context", "The context rows", metavar="F"), Flag("queries", "The rows to score",
                                                                               metavar="F"),
-                          *SPEC[2:], OUTPUT)),
+                          *SPEC[2:], PRECISION, OUTPUT)),
     _command("snapshots create", "Upload a training table in chunks", _views.snapshot_created, NAME,
              needs=("data", "target", "task"), flags=(
         Flag("file", "The table", to="data", metavar="F"),

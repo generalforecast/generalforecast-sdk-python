@@ -266,3 +266,13 @@ def test_predict_sends_its_precision(fake):
     assert fake.last_prediction["precision"] == "exact"
     gf.models.predict("tabicl-v2", context=frame(4), queries=frame(1), target="y")
     assert "precision" not in fake.last_prediction
+
+
+def test_an_unknown_precision_is_refused_before_the_context_is_sent(fake):
+    with pytest.raises(gf.InvalidInput) as refused:
+        gf.models.predict(
+            "tabicl-v2", context=frame(4), queries=frame(1), target="y", precision="f32"
+        )
+    assert refused.value.param == "precision"
+    assert not fake.calls_to("PUT", r".*/snapshots")
+    assert not fake.calls_to("POST", r".*/predict")

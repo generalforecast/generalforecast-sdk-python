@@ -137,6 +137,10 @@ class _Base:
         )
         return f"{type(self).__name__}({params})  # {note}"
 
+    def _check_precision(self) -> None:
+        """Refuses a precision the service does not take, before `fit` sends anything."""
+        _ops.precision_json(self.precision)
+
     def _hosted(self) -> Any:
         if self.client is None:
             from generalforecast.client import default
@@ -295,6 +299,7 @@ class Classifier(_Tabular):
 
     def fit(self, X: Any, y: Any) -> Self:
         """Uploads the labeled rows as the context; `classes_` in sorted order."""
+        self._check_precision()
         rows = self._fit(X, y)
         labels = [v for v in rows[self.target_].to_pylist() if v is not None]
         self.classes_ = np.asarray(
@@ -370,6 +375,7 @@ class Regressor(_Tabular):
 
     def fit(self, X: Any, y: Any) -> Self:
         """Uploads the rows and their numeric targets as the context."""
+        self._check_precision()
         try:
             values = np.asarray(y, dtype=float)
         except (TypeError, ValueError):
@@ -462,6 +468,7 @@ class Forecaster(_Base):
 
     def fit(self, X: Any, y: Any = None) -> Self:
         """Uploads the history as the context."""
+        self._check_precision()
         self._forget()
         history = _data.table(X, what="X")
         if y is not None:

@@ -59,3 +59,32 @@ def test_the_async_client_runs_the_same_operations(fake):
     assert ctx.state == "ready" and exp.run.state == "finished"
     assert p.environments["production"].state == "ready"
     assert out.rows == 3 and direct.rows == 3
+
+
+def test_the_async_client_sends_each_calls_precision(fake):
+    async def go():
+        async with gf.AsyncClient() as client:
+            frame = pd.DataFrame({"age": [1, 2, 3], "income": ["a", "b", "a"]})
+            await client.contexts.create("adult", data=frame)
+            p = await client.predictors.create(
+                "adult-income", context="adult", model="tabicl-v2", target="income"
+            )
+            queries = frame.drop(columns="income")
+            await client.predictors.predict(p, queries, precision="exact")
+            await client.models.predict(
+                "tabicl-v2",
+                context=frame,
+                queries=queries,
+                target="income",
+                precision="exact",
+            )
+            exp = await client.experiments.create(
+                context="adult", target="income", precision="exact"
+            )
+            return exp
+
+    exp = asyncio.run(go())
+    predicted = fake.calls_to("POST", r".*/predictors/adult-income/predict")[-1]
+    assert predicted.envelope["payload"]["precision"] == "exact"
+    assert fake.last_prediction["precision"] == "exact"
+    assert exp.run.precision == "exact"

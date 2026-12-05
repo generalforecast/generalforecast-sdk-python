@@ -156,12 +156,13 @@ export type ModelField = ModelId | ModelName;
 
 /**
  * what a call's float32 matrix multiplies run at. `fast` lets them take TensorFloat-32
- * where the GPU has it; `exact` keeps them float32 and is priced higher. A context
- * holds as many rows at either: the service caches it in half precision at both. A
- * context is fit and encoded apart at each, so an answer at one never reads what the
- * other computed
+ * where the GPU has it; `exact` keeps them float32 and is priced higher. `fast_half` is
+ * experimental, priced as `fast` and kept for measuring alone: fast's matrix multiplies
+ * with half-precision attention (float16 cuDNN on a GPU). It becomes `fast` or goes
+ * once measured. A context is fit and encoded apart at each, so an answer at one never
+ * reads what another computed. A result says the precision it ran at.
  */
-export type Precision = "fast" | "exact";
+export type Precision = "fast" | "exact" | "fast_half";
 
 /** a context the service holds by its digest */
 export interface SnapshotReference {
@@ -2822,6 +2823,7 @@ export interface ExperimentCreate {
   holdout?: Holdout;
   sql?: string;
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 
@@ -2865,6 +2867,7 @@ export interface ExperimentRun {
   state: "queued" | "running" | "finished" | "failed" | "cancelled";
   stale: boolean;
   models: ModelId[];
+  precision?: Precision;
   metric: string;
   lower_is_better: boolean;
   held_rows: number;
@@ -2936,6 +2939,7 @@ export interface ExperimentList {
 
 export interface ExperimentRunCreate {
   models?: ModelField[];
+  precision?: Precision;
   dry_run?: boolean;
 }
 

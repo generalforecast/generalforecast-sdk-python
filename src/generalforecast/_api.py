@@ -487,8 +487,8 @@ ModelField = ModelId | ModelName
 _decode_ModelField: Decoder = _union(_decode_ModelId, _decode_ModelName)
 
 
-Precision = Literal["fast", "exact"]
-_decode_Precision: Decoder = _literal("fast", "exact")
+Precision = Literal["fast", "exact", "fast_half"]
+_decode_Precision: Decoder = _literal("fast", "exact", "fast_half")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -7455,6 +7455,7 @@ class ExperimentCreate(Payload):
     holdout: Holdout | None = None
     sql: str | None = None
     models: tuple[ModelField, ...] | None = None
+    precision: Precision | None = None
     dry_run: bool | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
@@ -7472,6 +7473,7 @@ class ExperimentCreate(Payload):
         Field("holdout", "holdout", False, _record(Holdout)),
         Field("sql", "sql", False, _text),
         Field("models", "models", False, _items(_decode_ModelField)),
+        Field("precision", "precision", False, _decode_Precision),
         Field("dry_run", "dry_run", False, _boolean),
     )
 
@@ -7573,6 +7575,7 @@ class ExperimentRun(Payload):
     origin: Origin
     error: str | None
     url: str
+    precision: Precision | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("experiment", "experiment", True, _decode_Name),
@@ -7585,6 +7588,7 @@ class ExperimentRun(Payload):
         ),
         Field("stale", "stale", True, _boolean),
         Field("models", "models", True, _items(_decode_ModelId)),
+        Field("precision", "precision", False, _decode_Precision),
         Field("metric", "metric", True, _text),
         Field("lower_is_better", "lower_is_better", True, _boolean),
         Field("held_rows", "held_rows", True, _integer),
@@ -7722,10 +7726,12 @@ class ExperimentRunCreate(Payload):
     """The ExperimentRunCreate schema."""
 
     models: tuple[ModelField, ...] | None = None
+    precision: Precision | None = None
     dry_run: bool | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("models", "models", False, _items(_decode_ModelField)),
+        Field("precision", "precision", False, _decode_Precision),
         Field("dry_run", "dry_run", False, _boolean),
     )
 

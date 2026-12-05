@@ -199,3 +199,16 @@ def test_an_estimators_precision_goes_with_each_predict_and_estimate(fake):
     clf.estimate(adult(5))
     sent = fake.calls_to("POST", r".*/estimate")[-1]
     assert sent.envelope["payload"]["precision"] == "exact"
+
+
+@pytest.mark.parametrize("cls", [gf.Classifier, gf.Regressor, gf.Forecaster])
+def test_an_unknown_precision_is_refused_before_fit_uploads(fake, cls):
+    estimator = (
+        cls(target="units", time="week", horizon=4, precision="f32")
+        if cls is gf.Forecaster
+        else cls(precision="f32")
+    )
+    with pytest.raises(gf.InvalidInput) as refused:
+        estimator.fit(adult(), income())
+    assert refused.value.param == "precision"
+    assert not uploads(fake)

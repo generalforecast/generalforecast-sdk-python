@@ -835,13 +835,16 @@ def experiment_create(
     wait: bool,
     timeout: float | None,
     poll: float | None = None,
+    precision: str = "fast",
 ) -> Op:
-    """Creates an experiment and starts run 1."""
+    """Creates an experiment and starts run 1, its models' calls at `precision`."""
+    chosen = precision_json(precision)
     if values.get("name") is not None:
         _checked_name(values["name"], "experiment")
     payload = setup(values)
     if models is not None:
         payload["models"] = _names(models, "models")
+    payload.update(chosen)
     reply = yield _http.experiments_create(payload)
     found = load(Experiment, reply.result)
     yield Reached(found)
@@ -854,11 +857,15 @@ def experiment_create(
     )
 
 
-def experiment_estimate(values: Mapping[str, Any], models: Any) -> Op:
-    """Prices an experiment's run 1 without starting it."""
+def experiment_estimate(
+    values: Mapping[str, Any], models: Any, precision: str = "fast"
+) -> Op:
+    """Prices an experiment's run 1 at `precision` without starting it."""
+    chosen = precision_json(precision)
     payload = setup(values)
     if models is not None:
         payload["models"] = _names(models, "models")
+    payload.update(chosen)
     payload["dry_run"] = True
     reply = yield _http.experiments_create(payload)
     result = reply.result or {}
@@ -873,10 +880,11 @@ def experiment_run(
     wait: bool,
     timeout: float | None,
     poll: float | None = None,
+    precision: str = "fast",
 ) -> Op:
-    """Starts another run of an experiment."""
+    """Starts another run of an experiment, its models' calls at `precision`."""
     name = name_of(experiment, "experiment")
-    payload: dict[str, Any] = {}
+    payload: dict[str, Any] = precision_json(precision)
     if models is not None:
         payload["models"] = _names(models, "models")
     reply = yield _http.experiments_run(name, payload)
@@ -1433,6 +1441,8 @@ def model_predict(
     precision: str = "fast",
 ) -> Op:
     """Scores queries with a model, its context sent once by digest."""
+    # Refused before anything is sent, the context's upload included.
+    chosen = precision_json(precision)
     for key in fields:
         if key not in PREDICTOR_FIELDS or key in ("context", "model", "target", "task"):
             raise InvalidInput(
@@ -1457,7 +1467,7 @@ def model_predict(
         "target": target,
         "context": {"snapshot": digest},
         **spec_json(fields, partial=False),
-        **precision_json(precision),
+        **chosen,
     }
     series = tuple(fields.get("series") or ())
     return (
@@ -1682,11 +1692,12 @@ def predict_estimate(
     `inputs` is the context's input columns, which with its rows place it
     against the large-context line; left out, the service takes 32.
     """
+    chosen = precision_json(precision)
     payload: dict[str, Any] = {
         "model": model,
         "context_rows": context_rows,
         "queries": queries,
-        **precision_json(precision),
+        **chosen,
     }
     if inputs is not None:
         payload["inputs"] = inputs

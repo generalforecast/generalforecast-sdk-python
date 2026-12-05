@@ -467,6 +467,9 @@ class Run:
     state: Literal["queued", "running", "finished", "failed", "cancelled"] = "queued"
     stale: bool = False
     models: tuple[str, ...] = ()
+    # What its models' calls ran at, as the service names it: `fast`, `exact`,
+    # or the service's experimental `fast_half`, which a call cannot ask for.
+    precision: str | None = None
     metric: str = ""
     lower_is_better: bool = False
     held_rows: int = 0

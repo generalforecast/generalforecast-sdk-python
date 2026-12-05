@@ -245,6 +245,7 @@ class Experiments(_Sync):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
@@ -254,6 +255,8 @@ class Experiments(_Sync):
         `name` defaults to `<context>-<target>`; `task` is inferred from the
         target; `models=None` runs the recommended set. `holdout` left out is
         the last 20% by `time` when one is declared, else a random 20%.
+        `precision` is what its models' matrix multiplies run at: `fast`, or
+        `exact` for float32, priced higher.
 
         Raises:
             Error: Not recoverable, when the run fails.
@@ -263,7 +266,9 @@ class Experiments(_Sync):
             name=name, title=title, context=context, target=target, task=task, id=id,
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
-        return self._run(_ops.experiment_create(values, models, wait, timeout, poll))
+        return self._run(
+            _ops.experiment_create(values, models, wait, timeout, poll, precision)
+        )
 
     def estimate(
         self,
@@ -281,25 +286,29 @@ class Experiments(_Sync):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
     ) -> Estimate:
         """What `create` with the same arguments would cost, without starting it."""
         values = _setup(
             name=name, title=title, context=context, target=target, task=task, id=id,
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
-        return self._run(_ops.experiment_estimate(values, models))
+        return self._run(_ops.experiment_estimate(values, models, precision))
 
     def run(
         self,
         experiment: str | Experiment,
         *,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
     ) -> Experiment:
-        """Starts another run with the same setup."""
-        return self._run(_ops.experiment_run(experiment, models, wait, timeout, poll))
+        """Starts another run with the same setup; `precision` as `create` takes it."""
+        return self._run(
+            _ops.experiment_run(experiment, models, wait, timeout, poll, precision)
+        )
 
     def update(
         self,
@@ -1001,6 +1010,7 @@ class AsyncExperiments(_Async):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
@@ -1011,7 +1021,7 @@ class AsyncExperiments(_Async):
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
         return await self._run(
-            _ops.experiment_create(values, models, wait, timeout, poll)
+            _ops.experiment_create(values, models, wait, timeout, poll, precision)
         )
 
     async def estimate(
@@ -1030,26 +1040,28 @@ class AsyncExperiments(_Async):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
     ) -> Estimate:
         """See `Experiments.estimate`."""
         values = _setup(
             name=name, title=title, context=context, target=target, task=task, id=id,
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
-        return await self._run(_ops.experiment_estimate(values, models))
+        return await self._run(_ops.experiment_estimate(values, models, precision))
 
     async def run(
         self,
         experiment: str | Experiment,
         *,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
     ) -> Experiment:
         """See `Experiments.run`."""
         return await self._run(
-            _ops.experiment_run(experiment, models, wait, timeout, poll)
+            _ops.experiment_run(experiment, models, wait, timeout, poll, precision)
         )
 
     async def update(

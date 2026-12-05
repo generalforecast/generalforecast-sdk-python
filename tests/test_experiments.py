@@ -165,3 +165,25 @@ def test_a_wait_checks_every_poll_seconds(adult, monkeypatch):
     with pytest.raises(gf.InvalidInput) as error:
         gf.experiments.wait("adult-income", poll=0)
     assert error.value.param == "poll"
+
+
+def test_a_run_takes_its_precision_and_reads_the_one_it_ran_at(adult):
+    estimate_at = {"context": "adult", "target": "income", "models": MODELS}
+    gf.experiments.estimate(**estimate_at, precision="exact")
+    exp = gf.experiments.create(**estimate_at, precision="exact")
+    sent = [c.payload for c in adult.calls_to("POST", r".*/experiments")]
+    assert [p.get("precision") for p in sent] == ["exact", "exact"]
+    assert exp.run.precision == "exact"
+    # `fast` is the service's default, so a run at it sends none.
+    second = gf.experiments.run(exp, models=["kumo-large"])
+    assert (
+        "precision"
+        not in adult.calls_to("POST", r".*/experiments/adult-income/runs")[-1].payload
+    )
+    assert second.run.precision == "fast"
+    # The service's experimental `fast_half` reads as it is, though no call asks for it.
+    adult.experiments["adult-income"]["_runs"][-1]["precision"] = "fast_half"
+    assert gf.experiments.get("adult-income").run.precision == "fast_half"
+    with pytest.raises(gf.InvalidInput) as refused:
+        gf.experiments.run(exp, precision="fast_half")
+    assert refused.value.param == "precision"
