@@ -121,7 +121,7 @@ export interface ApiError {
   hint?: string;
   limit?: number;
   actual?: number;
-  unit?: "rows" | "cells" | "columns" | "bytes" | "items";
+  unit?: "rows" | "cells" | "columns" | "bytes" | "items" | "seconds";
   model?: string;
   upload_route?: string;
 }
@@ -430,6 +430,30 @@ export interface ResultReply extends Envelope {
 export type PredictionId = string;
 
 /**
+ * how far a running prediction has got, as the server that runs it reports it, every 10
+ * s and every 2 s near its deadline: its `phase`, `queued` (behind other calls' work,
+ * at `position`), `loading` (its model), `fit`, `encode` (its context, then its
+ * queries) or `decode` (its answers); the phase's items `done` of `total` in its
+ * current run, or its rows where it counts no items; its query rows answered; its share
+ * done, `percent`, and the seconds its phase has left at the rate it has moved
+ * (`eta_seconds`); when the plane stops waiting for it (`deadline`), which each report
+ * that moves on extends; and when it last reported (`updated`)
+ */
+export interface PredictionProgress {
+  phase: "queued" | "loading" | "fit" | "encode" | "decode" | null;
+  done: number | null;
+  total: number | null;
+  rows_done: number;
+  rows_total: number;
+  position: number | null;
+  percent: number | null;
+  eta_seconds: number | null;
+  deadline: number | null;
+  updated: number;
+  long_call_limit: boolean;
+}
+
+/**
  * a prediction the hosted plane accepted and is still working on: `starting` while
  * hosted inference starts, `running` once it has taken the work
  */
@@ -438,6 +462,7 @@ export interface PredictionStatus {
   state: "starting" | "running";
   created: number;
   retry_after: number;
+  progress?: PredictionProgress | null;
 }
 
 export interface PredictionAccepted extends Envelope {
@@ -3101,6 +3126,8 @@ export interface BatchRows {
 export interface BatchProgress {
   chunks: BatchChunks;
   rows: BatchRows;
+  percent?: number | null;
+  eta_seconds?: number | null;
 }
 
 /** what the batch's answered chunks were metered */
@@ -3462,6 +3489,7 @@ export interface RequestTelemetry {
   stage: string | null;
   stages: TelemetrySpan[];
   events: TelemetryEvent[];
+  progress?: PredictionProgress | null;
   rows_back: RowBack[] | null;
 }
 

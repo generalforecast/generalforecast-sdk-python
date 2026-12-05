@@ -1421,6 +1421,35 @@ WAITING = {
     "starting": "waiting for a GPU (cold start)",
     "running": "predicting",
 }
+PHASES = {
+    "queued": "queued behind other calls",
+    "loading": "loading the model",
+    "fit": "fitting",
+    "encode": "encoding",
+    "decode": "predicting",
+}
+
+
+def _waiting(state: str, progress: Any) -> str:
+    """What an accepted prediction is doing: its state, or the phase its progress says, how far and how long it has left."""
+    if not isinstance(progress, Mapping) or not progress.get("phase"):
+        return WAITING.get(state, state)
+    from generalforecast.term import duration
+
+    phase = str(progress["phase"])
+    text = PHASES.get(phase, phase)
+    position = progress.get("position")
+    if phase == "queued" and isinstance(position, int):
+        text += f", {position:,} ahead"
+    percent = progress.get("percent")
+    if isinstance(percent, (int, float)):
+        text += f"  {percent:.0f}%"
+    eta = progress.get("eta_seconds")
+    if isinstance(eta, (int, float)) and eta > 0:
+        text += f", about {duration(eta)} left"
+    if progress.get("long_call_limit"):
+        text += "  (waiting for another long call of the project to end)"
+    return text
 
 
 # How many times a prediction part is sent again, under its request id, after
@@ -1484,7 +1513,7 @@ def _followed(request: _http.Request, label: str, log: str) -> Op:
         took = time.monotonic() - began
         status = reply.result or {}
         state = str(status.get("state") or "starting")
-        yield Say(f"{label}  {WAITING.get(state, state)}", log=log)
+        yield Say(f"{label}  {_waiting(state, status.get('progress'))}", log=log)
         wait = status.get("retry_after") or reply.headers.get("retry-after") or 1
         left = min(max(float(wait), 0.0), 30.0) - took
         if left > 0:

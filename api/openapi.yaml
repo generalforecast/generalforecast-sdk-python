@@ -485,8 +485,22 @@ paths:
         could not answer in time was accepted with `202` and this route as
         its `Location`, as is one a server given an accepted timeout was
         still running at 0.8 of its request timeout. While it is still starting or running, the reply is
-        `202` with the accept's envelope, its current `state`, a
-        `Retry-After` and the `Location` again. Once it has its answer, the
+        `202` with the accept's envelope, its current `state`, how far it
+        has got (`progress`: its phase, the phase's items done and in all,
+        its share done, the seconds the phase has left at its measured rate
+        and its current `deadline`), a `Retry-After` and the `Location`
+        again. A prediction has 1,200 s before it says anything; each
+        report of progress from the server that runs it extends its
+        deadline to 120 s from then, up to 2 h from when it began, so an
+        encode that keeps moving runs past 1,200 s, one that stops moving
+        fails 120 s after it last moved with a `504`, and one still running
+        at 2 h fails with a `422` `CapacityExceeded` (`time_limit_exceeded`)
+        that says to send a batch job or read a stored context by
+        retrieval. A project runs at most 4 predictions past 1,200 s at
+        once; another is extended as soon as one of them ends, its
+        progress says `long_call_limit` while it waits for that, and if
+        none ends by its deadline it ends with a `429`
+        `long_call_limit_reached`. Time queued counts toward the 2 h. Once it has its answer, the
         reply is that answer exactly, as the prediction itself would have
         been answered: its status, body and `Retry-After`, a `200` with the
         predictions or the error. It takes the permission predicting does,
@@ -8637,7 +8651,7 @@ components:
           description: the prediction to poll, `/v1/projects/{project}/predictions/{id}`
           schema: {type: string}
         Retry-After:
-          description: seconds before polling again, 5 or the pool's longer wait, at most 30
+          description: seconds before polling again, 5 or the pool's longer wait, at most 30; while its progress says how long its phase has left, half that, from 1 to 30
           schema: {type: integer, minimum: 1, maximum: 30}
         Preference-Applied:
           description: "`respond-async`, on the accept"
@@ -8900,6 +8914,8 @@ components:
         QuotaExceeded: {code: CapacityExceeded, status: 429, class: caller, meaning: "a project's or workspace's quota, which lifts when the caller deletes or ends something"}
         RunLimitReached: {code: CapacityExceeded, status: 429, class: caller, meaning: "the project has as many runs queued or running as it may"}
         RunCapReached: {code: CapacityExceeded, status: 429, class: caller, meaning: "the experiment has as many runs as it may"}
+        TimeLimitExceeded: {code: CapacityExceeded, status: 422, class: caller, meaning: "a prediction ran as long as one call may, 2 h, and was stopped; a batch job or a stored context read by retrieval takes its work"}
+        LongCallLimitReached: {code: CapacityExceeded, status: 429, class: caller, meaning: "a prediction reached its budget while its project ran as many predictions past theirs as it may, and was stopped; it is not retried, as a retry starts its work again"}
         SnapshotQuotaExceeded: {code: CapacityExceeded, status: 429, class: caller, meaning: "the project's snapshots would pass its quota"}
         BodyTooLarge: {code: CapacityExceeded, status: 413, class: caller, meaning: "the request body is past one request's bytes"}
         ContextCapacityExceeded: {code: CapacityExceeded, status: 422, class: caller, meaning: "the context holds as many rows as it may"}
@@ -8990,8 +9006,8 @@ components:
         actual: {type: integer}
         unit:
           type: string
-          enum: [rows, cells, columns, bytes, items]
-          description: what a `CapacityExceeded` refusal's `limit` and `actual` count; `items` counts resources, such as experiments or invitations
+          enum: [rows, cells, columns, bytes, items, seconds]
+          description: what a `CapacityExceeded` refusal's `limit` and `actual` count; `items` counts resources, such as experiments or invitations, and `seconds` the time a call ran
         model: {type: string, description: the model whose limit a `CapacityExceeded` refusal names, when it is a model's}
         upload_route:
           type: string
@@ -9493,6 +9509,44 @@ components:
         state: {type: string, enum: [starting, running]}
         created: {type: number, description: when it was accepted, in unix seconds}
         retry_after: {type: integer, minimum: 1, maximum: 30, description: seconds before polling again}
+        progress:
+          description: how far it has got, as the server that runs it last said; null before it said anything
+          oneOf:
+          - $ref: "#/components/schemas/PredictionProgress"
+          - type: "null"
+
+    PredictionProgress:
+      type: object
+      description: |
+        how far a running prediction has got, as the server that runs it
+        reports it, every 10 s and every 2 s near its deadline: its `phase`, `queued` (behind other
+        calls' work, at `position`), `loading` (its model), `fit`, `encode`
+        (its context, then its queries) or `decode` (its answers); the
+        phase's items `done` of `total` in its current run, or its rows
+        where it counts no items; its query rows answered; its share done,
+        `percent`, and the seconds its phase has left at the rate it has
+        moved (`eta_seconds`); when the plane stops waiting for it
+        (`deadline`), which each report that moves on extends; and when it
+        last reported (`updated`)
+      required: [phase, done, total, rows_done, rows_total, position, percent, eta_seconds, deadline, updated, long_call_limit]
+      additionalProperties: false
+      properties:
+        phase:
+          oneOf:
+          - {type: string, enum: [queued, loading, fit, encode, decode]}
+          - type: "null"
+        done: {type: [integer, "null"], minimum: 0}
+        total: {type: [integer, "null"], minimum: 0}
+        rows_done: {type: integer, minimum: 0}
+        rows_total: {type: integer, minimum: 0}
+        position: {type: [integer, "null"], minimum: 0, description: calls ahead of it in the server's queue while it is queued}
+        percent: {type: [number, "null"], minimum: 0, maximum: 100}
+        eta_seconds: {type: [number, "null"], minimum: 0}
+        deadline: {type: [number, "null"], description: when the plane stops waiting for it unless it reports progress, in unix seconds}
+        updated: {type: number, description: when it last reported, in unix seconds}
+        long_call_limit:
+          type: boolean
+          description: "true while it is near its deadline and its project runs as many predictions past their budget as it may: it is extended once one of them ends, and otherwise ends at its deadline with a 429 `long_call_limit_reached`"
 
     PredictionAccepted:
       allOf:
@@ -14566,6 +14620,8 @@ components:
       properties:
         chunks: {$ref: "#/components/schemas/BatchChunks"}
         rows: {$ref: "#/components/schemas/BatchRows"}
+        percent: {type: [number, "null"], minimum: 0, maximum: 100, description: its rows done, chunks in flight as their servers report them}
+        eta_seconds: {type: [number, "null"], minimum: 0, description: "seconds its rows left take at the rate its rows have come since it was created; null until it has rows done, and once it is not running"}
 
     BatchCost:
       type: object
@@ -15102,6 +15158,11 @@ components:
         stage: {type: [string, "null"], description: "start, queue, load, encode or decode; null once ended"}
         stages: {type: array, items: {$ref: "#/components/schemas/TelemetrySpan"}}
         events: {type: array, items: {$ref: "#/components/schemas/TelemetryEvent"}}
+        progress:
+          description: "how far it has got while it is answered, as its server last said; null once it ended or before it said"
+          oneOf:
+          - $ref: "#/components/schemas/PredictionProgress"
+          - type: "null"
         rows_back:
           description: "its latest rows back, newest first, each with when it came in seconds since the request; null without contexts:history"
           oneOf:

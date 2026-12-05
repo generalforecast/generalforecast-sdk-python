@@ -62,7 +62,7 @@ class ContextWarning(UserWarning):
     """
 
 
-UNITS = ("rows", "cells", "columns", "bytes", "items")
+UNITS = ("rows", "cells", "columns", "bytes", "items", "seconds")
 
 
 def amount(value: Any, unit: str | None) -> str:

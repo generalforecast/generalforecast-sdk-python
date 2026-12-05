@@ -393,7 +393,7 @@ class Error(Payload):
     hint: str | None = None
     limit: int | None = None
     actual: int | None = None
-    unit: Literal["rows", "cells", "columns", "bytes", "items"] | None = None
+    unit: Literal["rows", "cells", "columns", "bytes", "items", "seconds"] | None = None
     model: str | None = None
     upload_route: str | None = None
 
@@ -410,7 +410,7 @@ class Error(Payload):
             "unit",
             "unit",
             False,
-            _literal("rows", "cells", "columns", "bytes", "items"),
+            _literal("rows", "cells", "columns", "bytes", "items", "seconds"),
         ),
         Field("model", "model", False, _text),
         Field("upload_route", "upload_route", False, _text),
@@ -1009,6 +1009,52 @@ _decode_PredictionId: Decoder = _pattern("^pred-[0-9a-f]{24}$")
 
 
 @dataclass(frozen=True, kw_only=True)
+class PredictionProgress(Payload):
+    """The PredictionProgress schema.
+
+    how far a running prediction has got, as the server that runs it reports it, every
+    10 s and every 2 s near its deadline: its `phase`, `queued` (behind other calls'
+    work, at `position`), `loading` (its model), `fit`, `encode` (its context, then its
+    queries) or `decode` (its answers); the phase's items `done` of `total` in its
+    current run, or its rows where it counts no items; its query rows answered; its
+    share done, `percent`, and the seconds its phase has left at the rate it has moved
+    (`eta_seconds`); when the plane stops waiting for it (`deadline`), which each
+    report that moves on extends; and when it last reported (`updated`)
+    """
+
+    phase: Literal["queued", "loading", "fit", "encode", "decode"] | None
+    done: int | None
+    total: int | None
+    rows_done: int
+    rows_total: int
+    position: int | None
+    percent: float | None
+    eta_seconds: float | None
+    deadline: float | None
+    updated: float
+    long_call_limit: bool
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field(
+            "phase",
+            "phase",
+            True,
+            _union(_literal("queued", "loading", "fit", "encode", "decode"), _null),
+        ),
+        Field("done", "done", True, _union(_integer, _null)),
+        Field("total", "total", True, _union(_integer, _null)),
+        Field("rows_done", "rows_done", True, _integer),
+        Field("rows_total", "rows_total", True, _integer),
+        Field("position", "position", True, _union(_integer, _null)),
+        Field("percent", "percent", True, _union(_number, _null)),
+        Field("eta_seconds", "eta_seconds", True, _union(_number, _null)),
+        Field("deadline", "deadline", True, _union(_number, _null)),
+        Field("updated", "updated", True, _number),
+        Field("long_call_limit", "long_call_limit", True, _boolean),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class PredictionStatus(Payload):
     """The PredictionStatus schema.
 
@@ -1020,12 +1066,19 @@ class PredictionStatus(Payload):
     state: Literal["starting", "running"]
     created: float
     retry_after: int
+    progress: PredictionProgress | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("id", "id", True, _decode_PredictionId),
         Field("state", "state", True, _literal("starting", "running")),
         Field("created", "created", True, _number),
         Field("retry_after", "retry_after", True, _integer),
+        Field(
+            "progress",
+            "progress",
+            False,
+            _union(_record(PredictionProgress), _null),
+        ),
     )
 
 
@@ -7999,10 +8052,14 @@ class BatchProgress(Payload):
 
     chunks: BatchChunks
     rows: BatchRows
+    percent: float | None = None
+    eta_seconds: float | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("chunks", "chunks", True, _record(BatchChunks)),
         Field("rows", "rows", True, _record(BatchRows)),
+        Field("percent", "percent", False, _union(_number, _null)),
+        Field("eta_seconds", "eta_seconds", False, _union(_number, _null)),
     )
 
 
@@ -8797,6 +8854,7 @@ class RequestTelemetry(Payload):
     stages: tuple[TelemetrySpan, ...]
     events: tuple[TelemetryEvent, ...]
     rows_back: tuple[RowBack, ...] | None
+    progress: PredictionProgress | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("request_id", "request_id", True, _text),
@@ -8823,6 +8881,12 @@ class RequestTelemetry(Payload):
         Field("stage", "stage", True, _union(_text, _null)),
         Field("stages", "stages", True, _items(_record(TelemetrySpan))),
         Field("events", "events", True, _items(_record(TelemetryEvent))),
+        Field(
+            "progress",
+            "progress",
+            False,
+            _union(_record(PredictionProgress), _null),
+        ),
         Field("rows_back", "rows_back", True, _union(_items(_record(RowBack)), _null)),
     )
 

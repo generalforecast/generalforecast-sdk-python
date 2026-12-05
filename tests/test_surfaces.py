@@ -304,3 +304,18 @@ def test_the_spec_copy_matches_its_pin():
         check=False,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_a_poll_says_how_far_a_long_prediction_has_got():
+    from generalforecast._ops import _waiting
+
+    assert _waiting("starting", None) == "waiting for a GPU (cold start)"
+    progress = {"phase": "encode", "percent": 42.4, "eta_seconds": 75, "position": None,
+                "long_call_limit": False}  # fmt: skip
+    assert _waiting("running", progress) == "encoding  42%, about 1m15s left"
+    queued = {"phase": "queued", "position": 3, "percent": None, "eta_seconds": None,
+              "long_call_limit": True}  # fmt: skip
+    assert _waiting("running", queued) == (
+        "queued behind other calls, 3 ahead  (waiting for another long call of the "
+        "project to end)"
+    )
