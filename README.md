@@ -73,8 +73,11 @@ keeps the model's matrix multiplies in float32 and is priced higher.
 precision="exact")`, `gf.Classifier("tabicl-v2", precision="exact")` and
 `gf.experiments.create(..., precision="exact")` all take it, and so do the
 CLI's `predictors predict`, `models predict` and `experiments` commands as
-`--precision exact`. A context holds as many rows at either precision. An
-unknown precision is refused before anything is sent.
+`--precision exact`. `fast_half` is the service's experimental precision,
+priced as `fast`: fast's matrix multiplies with half-precision attention,
+kept for measuring until it becomes `fast` or goes. A context holds as many
+rows at each precision. An unknown precision is refused before anything is
+sent.
 
 ## Logging in
 
@@ -167,7 +170,13 @@ is as it goes.
 context once, named by its digest: as one Arrow snapshot within the sizes the
 service publishes for one request, and past them in resumable chunks as the
 context `adhoc-<digest>`. The queries go as Arrow in parts of at most 8 MiB
-and 100,000 rows. `Classifier`, `Regressor` and `Forecaster` are hosted and
+and 100,000 rows, so no request the SDK sends is past the 32 MiB one request
+carries: past that the hosted service's edge answers with a page of its own,
+which the SDK raises as `CapacityExceeded` with where to upload instead. A
+call reads at most `limits.inline` rows of its own context, however it is
+sent: past that, uploading it again does not help, and the refusal says to
+deploy a predictor on the context, which reads a core or retrieved rows of
+any size. `Classifier`, `Regressor` and `Forecaster` are hosted and
 in-context: `fit` uploads your rows and trains nothing; `predict` reads them
 as context. A context past what an upload holds fails at `fit`, at once,
 with `CapacityExceeded`.

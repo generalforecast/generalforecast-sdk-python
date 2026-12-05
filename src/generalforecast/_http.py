@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlsplit
 
 from generalforecast.errors import (
+    CapacityExceeded,
     Error,
     InvalidInput,
     Unavailable,
@@ -66,6 +67,11 @@ MAX_RETRY_AFTER = 60.0
 # `limit` maximum).
 PAGE_ROWS = 1000
 MAX_REPLY_BYTES = 512 * 1024 * 1024
+# The most bytes one request to the service carries (`limits.transport.bytes`):
+# past it the hosted service's edge answers 413 with a page of its own before
+# the service reads it, so the SDK sends nothing larger, and a table that
+# large goes as an upload in resumable chunks.
+MAX_BODY_BYTES = 32 * 1024 * 1024
 
 LOG = logging.getLogger("generalforecast.http")
 
@@ -944,6 +950,8 @@ class Connection:
             value = self.envelope(request, rid) if request.envelope else request.payload
             body = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
             headers["Content-Type"] = "application/json"
+        if request.url is None and body is not None and len(body) > MAX_BODY_BYTES:
+            raise body_too_large(len(body), rid)
         return request.method, url, headers, body, dict(request.params) or None
 
     def envelope(self, request: Request, rid: str) -> dict[str, Any]:
@@ -955,6 +963,25 @@ class Connection:
             "resource": {"kind": request.kind, "name": request.name},
             "payload": request.payload if request.payload is not None else {},
         }
+
+
+def body_too_large(size: int, rid: str | None) -> CapacityExceeded:
+    """The refusal of a request body past `MAX_BODY_BYTES`, of `size` bytes, or of unknown size where `size` is 0: what the service's edge refuses before the service reads it."""
+    sent = f"; this one is {size / (1024 * 1024):.1f} MiB" if size else ""
+    return CapacityExceeded(
+        f"a request body is at most 32 MiB{sent}",
+        hint="upload a table that large as a context, in resumable chunks "
+        "(gf.contexts.upload, POST /v1/projects/{project}/contexts), and predict "
+        "with it by name; or send fewer rows a call",
+        reason="body_too_large",
+        request_id=rid,
+        status=413,
+        limit=MAX_BODY_BYTES,
+        actual=size or None,
+        unit="bytes",
+        upload_route="POST /v1/projects/{project}/contexts",
+        error_class="caller",
+    )
 
 
 def interpret(
@@ -988,6 +1015,10 @@ def interpret(
             value = json.loads(content)
         except ValueError:
             value = None
+    if status == 413 and not (isinstance(value, Mapping) and "error" in value):
+        # The edge's own page for a body past what one request carries,
+        # which the service never saw: said as the service would say it.
+        raise body_too_large(0, rid)
     if status >= 300 or (isinstance(value, Mapping) and "error" in value):
         error = value.get("error") if isinstance(value, Mapping) else None
         if status < 400 and not error:

@@ -95,9 +95,11 @@ __all__ = [
 Task = Literal["classification", "regression", "forecast"]
 # What a call's float32 matrix multiplies run at: `fast` lets them take
 # TensorFloat-32 on the GPU, `exact` keeps them float32 and is priced higher.
-# A context holds as many rows at either: the service caches it in half
-# precision at both.
-Precision = Literal["fast", "exact"]
+# `fast_half` is the service's experimental one, priced as `fast`: fast's
+# matrix multiplies with half-precision attention, kept for measuring until
+# it becomes `fast` or goes. A context holds as many rows at each: the
+# service caches it in half precision at all of them.
+Precision = Literal["fast", "exact", "fast_half"]
 ColumnType = Literal["number", "category", "text", "boolean", "date", "timestamp"]
 SourceKind = Literal["bigquery", "gcs", "snowflake", "databricks", "s3", "postgres"]
 TASKS: tuple[str, ...] = typing.get_args(Task)
@@ -474,8 +476,8 @@ class Run:
     state: Literal["queued", "running", "finished", "failed", "cancelled"] = "queued"
     stale: bool = False
     models: tuple[str, ...] = ()
-    # What its models' calls ran at, as the service names it: `fast`, `exact`,
-    # or the service's experimental `fast_half`, which a call cannot ask for.
+    # What its models' calls ran at, as the service names it: `fast`, `exact`
+    # or the service's experimental `fast_half`.
     precision: str | None = None
     metric: str = ""
     lower_is_better: bool = False
