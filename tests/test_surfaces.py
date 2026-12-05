@@ -266,10 +266,15 @@ def test_a_batch_sends_its_precision_and_refuses_an_unknown_one_before_any_uploa
     uploaded = len(adult.uploads)
     fresh = queries(30)
     with pytest.raises(gf.InvalidInput) as refused:
-        gf.predictors.batch("adult-income", fresh, precision="fast_half")
+        gf.predictors.batch("adult-income", fresh, precision="half")
     assert refused.value.param == "precision"
+    assert refused.value.hint == "precisions are fast, exact, fast_half"
     assert len(adult.uploads) == uploaded
     assert len(adult.calls_to("POST", r".*/predictors/adult-income/batches")) == 2
+    # The service's experimental `fast_half` is sent as it is asked for.
+    gf.predictors.batch("adult-income", fresh, precision="fast_half")
+    sent = adult.calls_to("POST", r".*/predictors/adult-income/batches")
+    assert sent[-1].payload["precision"] == "fast_half"
 
 
 def test_a_failed_batch_raises_with_why(adult):

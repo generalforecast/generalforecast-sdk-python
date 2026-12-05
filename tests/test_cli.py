@@ -164,9 +164,15 @@ def test_precision_is_a_flag_of_each_prediction_and_refuses_others(
                           "--precision", "exact")  # fmt: skip
     assert code == 0, err
     assert fake.last_prediction["precision"] == "exact"
+    # The service's experimental `fast_half` goes as it is asked for.
     code, _, err = gf_cli(monkeypatch, "predictors", "predict", "p", "--queries",
                           str(queries), "--precision", "fast_half")  # fmt: skip
-    assert code == 2 and "fast or exact" in err
+    assert code == 0, err
+    sent = fake.calls_to("POST", r".*/predictors/p/predict")[-1]
+    assert sent.envelope["payload"]["precision"] == "fast_half"
+    code, _, err = gf_cli(monkeypatch, "predictors", "predict", "p", "--queries",
+                          str(queries), "--precision", "half")  # fmt: skip
+    assert code == 2 and "is not fast or exact or fast_half" in err
 
 
 def test_flags_become_the_sdk_keywords(monkeypatch, fake):
