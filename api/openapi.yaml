@@ -8922,7 +8922,6 @@ components:
         RunCapReached: {code: CapacityExceeded, status: 429, class: caller, meaning: "the experiment has as many runs as it may"}
         TimeLimitExceeded: {code: CapacityExceeded, status: 422, class: caller, meaning: "a prediction ran as long as one call may, 2 h, and was stopped; a batch job or a stored context read by retrieval takes its work"}
         LongCallLimitReached: {code: CapacityExceeded, status: 429, class: caller, meaning: "a prediction reached its budget while its project ran as many predictions past theirs as it may, and was stopped; it is not retried, as a retry starts its work again"}
-        SnapshotQuotaExceeded: {code: CapacityExceeded, status: 429, class: caller, meaning: "the project's snapshots would pass its quota"}
         BodyTooLarge: {code: CapacityExceeded, status: 413, class: caller, meaning: "the request body is past one request's bytes"}
         ContextCapacityExceeded: {code: CapacityExceeded, status: 422, class: caller, meaning: "the context holds as many rows as it may"}
         QueryCapacityExceeded: {code: CapacityExceeded, status: 422, class: caller, meaning: "the call has more queries than it may"}
