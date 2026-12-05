@@ -457,3 +457,127 @@ def test_a_spooled_table_is_the_table_it_was_given(tmp_path):
         assert empty.rows == 0 and len(empty.body) > 0
     finally:
         empty.close()
+
+
+def weighted_cards(rows=40):
+    table = credit(rows)
+    table["wt"] = [1.0 + (i % 4) for i in range(rows)]
+    return table
+
+
+def test_a_snapshot_names_its_weight_column(fake):
+    snap = gf.snapshots.stream(
+        "cards",
+        weighted_cards(),
+        target="defaulted",
+        task="classification",
+        weight="wt",
+    )
+    sent = fake.calls_to("POST", r".*/snapshots")[0]
+    assert sent.query["weight"] == "wt"
+    assert snap.weight == "wt"
+    gf.snapshots.create(
+        "cards-2",
+        weighted_cards(),
+        target="defaulted",
+        task="classification",
+        weight="wt",
+    )
+    opened = fake.calls_to("POST", r".*/snapshots")[-1].payload
+    assert opened["metadata"]["weight"] == "wt"
+
+
+def test_a_weighted_run_sends_weighted_and_reads_its_plain_losses(fake):
+    gf.snapshots.stream(
+        "cards",
+        weighted_cards(),
+        target="defaulted",
+        task="classification",
+        weight="wt",
+    )
+    gf.runs.create(
+        "cards", base="tabicl-v2", method=LORA, data=["cards"], plan={"steps": 10}
+    )
+    assert "weighted" not in fake.calls_to("POST", r".*/runs")[-1].payload
+    run = gf.runs.create(
+        "cards",
+        base="tabicl-v2",
+        method=LORA,
+        data=["cards"],
+        plan={"steps": 10},
+        weighted=True,
+    )
+    assert run.weighted
+    assert fake.calls_to("POST", r".*/runs")[-1].payload["weighted"] is True
+    with pytest.raises(gf.InvalidInput) as error:
+        gf.runs.create(
+            "cards",
+            base="tabicl-v2",
+            method=LORA,
+            data=["cards"],
+            plan={"steps": 10},
+            weighted="yes",
+        )
+    assert error.value.param == "weighted"
+
+
+def test_a_weighted_runs_plain_losses_and_curve_load():
+    from generalforecast import _ops
+    from generalforecast.types import FineTuneRun, RunEvent
+
+    run = FineTuneRun._load(
+        {
+            "model": "acme/cards@ft1",
+            "state": "finished",
+            "weighted": True,
+            "published": {
+                "model": "acme/cards@ft1",
+                "kept_step": 20,
+                "validation_loss": 0.40,
+                "base_validation_loss": 0.45,
+                "unweighted_validation_loss": 0.50,
+                "base_unweighted_validation_loss": 0.52,
+                "report": {
+                    "data": {
+                        "rows": 100,
+                        "base": 0.45,
+                        "kept": 0.40,
+                        "gain": 0.05,
+                        "ci95": [0.01, 0.09],
+                        "metrics": {"base": {}, "kept": {}},
+                        "unweighted": {
+                            "base": 0.52,
+                            "kept": 0.50,
+                            "gain": 0.02,
+                            "ci95": [-0.01, 0.05],
+                        },
+                    }
+                },
+            },
+        }
+    )
+    assert run.weighted and run.validation_loss == 0.40
+    assert run.unweighted_validation_loss == 0.50
+    assert run.base_unweighted_validation_loss == 0.52
+    report = run.published.report
+    assert report.delta == pytest.approx(0.05)
+    assert report.unweighted is not None and report.unweighted.delta == pytest.approx(
+        0.02
+    )
+    assert report.unweighted.rows == 100
+    events = [
+        RunEvent(
+            kind="metrics",
+            body={
+                "steps": 20,
+                "loss": 0.6,
+                "validation_loss": 0.4,
+                "unweighted_validation_loss": 0.5,
+            },
+        )
+    ]
+    curved = _ops._curve(run, events)
+    assert curved.curve == ((20, 0.6, 0.4),)
+    assert curved.unweighted_curve == ((20, 0.5),)
+    plain = FineTuneRun._load({"model": "acme/cards@ft1"})
+    assert not plain.weighted and plain.unweighted_validation_loss is None

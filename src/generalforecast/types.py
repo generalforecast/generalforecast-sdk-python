@@ -1456,7 +1456,9 @@ _ARROW_TYPES = {
 class Snapshot:
     """A named, immutable training table.
 
-    `target` and `task` are the training metadata a run reads. A snapshot
+    `target` and `task` are the training metadata a run reads; `weight`
+    names the column of each row's weight, never an input, which a
+    `weighted` run weighs its losses by. A snapshot
     has no console page: the `url` the service sends with one is where an
     open upload sends its bytes, which `snapshots.create` uses.
     """
@@ -1467,6 +1469,7 @@ class Snapshot:
     columns: tuple[Column, ...] = ()
     task: Task | None = None
     target: str | None = None
+    weight: str | None = None
     bytes: int | None = None
     tags: tuple[str, ...] = ()
     state: str = "ready"
@@ -1494,6 +1497,7 @@ class Snapshot:
             columns=columns,
             task=data.get("task") or metadata.get("task"),
             target=data.get("target") or metadata.get("target"),
+            weight=metadata.get("weight"),
             bytes=data.get("bytes"),
             tags=tuple(data.get("tags") or ()),
             state=str(data.get("state") or "ready"),
@@ -1569,7 +1573,11 @@ class SyntheticBatch:
 
 @dataclass(frozen=True)
 class Report:
-    """A published version scored against its base on rows that chose nothing."""
+    """A published version scored against its base on rows that chose nothing.
+
+    In a weighted run the losses, `delta` and `interval` are weighted by
+    the rows' weights, and `unweighted` holds them as plain means.
+    """
 
     metric: str = "loss"
     base: float = 0.0
@@ -1577,12 +1585,14 @@ class Report:
     delta: float = 0.0
     interval: tuple[float, float] | None = None
     rows: int = 0
+    unweighted: Report | None = None
 
     @classmethod
     def _load(cls, data: Mapping[str, Any]) -> Report:
         nested = data.get("data")
         table: Mapping[str, Any] = nested if isinstance(nested, Mapping) else data
         interval = table.get("ci95", table.get("interval"))
+        plain = table.get("unweighted")
         return cls(
             metric=str(table.get("metric") or "loss"),
             base=float(table.get("base") or 0.0),
@@ -1590,6 +1600,9 @@ class Report:
             delta=float(table.get("gain", table.get("delta")) or 0.0),
             interval=tuple(interval) if interval else None,  # type: ignore[arg-type]
             rows=int(table.get("rows") or 0),
+            unweighted=cls._load({**plain, "rows": table.get("rows")})
+            if isinstance(plain, Mapping)
+            else None,
         )
 
 
@@ -1603,6 +1616,8 @@ class Published:
     validation_loss: float | None = None
     base_validation_loss: float | None = None
     report: Report | None = None
+    unweighted_validation_loss: float | None = None
+    base_unweighted_validation_loss: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1672,6 +1687,10 @@ class Lineage:
 class FineTuneRun:
     """A fine-tuning run: the one that publishes version `<name>@ft<version>`.
 
+    `weighted` runs weigh their losses by their snapshots' weight columns:
+    `loss`, `validation_loss` and `base_validation_loss` are weighted, and
+    `unweighted_validation_loss` and `base_unweighted_validation_loss` are
+    the held-out losses as plain means, None for a run without weights.
     `curve` holds `(step, loss, validation_loss)` points for the loss chart,
     read from the run's metrics events. In the API, CLI and console it is a run.
 
@@ -1688,6 +1707,7 @@ class FineTuneRun:
     version: int = 0
     base: str = ""
     target: str | None = None
+    weighted: bool = False
     state: Literal["queued", "running", "finished", "failed", "cancelled"] = "queued"
     waiting: int | None = None
     phase: str | None = None
@@ -1696,6 +1716,8 @@ class FineTuneRun:
     loss: float | None = None
     validation_loss: float | None = None
     base_validation_loss: float | None = None
+    unweighted_validation_loss: float | None = None
+    base_unweighted_validation_loss: float | None = None
     kept_step: int | None = None
     published: Published | None = None
     data: tuple[DataPin, ...] = ()
@@ -1723,6 +1745,7 @@ class FineTuneRun:
     finished: datetime | None = None
     url: str | None = None
     curve: tuple[tuple[int, float, float | None], ...] = ()
+    unweighted_curve: tuple[tuple[int, float | None], ...] = ()
 
     @property
     def done(self) -> bool:
@@ -1765,6 +1788,7 @@ class FineTuneRun:
             version=int(data.get("version") or 0),
             base=str(data.get("base") or ""),
             target=data.get("target"),
+            weighted=bool(data.get("weighted")),
             state=typing.cast(Any, _RUN_STATES.get(state, state)),
             waiting=waiting,
             phase=progress.get("phase") or data.get("phase"),
@@ -1777,6 +1801,16 @@ class FineTuneRun:
             base_validation_loss=(found.base_validation_loss if found else None)
             if data.get("base_validation_loss") is None
             else data["base_validation_loss"],
+            unweighted_validation_loss=(
+                found.unweighted_validation_loss if found else None
+            )
+            if data.get("unweighted_validation_loss") is None
+            else data["unweighted_validation_loss"],
+            base_unweighted_validation_loss=(
+                found.base_unweighted_validation_loss if found else None
+            )
+            if data.get("base_unweighted_validation_loss") is None
+            else data["base_unweighted_validation_loss"],
             kept_step=found.kept_step if found else data.get("kept_step"),
             published=found,
             data=tuple(load(DataPin, d) for d in data.get("data") or ()),
