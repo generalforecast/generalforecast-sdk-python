@@ -251,17 +251,31 @@ def test_the_edges_413_page_reads_as_a_body_past_32_mib_with_where_to_upload():
     # Cloud Run refuses a body past 32 MiB with an HTML page the service
     # never saw: the SDK says it as the service would, and how to send it.
     page = b"<html><body>Error: Request Entity Too Large</body></html>"
+    google = {"content-type": "text/html", "server": "Google Frontend"}
     with pytest.raises(gf.CapacityExceeded) as refused:
-        _http.interpret(413, {"content-type": "text/html"}, page, "r-1")
+        _http.interpret(413, google, page, "r-1", 40 << 20)
     error = refused.value
-    assert error.message == "a request body is at most 32 MiB"
-    assert (error.limit, error.unit, error.reason) == (
+    assert error.message == "a request body is at most 32 MiB; this one is 40.0 MiB"
+    assert (error.limit, error.actual, error.unit, error.reason) == (
         _http.MAX_BODY_BYTES,
+        40 << 20,
         "bytes",
         "body_too_large",
     )
     assert error.upload_route == "POST /v1/projects/{project}/contexts"
-    assert "upload" in error.hint and error.error_class == "caller"
+    assert error.hint == (
+        'upload the table with `gf.contexts.create("NAME", data=...)`, then predict '
+        "with it by name; or send fewer rows a call"
+    )
+    # A proxy's own 413 says so, with the size it was given and no limit of
+    # the service's it never reached.
+    with pytest.raises(gf.CapacityExceeded) as proxied:
+        _http.interpret(413, {"content-type": "text/html"}, page, "r-1", 12 << 20)
+    assert proxied.value.message == (
+        "a proxy between this client and the service refused a request body of "
+        "12.0 MiB (413), before the service saw it"
+    )
+    assert proxied.value.limit is None and proxied.value.actual == 12 << 20
     # The service's own 413 is read as it says.
     sent = (
         b'{"error":{"code":"CapacityExceeded","message":"the request body is 2 MiB"}}'
@@ -272,7 +286,7 @@ def test_the_edges_413_page_reads_as_a_body_past_32_mib_with_where_to_upload():
 
 
 def test_a_body_past_32_mib_is_refused_before_it_is_sent(fake):
-    connection = gf.Client()._connection
+    connection = gf.Client(project="acme")._connection
     large = _http.Request(
         "POST", "/snapshots", scoped=False, body=b"x" * (_http.MAX_BODY_BYTES + 1)
     )
@@ -283,6 +297,7 @@ def test_a_body_past_32_mib_is_refused_before_it_is_sent(fake):
         refused.value.message
         == "a request body is at most 32 MiB; this one is 32.0 MiB"
     )
+    assert refused.value.upload_route == "POST /v1/projects/acme/contexts"
     # A signed upload URL takes chunks of any size: it is not the service's.
     chunk = _http.Request(
         "PUT", "", url="https://storage.example/upload", envelope=False,

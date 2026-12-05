@@ -589,10 +589,15 @@ def _upload_version(
         opening = reply.result.get("upload") if reply.result else None
         if found.unchanged or not isinstance(opening, Mapping):
             return found
+        # Chunks of the size the upload names, else the service's own: never
+        # the whole file in one request.
+        chunk = opening.get("chunk_bytes")
+        if not chunk:
+            chunk = (yield from upload_limits(state)).chunk_bytes
         target = {
             "version": int(opening.get("version") or found.version or 1),
             "url": opening.get("url"),
-            "chunk_bytes": int(opening.get("chunk_bytes") or upload.size),
+            "chunk_bytes": int(chunk),
             "route": opening.get("route") or "resumable",
         }
         _uploads.save(upload, where, name, target)

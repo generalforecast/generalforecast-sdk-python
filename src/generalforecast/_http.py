@@ -51,6 +51,7 @@ from generalforecast.errors import (
     InvalidInput,
     Unavailable,
     from_wire,
+    upload_text,
 )
 
 if TYPE_CHECKING:
@@ -951,7 +952,7 @@ class Connection:
             body = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
             headers["Content-Type"] = "application/json"
         if request.url is None and body is not None and len(body) > MAX_BODY_BYTES:
-            raise body_too_large(len(body), rid)
+            raise body_too_large(len(body), rid, self.project)
         return request.method, url, headers, body, dict(request.params) or None
 
     def envelope(self, request: Request, rid: str) -> dict[str, Any]:
@@ -965,27 +966,60 @@ class Connection:
         }
 
 
-def body_too_large(size: int, rid: str | None) -> CapacityExceeded:
-    """The refusal of a request body past `MAX_BODY_BYTES`, of `size` bytes, or of unknown size where `size` is 0: what the service's edge refuses before the service reads it."""
-    sent = f"; this one is {size / (1024 * 1024):.1f} MiB" if size else ""
+def body_too_large(
+    size: int | None, rid: str | None, project: str | None = None
+) -> CapacityExceeded:
+    """The refusal of a request body past `MAX_BODY_BYTES`, of `size` bytes where known: what the service's front end refuses before the service reads it, with where the table goes instead in `project`."""
+    route = f"POST /v1/projects/{project or '{project}'}/contexts"
+    sent = f"; this one is {_mib(size)}" if size else ""
     return CapacityExceeded(
         f"a request body is at most 32 MiB{sent}",
-        hint="upload a table that large as a context, in resumable chunks "
-        "(gf.contexts.upload, POST /v1/projects/{project}/contexts), and predict "
-        "with it by name; or send fewer rows a call",
+        hint=f"{upload_text(route, cli=False)}; or send fewer rows a call",
         reason="body_too_large",
         request_id=rid,
         status=413,
         limit=MAX_BODY_BYTES,
         actual=size or None,
         unit="bytes",
-        upload_route="POST /v1/projects/{project}/contexts",
+        upload_route=route,
+        error_class="caller",
+    )
+
+
+def _mib(size: int) -> str:
+    return f"{size / (1024 * 1024):.1f} MiB"
+
+
+def front_end(headers: Mapping[str, str]) -> bool:
+    """Whether an answer came from General Forecast's own front end, Google's, rather than a proxy between: its `server` or `via` says Google."""
+    server = headers.get("server", "").lower()
+    via = headers.get("via", "").lower()
+    return "google" in server or "google" in via
+
+
+def proxy_refused(size: int | None, rid: str | None) -> CapacityExceeded:
+    """A 413 a proxy between the client and the service answered, which holds a body of `size` bytes to a limit of its own."""
+    sent = f" of {_mib(size)}" if size else ""
+    return CapacityExceeded(
+        f"a proxy between this client and the service refused a request body{sent} "
+        "(413), before the service saw it",
+        hint="raise the proxy's body limit, or reach the service without it "
+        "(HTTPS_PROXY); a large table goes as an upload in resumable chunks",
+        reason="body_too_large",
+        request_id=rid,
+        status=413,
+        actual=size or None,
+        unit="bytes" if size else None,
         error_class="caller",
     )
 
 
 def interpret(
-    status: int, headers: Mapping[str, str], content: bytes, rid: str
+    status: int,
+    headers: Mapping[str, str],
+    content: bytes,
+    rid: str,
+    sent: int | None = None,
 ) -> Reply:
     """A successful reply's result, or the error the reply names.
 
@@ -1016,9 +1050,13 @@ def interpret(
         except ValueError:
             value = None
     if status == 413 and not (isinstance(value, Mapping) and "error" in value):
-        # The edge's own page for a body past what one request carries,
-        # which the service never saw: said as the service would say it.
-        raise body_too_large(0, rid)
+        # A page of the front end's own for a body past what one request
+        # carries, which the service never saw, said as the service would;
+        # any other is a proxy's, whose limit is its own. `sent` is the
+        # body's bytes, where known.
+        if front_end(headers):
+            raise body_too_large(sent, rid)
+        raise proxy_refused(sent, rid)
     if status >= 300 or (isinstance(value, Mapping) and "error" in value):
         error = value.get("error") if isinstance(value, Mapping) else None
         if status < 400 and not error:
@@ -1075,7 +1113,12 @@ def _unreachable(error: Exception, url: str, rid: str) -> Error:
 
 
 def answer(
-    request: Request, status: int, headers: Any, content: bytes, rid: str
+    request: Request,
+    status: int,
+    headers: Any,
+    content: bytes,
+    rid: str,
+    sent: int | None = None,
 ) -> Reply:
     """A reply as a request takes it: a status it accepts as it is, a download's bytes, or `interpret`'s.
 
@@ -1087,7 +1130,7 @@ def answer(
     if request.raw and status < 300:
         return Reply(status, None, headers, rid, content=content)
     try:
-        return interpret(status, headers, content, rid)
+        return interpret(status, headers, content, rid, sent)
     except Error as error:
         raise refused(error, headers) from None
 
@@ -1157,7 +1200,12 @@ class Transport:
                 attempt += 1
                 continue
             return answer(
-                request, response.status_code, response.headers, response.content, rid
+                request,
+                response.status_code,
+                response.headers,
+                response.content,
+                rid,
+                None if body is None else len(body),
             )
 
 
@@ -1212,5 +1260,10 @@ class AsyncTransport:
                 attempt += 1
                 continue
             return answer(
-                request, response.status_code, response.headers, response.content, rid
+                request,
+                response.status_code,
+                response.headers,
+                response.content,
+                rid,
+                None if body is None else len(body),
             )
