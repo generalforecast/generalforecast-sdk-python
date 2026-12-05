@@ -5273,6 +5273,12 @@ paths:
         description: an Arrow stream's group column
         schema:
           type: string
+      - name: weight
+        in: query
+        required: false
+        description: an Arrow stream's weight column
+        schema:
+          type: string
       requestBody:
         required: true
         content:
@@ -10710,6 +10716,10 @@ components:
           type: string
           minLength: 1
           description: the column the run's context data trains to predict, as its create named it; absent for a run that named none
+        weighted:
+          type: boolean
+          enum: [true]
+          description: present, true, when the run weighs its losses by its snapshots' weight columns
         data_digest:
           description: |
             the digest of the data's digests, in order; runs of the same data
@@ -11112,6 +11122,19 @@ components:
           anyOf:
           - type: number
           - type: 'null'
+        unweighted_validation_loss:
+          description: |
+            a weighted run's: `validation_loss`, which is weighted, as the
+            rows' plain mean; null without a finite one. Absent for a run
+            without weights.
+          anyOf:
+          - type: number
+          - type: 'null'
+        base_unweighted_validation_loss:
+          description: a weighted run's `base_validation_loss` as the rows' plain mean; absent for a run without weights
+          anyOf:
+          - type: number
+          - type: 'null'
         diverged_at_step:
           type: integer
           description: present when the loss stopped being finite there and training stopped; the
@@ -11145,7 +11168,9 @@ components:
         loss less the kept step's, above 0 when the kept step is better)
         with its 95% interval from the per-row gains, and task
         metrics for each: log loss, accuracy and, for two classes, ROC AUC;
-        or CRPS, RMSE, MAE and R².
+        or CRPS, RMSE, MAE and R². In a weighted run the losses, gain and
+        interval are weighted by the rows' weights and `unweighted` holds
+        them as plain means; the task metrics are plain means either way.
       required:
       - rows
       - base
@@ -11171,6 +11196,30 @@ components:
             type: number
         metrics:
           $ref: '#/components/schemas/RunReportMetrics'
+        unweighted:
+          $ref: '#/components/schemas/RunReportPlain'
+    RunReportPlain:
+      type: object
+      description: a weighted run's report losses as plain means over the report rows
+      required:
+      - base
+      - kept
+      - gain
+      - ci95
+      additionalProperties: false
+      properties:
+        base:
+          type: number
+        kept:
+          type: number
+        gain:
+          type: number
+        ci95:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: number
     RunReportMetrics:
       type: object
       description: the task metrics of the base's and the kept step's predictions on the report rows
@@ -11406,6 +11455,20 @@ components:
             with a context item and no `target` is refused with 422
             `ValidationError` (param `target`). A snapshot keeps the target its
             metadata names.
+        weighted:
+          type: boolean
+          default: false
+          description: |
+            weigh the run's losses by each snapshot's weight column, the one
+            its metadata's `weight` names: the training loss over each
+            episode's query rows, the held-out loss that keeps a step and
+            stops the run early, and the report. A snapshot of the run that
+            names no weight weighs every row 1; a weighted run none of whose
+            snapshots names one is refused with 422 `ValidationError` (param
+            `weighted`). Context rows are drawn alike whatever their weight.
+            A weight column is never an input, weighted or not, so a run
+            without `weighted` on the same snapshots and seed trains on the
+            same columns and rows.
         method:
           $ref: '#/components/schemas/RunMethod'
         plan:
@@ -11559,8 +11622,8 @@ components:
       type: object
       description: |
         A table's training metadata: its `target` and `task`, and
-        optionally its `time` and `group` columns, its column types and its
-        origin. A run refuses a snapshot without a target and task. The
+        optionally its `time`, `group` and `weight` columns, its column
+        types and its origin. A run refuses a snapshot without a target and task. The
         columns set how a run holds rows out of the snapshot: its latest rows
         with `time`, otherwise whole groups with `group`, otherwise a share
         stratified by class or target.
@@ -11592,6 +11655,16 @@ components:
           type: string
           minLength: 1
           description: a column of group keys; without `time`, a run holds out whole groups
+        weight:
+          type: string
+          minLength: 1
+          description: |
+            a column of numbers, each row's weight: a `weighted` run weighs
+            its losses by it. Never an input to any run, weighted or not.
+            It names a column of its own, not the target, time or group.
+            Weights are relative within the snapshot; a run refuses a
+            missing, negative or infinite one, or a column weighing every
+            row 0.
         origin:
           description: |
             where the table came from: `{"kind": "uploaded"}` for one
