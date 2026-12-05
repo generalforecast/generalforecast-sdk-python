@@ -181,9 +181,12 @@ def test_a_run_takes_its_precision_and_reads_the_one_it_ran_at(adult):
         not in adult.calls_to("POST", r".*/experiments/adult-income/runs")[-1].payload
     )
     assert second.run.precision == "fast"
-    # The service's experimental `fast_half` reads as it is, though no call asks for it.
+    # The service's experimental `fast_half` reads as it is, and a run asks for it.
     adult.experiments["adult-income"]["_runs"][-1]["precision"] = "fast_half"
     assert gf.experiments.get("adult-income").run.precision == "fast_half"
+    gf.experiments.run(exp, precision="fast_half")
+    sent = adult.calls_to("POST", r".*/experiments/adult-income/runs")[-1].payload
+    assert sent["precision"] == "fast_half"
     with pytest.raises(gf.InvalidInput) as refused:
-        gf.experiments.run(exp, precision="fast_half")
+        gf.experiments.run(exp, precision="half")
     assert refused.value.param == "precision"

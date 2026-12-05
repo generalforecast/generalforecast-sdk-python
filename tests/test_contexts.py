@@ -42,6 +42,20 @@ def test_create_uploads_in_chunks_and_waits_until_ready(fake, signed):
     assert offsets[:2] == [0, 512]
 
 
+def test_an_upload_naming_no_chunk_size_is_sent_in_the_services_chunks(fake):
+    # Never the whole file in one request: the service's own chunk size.
+    fake.context_chunks, fake.single_bytes = False, 0
+    fake.limits.update(chunk_bytes=300)
+    gf.contexts.create("adult", data=adult())
+    chunks = fake.calls_to("PUT", r"/uploads/contexts/adult") or fake.calls_to(
+        "POST", r".*/versions/1/bytes"
+    )
+    assert len(chunks) > 1 and all(len(c.body) <= 300 for c in chunks)
+    # The spec has every opening name its chunk size: this one breaks it on
+    # purpose, as an older or broken plane might.
+    fake.errors.clear()
+
+
 def dated(rows=200):
     """Rows with a date, a category and missing numbers, which the service normalizes before it hashes them."""
     return adult(rows).assign(

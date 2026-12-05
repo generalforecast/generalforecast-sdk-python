@@ -190,6 +190,8 @@ class Fake:
     # False opens a snapshot upload naming no chunk size, so the client sends
     # chunks of the service's `limits.chunk_bytes`.
     snapshot_chunks: bool = True
+    # The same for a context's resumable upload.
+    context_chunks: bool = True
     # Contexts and snapshots upload to a signed object-store URL, query string
     # and all, as the hosted service's do; False answers `url: null`, as a
     # plane without object storage does, and takes the chunks at the bytes routes.
@@ -463,6 +465,8 @@ def _open_upload(fake: Fake, name: str, data: dict[str, Any]) -> Any:
     single = data["bytes"] <= fake.single_bytes
     out["upload"] = {"version": version, "url": url, "route": "single" if single else "resumable",
                      "chunk_bytes": data["bytes"] if single else fake.chunk_bytes}  # fmt: skip
+    if not single and not fake.context_chunks:
+        del out["upload"]["chunk_bytes"]
     return ok(out)
 
 
