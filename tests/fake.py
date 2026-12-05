@@ -1377,6 +1377,7 @@ def runs_post(fake: Fake, call: Call) -> Any:
             {"at": 1761200000.0, "kind": "created", "body": {"name": p["name"], "base": p["base"]}},
             {"at": 1761200000.0, "kind": "state", "body": {"state": "queued", "reason": None}}],
         **({"target": p["target"]} if "target" in p else {}),
+        **({"weighted": True} if p.get("weighted") else {}),
         "_payload": p,
     }  # fmt: skip
     versions.append(run)

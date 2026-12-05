@@ -1037,12 +1037,22 @@ export interface RunReportMetrics {
   kept: Record<string, number>;
 }
 
+/** a weighted run's report losses as plain means over the report rows */
+export interface RunReportPlain {
+  base: number;
+  kept: number;
+  gain: number;
+  ci95: number[];
+}
+
 /**
  * Report rows, scored once for the base and once for the kept step against the check
  * contexts: their mean losses, the gain (the base's loss less the kept step's, above 0
  * when the kept step is better) with its 95% interval from the per-row gains, and task
  * metrics for each: log loss, accuracy and, for two classes, ROC AUC; or CRPS, RMSE,
- * MAE and R².
+ * MAE and R². In a weighted run the losses, gain and interval are weighted by the rows'
+ * weights and `unweighted` holds them as plain means; the task metrics are plain means
+ * either way.
  */
 export interface RunTableReport {
   rows: number;
@@ -1051,6 +1061,7 @@ export interface RunTableReport {
   gain: number;
   ci95: number[];
   metrics: RunReportMetrics;
+  unweighted?: RunReportPlain;
 }
 
 /**
@@ -1073,6 +1084,8 @@ export interface RunPublished {
   kept_step: KeptStep;
   validation_loss: number | null;
   base_validation_loss: number | null;
+  unweighted_validation_loss?: number | null;
+  base_unweighted_validation_loss?: number | null;
   diverged_at_step?: number;
   check_context_rows?: number;
   check_contexts?: number;
@@ -1091,6 +1104,7 @@ export interface Run {
   base: ModelId;
   data: RunData[];
   target?: string;
+  weighted?: true;
   data_digest: Digest | null;
   waiting?: RunWaiting;
   phases?: RunPinnedPhase[];
@@ -1158,6 +1172,7 @@ export interface RunCreate {
   base: ModelField;
   data?: RunDataItem[];
   target?: string;
+  weighted?: boolean;
   method: RunMethod;
   plan?: RunPlan | RunCurriculumPlan;
   phases?: RunPhase[];
@@ -1236,11 +1251,11 @@ export interface SyntheticOrigin {
 }
 
 /**
- * A table's training metadata: its `target` and `task`, and optionally its `time` and
- * `group` columns, its column types and its origin. A run refuses a snapshot without a
- * target and task. The columns set how a run holds rows out of the snapshot: its latest
- * rows with `time`, otherwise whole groups with `group`, otherwise a share stratified
- * by class or target.
+ * A table's training metadata: its `target` and `task`, and optionally its `time`,
+ * `group` and `weight` columns, its column types and its origin. A run refuses a
+ * snapshot without a target and task. The columns set how a run holds rows out of the
+ * snapshot: its latest rows with `time`, otherwise whole groups with `group`, otherwise
+ * a share stratified by class or target.
  */
 export interface SnapshotMetadata {
   target: string;
@@ -1248,6 +1263,7 @@ export interface SnapshotMetadata {
   column_types?: Record<string, "numerical" | "categorical">;
   time?: string;
   group?: string;
+  weight?: string;
   origin?: UploadedOrigin | ContextOrigin | SyntheticOrigin;
 }
 

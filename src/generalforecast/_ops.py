@@ -2013,6 +2013,7 @@ def run_spec(
     budget: Mapping[str, Any] | None = None,
     seed: int | None = None,
     tags: Sequence[str] | None = None,
+    weighted: bool = False,
 ) -> dict[str, Any]:
     """A run's `POST /runs` payload, leaving out the settings not given; nothing is sent.
 
@@ -2074,6 +2075,10 @@ def run_spec(
         "target": target,
     }
     payload.update({key: value for key, value in rest.items() if value is not None})
+    if not isinstance(weighted, bool):
+        raise InvalidInput("weighted is True or False", param="weighted")
+    if weighted:
+        payload["weighted"] = True
     if target is None and any(
         isinstance(item, dict) and "context" in item for item in _run_items(payload)
     ):
@@ -2100,7 +2105,7 @@ def _run_items(payload: Mapping[str, Any]) -> list[Any]:
 
 
 def _curve(run: FineTuneRun, events: Sequence[RunEvent]) -> FineTuneRun:
-    points = []
+    points, plain = [], []
     for event in events:
         body = event.body
         step = body.get("step", body.get("steps"))
@@ -2110,7 +2115,11 @@ def _curve(run: FineTuneRun, events: Sequence[RunEvent]) -> FineTuneRun:
             and body.get("loss") is not None
         ):
             points.append((int(step), float(body["loss"]), body.get("validation_loss")))
-    return replace(run, curve=tuple(points)) if points else run
+            if "unweighted_validation_loss" in body:
+                plain.append((int(step), body["unweighted_validation_loss"]))
+    if not points:
+        return run
+    return replace(run, curve=tuple(points), unweighted_curve=tuple(plain))
 
 
 def _lineage(segment: str) -> Op:

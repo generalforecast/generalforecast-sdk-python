@@ -2575,6 +2575,23 @@ class RunReportMetrics(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RunReportPlain(Payload):
+    """A weighted run's report losses as plain means over the report rows."""
+
+    base: float
+    kept: float
+    gain: float
+    ci95: tuple[float, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("base", "base", True, _number),
+        Field("kept", "kept", True, _number),
+        Field("gain", "gain", True, _number),
+        Field("ci95", "ci95", True, _items(_number)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunTableReport(Payload):
     """The RunTableReport schema.
 
@@ -2582,7 +2599,9 @@ class RunTableReport(Payload):
     contexts: their mean losses, the gain (the base's loss less the kept step's, above
     0 when the kept step is better) with its 95% interval from the per-row gains, and
     task metrics for each: log loss, accuracy and, for two classes, ROC AUC; or CRPS,
-    RMSE, MAE and R².
+    RMSE, MAE and R². In a weighted run the losses, gain and interval are weighted by
+    the rows' weights and `unweighted` holds them as plain means; the task metrics are
+    plain means either way.
     """
 
     rows: int
@@ -2591,6 +2610,7 @@ class RunTableReport(Payload):
     gain: float
     ci95: tuple[float, ...]
     metrics: RunReportMetrics
+    unweighted: RunReportPlain | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("rows", "rows", True, _integer),
@@ -2599,6 +2619,7 @@ class RunTableReport(Payload):
         Field("gain", "gain", True, _number),
         Field("ci95", "ci95", True, _items(_number)),
         Field("metrics", "metrics", True, _record(RunReportMetrics)),
+        Field("unweighted", "unweighted", False, _record(RunReportPlain)),
     )
 
 
@@ -2632,6 +2653,8 @@ class RunPublished(Payload):
     kept_step: KeptStep
     validation_loss: float | None
     base_validation_loss: float | None
+    unweighted_validation_loss: float | None = None
+    base_unweighted_validation_loss: float | None = None
     diverged_at_step: int | None = None
     check_context_rows: int | None = None
     check_contexts: int | None = None
@@ -2646,6 +2669,18 @@ class RunPublished(Payload):
             "base_validation_loss",
             "base_validation_loss",
             True,
+            _union(_number, _null),
+        ),
+        Field(
+            "unweighted_validation_loss",
+            "unweighted_validation_loss",
+            False,
+            _union(_number, _null),
+        ),
+        Field(
+            "base_unweighted_validation_loss",
+            "base_unweighted_validation_loss",
+            False,
             _union(_number, _null),
         ),
         Field("diverged_at_step", "diverged_at_step", False, _integer),
@@ -2681,6 +2716,7 @@ class Run(Payload):
     updated: float
     published: RunPublished | None
     target: str | None = None
+    weighted: Literal[True] | None = None
     waiting: RunWaiting | None = None
     phases: tuple[RunPinnedPhase, ...] | None = None
     architecture: tuple[RunResolvedArchitectureChange, ...] | None = None
@@ -2699,6 +2735,7 @@ class Run(Payload):
         Field("base", "base", True, _decode_ModelId),
         Field("data", "data", True, _items(_record(RunData))),
         Field("target", "target", False, _text),
+        Field("weighted", "weighted", False, _literal(True)),
         Field("data_digest", "data_digest", True, _union(_decode_Digest, _null)),
         Field("waiting", "waiting", False, _record(RunWaiting)),
         Field("phases", "phases", False, _items(_record(RunPinnedPhase))),
@@ -2843,6 +2880,7 @@ class RunCreate(Payload):
     method: RunMethod
     data: tuple[RunDataItem, ...] | None = None
     target: str | None = None
+    weighted: bool | None = None
     plan: RunPlan | RunCurriculumPlan | None = None
     phases: tuple[RunPhase, ...] | None = None
     architecture: tuple[RunArchitectureChange, ...] | None = None
@@ -2856,6 +2894,7 @@ class RunCreate(Payload):
         Field("base", "base", True, _decode_ModelField),
         Field("data", "data", False, _items(_decode_RunDataItem)),
         Field("target", "target", False, _text),
+        Field("weighted", "weighted", False, _boolean),
         Field("method", "method", True, _record(RunMethod)),
         Field(
             "plan",
@@ -2875,6 +2914,7 @@ class RunCreate(Payload):
         Field("seed", "seed", False, _integer),
         Field("tags", "tags", False, _items(_decode_RunTag)),
     )
+    DEFAULTS: ClassVar[dict[str, Any]] = {"weighted": False}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -3052,11 +3092,11 @@ class SyntheticOrigin(Payload):
 class SnapshotMetadata(Payload):
     """The SnapshotMetadata schema.
 
-    A table's training metadata: its `target` and `task`, and optionally its `time` and
-    `group` columns, its column types and its origin. A run refuses a snapshot without
-    a target and task. The columns set how a run holds rows out of the snapshot: its
-    latest rows with `time`, otherwise whole groups with `group`, otherwise a share
-    stratified by class or target.
+    A table's training metadata: its `target` and `task`, and optionally its `time`,
+    `group` and `weight` columns, its column types and its origin. A run refuses a
+    snapshot without a target and task. The columns set how a run holds rows out of the
+    snapshot: its latest rows with `time`, otherwise whole groups with `group`,
+    otherwise a share stratified by class or target.
     """
 
     target: str
@@ -3064,6 +3104,7 @@ class SnapshotMetadata(Payload):
     column_types: dict[str, Literal["numerical", "categorical"]] | None = None
     time: str | None = None
     group: str | None = None
+    weight: str | None = None
     origin: UploadedOrigin | ContextOrigin | SyntheticOrigin | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
@@ -3077,6 +3118,7 @@ class SnapshotMetadata(Payload):
         ),
         Field("time", "time", False, _text),
         Field("group", "group", False, _text),
+        Field("weight", "weight", False, _text),
         Field(
             "origin",
             "origin",

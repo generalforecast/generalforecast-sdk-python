@@ -661,6 +661,7 @@ class Snapshots(_Sync):
         column_types: Mapping[str, str] | None = None,
         time: str | None = None,
         group: str | None = None,
+        weight: str | None = None,
         origin: Mapping[str, Any] | None = None,
         tags: builtins.list[str] | None = None,
         wait: bool = True,
@@ -669,7 +670,9 @@ class Snapshots(_Sync):
 
         `target` and `task` are the training metadata a run reads;
         `column_types` maps a column to `numerical` or `categorical`, and
-        `time` and `group` say how a run holds its rows out. `tags` label
+        `time` and `group` say how a run holds its rows out. `weight` names
+        a column of numbers, each row's weight: never an input to a run,
+        and a run with `weighted=True` weighs its losses by it. `tags` label
         it for `list(tag=...)`; `update` replaces them later. With `wait`,
         returns once the service has verified it and it is `ready`.
 
@@ -679,7 +682,7 @@ class Snapshots(_Sync):
         """
         metadata = _setup(
             target=target, task=task, column_types=column_types, time=time,
-            group=group, origin=origin,
+            group=group, weight=weight, origin=origin,
         )  # fmt: skip
         return self._run(
             _ops.snapshot_create(self._client._state, name, data, metadata, tags, wait)
@@ -694,6 +697,7 @@ class Snapshots(_Sync):
         task: Task | None = None,
         time: str | None = None,
         group: str | None = None,
+        weight: str | None = None,
     ) -> Snapshot:
         """Sends a small table as one Arrow stream, `ready` at once.
 
@@ -703,7 +707,9 @@ class Snapshots(_Sync):
         Raises:
             CapacityExceeded: Before anything is sent, for a table past the service's stream limits.
         """
-        metadata = _setup(target=target, task=task, time=time, group=group)
+        metadata = _setup(
+            target=target, task=task, time=time, group=group, weight=weight
+        )
         return self._run(
             _ops.snapshot_stream(self._client._state, name, data, metadata)
         )
@@ -781,6 +787,7 @@ class Runs(_Sync):
         budget: Mapping[str, Any] | None = None,
         seed: int | None = None,
         tags: builtins.list[str] | None = None,
+        weighted: bool = False,
     ) -> FineTuneRun:
         """Starts the run that publishes `name`'s next version, trained afresh from `base`.
 
@@ -803,6 +810,14 @@ class Runs(_Sync):
         `{"gpu_hours": 2}`. `target` is the column a context's rows train
         to predict; a snapshot keeps the target its metadata names.
 
+        `weighted=True` weighs the training loss, the held-out loss that
+        keeps a step and the report by each snapshot's weight column (its
+        `weight=`); a snapshot without one weighs every row 1, and a run
+        none of whose snapshots names one is refused. The run then reports
+        `unweighted_validation_loss` beside its weighted losses. A weight
+        column is never an input, so the same run without `weighted` on the
+        same snapshots and `seed` trains on the same columns and rows.
+
         Raises:
             InvalidInput: Before anything is sent, for `data` and `phases`
                 both or neither, `data` without `plan`, or a context in
@@ -811,7 +826,7 @@ class Runs(_Sync):
         payload = _ops.run_spec(
             name, base=base, method=method, data=data, target=target, plan=plan,
             phases=phases, architecture=architecture, evaluation=evaluation,
-            budget=budget, seed=seed, tags=tags,
+            budget=budget, seed=seed, tags=tags, weighted=weighted,
         )  # fmt: skip
         return self._run(_ops.run_create(payload))
 
@@ -1373,6 +1388,7 @@ class AsyncSnapshots(_Async):
         column_types: Mapping[str, str] | None = None,
         time: str | None = None,
         group: str | None = None,
+        weight: str | None = None,
         origin: Mapping[str, Any] | None = None,
         tags: builtins.list[str] | None = None,
         wait: bool = True,
@@ -1380,7 +1396,7 @@ class AsyncSnapshots(_Async):
         """See `Snapshots.create`."""
         metadata = _setup(
             target=target, task=task, column_types=column_types, time=time,
-            group=group, origin=origin,
+            group=group, weight=weight, origin=origin,
         )  # fmt: skip
         return await self._run(
             _ops.snapshot_create(self._client._state, name, data, metadata, tags, wait)
@@ -1395,9 +1411,12 @@ class AsyncSnapshots(_Async):
         task: Task | None = None,
         time: str | None = None,
         group: str | None = None,
+        weight: str | None = None,
     ) -> Snapshot:
         """See `Snapshots.stream`."""
-        metadata = _setup(target=target, task=task, time=time, group=group)
+        metadata = _setup(
+            target=target, task=task, time=time, group=group, weight=weight
+        )
         return await self._run(
             _ops.snapshot_stream(self._client._state, name, data, metadata)
         )
@@ -1461,12 +1480,13 @@ class AsyncRuns(_Async):
         budget: Mapping[str, Any] | None = None,
         seed: int | None = None,
         tags: builtins.list[str] | None = None,
+        weighted: bool = False,
     ) -> FineTuneRun:
         """See `Runs.create`."""
         payload = _ops.run_spec(
             name, base=base, method=method, data=data, target=target, plan=plan,
             phases=phases, architecture=architecture, evaluation=evaluation,
-            budget=budget, seed=seed, tags=tags,
+            budget=budget, seed=seed, tags=tags, weighted=weighted,
         )  # fmt: skip
         return await self._run(_ops.run_create(payload))
 
