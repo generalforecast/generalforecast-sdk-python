@@ -257,3 +257,12 @@ def test_json_parts_count_values_as_well_as_bytes(monkeypatch):
     monkeypatch.undo()
     parts = _ops.json_parts(list(range(250)), 1000, 100)
     assert [len(p) for p in parts] == [100, 100, 50]
+
+
+def test_predict_sends_its_precision(fake):
+    gf.models.predict(
+        "tabicl-v2", context=frame(4), queries=frame(1), target="y", precision="exact"
+    )
+    assert fake.last_prediction["precision"] == "exact"
+    gf.models.predict("tabicl-v2", context=frame(4), queries=frame(1), target="y")
+    assert "precision" not in fake.last_prediction

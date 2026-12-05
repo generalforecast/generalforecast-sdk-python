@@ -487,6 +487,10 @@ ModelField = ModelId | ModelName
 _decode_ModelField: Decoder = _union(_decode_ModelId, _decode_ModelName)
 
 
+Precision = Literal["fast", "exact"]
+_decode_Precision: Decoder = _literal("fast", "exact")
+
+
 @dataclass(frozen=True, kw_only=True)
 class SnapshotReference(Payload):
     """A context the service holds by its digest."""
@@ -530,6 +534,7 @@ class Manifest(Payload):
         tuple[Literal["label", "value", "probabilities", "quantiles"], ...] | None
     ) = None
     selection: Selection | None = None
+    precision: Precision | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("exclude", "exclude", False, _items(_text)),
@@ -558,6 +563,7 @@ class Manifest(Payload):
             _items(_literal("label", "value", "probabilities", "quantiles")),
         ),
         Field("selection", "selection", False, _record(Selection)),
+        Field("precision", "precision", False, _decode_Precision),
         Field(
             "context",
             "context",
@@ -684,11 +690,13 @@ class Queries(Payload):
 
     queries: tuple[Row, ...]
     as_of: AsOfRequest | None = None
+    precision: Precision | None = None
     context: tuple[Row, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("queries", "queries", True, _items(_decode_Row)),
         Field("as_of", "as_of", False, _decode_AsOfRequest),
+        Field("precision", "precision", False, _decode_Precision),
         Field("context", "context", False, _items(_decode_Row)),
     )
 
@@ -7957,6 +7965,7 @@ class EstimateQuery(Payload):
     queries: int
     task: Task | None = None
     inputs: int | None = None
+    precision: Precision | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
@@ -7964,6 +7973,7 @@ class EstimateQuery(Payload):
         Field("context_rows", "context_rows", True, _integer),
         Field("queries", "queries", True, _integer),
         Field("inputs", "inputs", False, _integer),
+        Field("precision", "precision", False, _decode_Precision),
     )
 
 

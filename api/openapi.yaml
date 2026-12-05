@@ -8396,6 +8396,7 @@ components:
           items: {type: string, enum: [label, value, probabilities, quantiles]}
           description: defaults by task; classification label+probabilities, regression value, forecast value+quantiles
         selection: {$ref: "#/components/schemas/Selection"}
+        precision: {$ref: "#/components/schemas/Precision"}
         context:
           oneOf:
             - type: array
@@ -8491,6 +8492,7 @@ components:
           items: {$ref: "#/components/schemas/Row"}
           minItems: 1
         as_of: {$ref: "#/components/schemas/AsOfRequest"}
+        precision: {$ref: "#/components/schemas/Precision"}
         context:
           type: array
           items: {$ref: "#/components/schemas/Row"}
@@ -14016,6 +14018,19 @@ components:
           type: integer
           minimum: 1
           description: "the context's input columns; a context's cells, its rows by its inputs, place it against the large-context line. Left out, a context is taken to have 32"
+        precision: {$ref: "#/components/schemas/Precision"}
+
+    Precision:
+      type: string
+      enum: [fast, exact]
+      default: fast
+      description: |
+        what a call's float32 matrix multiplies run at. `fast` lets them
+        take TensorFloat-32 where the GPU has it; `exact` keeps them float32
+        and is priced higher. A context holds as many rows at either: the
+        service caches it in half precision at both. A context is fit and
+        encoded apart at each, so an answer at one never reads what the
+        other computed
 
     Source:
       type: object

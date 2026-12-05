@@ -37,6 +37,7 @@ from generalforecast.errors import (
 from generalforecast.types import (
     COLUMN_TYPES,
     NAME,
+    PRECISIONS,
     PREDICTOR_FIELDS,
     SOURCE_KINDS,
     STANDARD_PERMISSIONS,
@@ -786,6 +787,17 @@ def _task(task: str | None) -> str | None:
     return task
 
 
+def precision_json(precision: str) -> dict[str, str]:
+    """A prediction payload's `precision`: none for `fast`, the service's default."""
+    if precision not in PRECISIONS:
+        raise InvalidInput(
+            f"`{precision}` is not a precision",
+            hint="precisions are " + ", ".join(PRECISIONS),
+            param="precision",
+        )
+    return {} if precision == "fast" else {"precision": precision}
+
+
 def setup(values: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
     """An experiment's setup payload from `create`'s or `update`'s arguments.
 
@@ -1319,10 +1331,12 @@ def _scored(
     return combined(answers)
 
 
-def predictor_predict(predictor: Any, queries: Any, *, env: str, as_of: Any) -> Op:
+def predictor_predict(
+    predictor: Any, queries: Any, *, env: str, as_of: Any, precision: str = "fast"
+) -> Op:
     """Scores queries with a predictor, in parts by bytes."""
     name = name_of(predictor, "predictor")
-    payload: dict[str, Any] = {}
+    payload: dict[str, Any] = precision_json(precision)
     if as_of is not None:
         payload["as_of"] = (
             as_of.isoformat() if isinstance(as_of, datetime) else str(as_of)
@@ -1416,6 +1430,7 @@ def model_predict(
     target: str,
     task: str | None,
     fields: Mapping[str, Any],
+    precision: str = "fast",
 ) -> Op:
     """Scores queries with a model, its context sent once by digest."""
     for key in fields:
@@ -1442,6 +1457,7 @@ def model_predict(
         "target": target,
         "context": {"snapshot": digest},
         **spec_json(fields, partial=False),
+        **precision_json(precision),
     }
     series = tuple(fields.get("series") or ())
     return (
@@ -1659,6 +1675,7 @@ def predict_estimate(
     context_rows: int,
     queries: int,
     inputs: int | None = None,
+    precision: str = "fast",
 ) -> Op:
     """Prices a prediction without making it (3.4), the large-context line included.
 
@@ -1669,6 +1686,7 @@ def predict_estimate(
         "model": model,
         "context_rows": context_rows,
         "queries": queries,
+        **precision_json(precision),
     }
     if inputs is not None:
         payload["inputs"] = inputs

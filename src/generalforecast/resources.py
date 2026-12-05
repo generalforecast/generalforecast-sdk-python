@@ -33,6 +33,7 @@ from generalforecast.types import (
     Logs,
     Model,
     NewKey,
+    Precision,
     Predictions,
     Predictor,
     PredictorInfo,
@@ -459,10 +460,18 @@ class Predictors(_Sync):
         *,
         env: str = "production",
         as_of: datetime | str | None = None,
+        precision: Precision = "fast",
     ) -> Predictions:
-        """Scores queries; they go as Arrow, in parts by bytes."""
+        """Scores queries; they go as Arrow, in parts by bytes.
+
+        `precision` is what the call's matrix multiplies run at: `fast`, or
+        `exact` for float32, priced higher. The predictor's context holds as
+        many rows at either.
+        """
         return self._run(
-            _ops.predictor_predict(predictor, queries, env=env, as_of=as_of)
+            _ops.predictor_predict(
+                predictor, queries, env=env, as_of=as_of, precision=precision
+            )
         )
 
     def promote(
@@ -618,13 +627,16 @@ class Models(_Sync):
         queries: DataLike,
         target: str,
         task: Task | None = None,
+        precision: Precision = "fast",
         **predictor_fields: Any,
     ) -> Predictions:
         """Scores queries with a model and a context sent once by digest.
 
         The context goes up once as an Arrow snapshot named by its digest
         (nothing is sent again for the same rows); the queries go as Arrow
-        in parts by bytes.
+        in parts by bytes. `precision` is `fast`, or `exact` for float32
+        matrix multiplies, priced higher; the context holds as many rows at
+        either.
 
         Raises:
             CapacityExceeded: At once, before any request, for a context past the snapshot ceiling.
@@ -638,6 +650,7 @@ class Models(_Sync):
                 target=target,
                 task=task,
                 fields=predictor_fields,
+                precision=precision,
             )
         )
 
@@ -1188,10 +1201,13 @@ class AsyncPredictors(_Async):
         *,
         env: str = "production",
         as_of: datetime | str | None = None,
+        precision: Precision = "fast",
     ) -> Predictions:
         """See `Predictors.predict`."""
         return await self._run(
-            _ops.predictor_predict(predictor, queries, env=env, as_of=as_of)
+            _ops.predictor_predict(
+                predictor, queries, env=env, as_of=as_of, precision=precision
+            )
         )
 
     async def promote(
@@ -1344,6 +1360,7 @@ class AsyncModels(_Async):
         queries: DataLike,
         target: str,
         task: Task | None = None,
+        precision: Precision = "fast",
         **predictor_fields: Any,
     ) -> Predictions:
         """See `Models.predict`."""
@@ -1356,6 +1373,7 @@ class AsyncModels(_Async):
                 target=target,
                 task=task,
                 fields=predictor_fields,
+                precision=precision,
             )
         )
 

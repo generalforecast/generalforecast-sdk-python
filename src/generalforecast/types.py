@@ -56,6 +56,7 @@ __all__ = [
     "Model",
     "NewKey",
     "Origin",
+    "Precision",
     "Predictions",
     "Predictor",
     "PredictorInfo",
@@ -85,9 +86,15 @@ __all__ = [
 ]
 
 Task = Literal["classification", "regression", "forecast"]
+# What a call's float32 matrix multiplies run at: `fast` lets them take
+# TensorFloat-32 on the GPU, `exact` keeps them float32 and is priced higher.
+# A context holds as many rows at either: the service caches it in half
+# precision at both.
+Precision = Literal["fast", "exact"]
 ColumnType = Literal["number", "category", "text", "boolean", "date", "timestamp"]
 SourceKind = Literal["bigquery", "gcs", "snowflake", "databricks", "s3", "postgres"]
 TASKS: tuple[str, ...] = typing.get_args(Task)
+PRECISIONS: tuple[str, ...] = typing.get_args(Precision)
 COLUMN_TYPES: tuple[str, ...] = typing.get_args(ColumnType)
 SOURCE_KINDS: tuple[str, ...] = typing.get_args(SourceKind)
 

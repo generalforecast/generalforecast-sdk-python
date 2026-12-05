@@ -189,3 +189,13 @@ def test_queries_go_in_parts_by_bytes_and_calls_are_the_model_calls_made(fake):
     sent = fake.calls_to("POST", r".*/predict")
     assert len(sent) == 1 and sent[0].table.num_rows == 10_001
     assert clf.last_usage_.calls == 3
+
+
+def test_an_estimators_precision_goes_with_each_predict_and_estimate(fake):
+    clf = gf.Classifier("tabicl-v2", precision="exact", verbose=False)
+    assert clf.get_params()["precision"] == "exact"
+    clf.fit(adult(), income()).predict(adult(5))
+    assert fake.last_prediction["precision"] == "exact"
+    clf.estimate(adult(5))
+    sent = fake.calls_to("POST", r".*/estimate")[-1]
+    assert sent.envelope["payload"]["precision"] == "exact"

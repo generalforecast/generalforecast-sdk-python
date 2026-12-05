@@ -67,6 +67,12 @@ clf.estimate(adult.drop(columns="income")[26048:])       # Estimate(calls=2, row
 The experiment appears in the console under Experiments with origin
 `notebook`.
 
+Every prediction takes `precision`: `fast` (the default) or `exact`, which
+keeps the model's matrix multiplies in float32 and is priced higher.
+`gf.predictors.predict(..., precision="exact")`, `gf.models.predict(...,
+precision="exact")` and `gf.Classifier("tabicl-v2", precision="exact")` all
+take it. A context holds as many rows at either precision.
+
 ## Logging in
 
 `gf.login()` holds a 12-hour token in memory and never writes a file. Outside

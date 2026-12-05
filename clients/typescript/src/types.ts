@@ -154,6 +154,15 @@ export interface Selection {
  */
 export type ModelField = ModelId | ModelName;
 
+/**
+ * what a call's float32 matrix multiplies run at. `fast` lets them take TensorFloat-32
+ * where the GPU has it; `exact` keeps them float32 and is priced higher. A context
+ * holds as many rows at either: the service caches it in half precision at both. A
+ * context is fit and encoded apart at each, so an answer at one never reads what the
+ * other computed
+ */
+export type Precision = "fast" | "exact";
+
 /** a context the service holds by its digest */
 export interface SnapshotReference {
   snapshot: Digest;
@@ -184,6 +193,7 @@ export interface Manifest {
   quantiles?: number[];
   outputs?: Array<"label" | "value" | "probabilities" | "quantiles">;
   selection?: Selection;
+  precision?: Precision;
   context: Row[] | SnapshotReference;
   queries: Row[];
 }
@@ -243,6 +253,7 @@ export type AsOfRequest = string | number;
 export interface Queries {
   queries: Row[];
   as_of?: AsOfRequest;
+  precision?: Precision;
   context?: Row[];
 }
 
@@ -3030,6 +3041,7 @@ export interface EstimateQuery {
   context_rows: number;
   queries: number;
   inputs?: number;
+  precision?: Precision;
 }
 
 export interface SourceCreate {
