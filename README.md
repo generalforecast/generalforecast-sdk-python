@@ -67,6 +67,15 @@ clf.estimate(adult.drop(columns="income")[26048:])       # Estimate(calls=2, row
 The experiment appears in the console under Experiments with origin
 `notebook`.
 
+Every prediction takes `precision`: `fast` (the default) or `exact`, which
+keeps the model's matrix multiplies in float32 and is priced higher.
+`gf.predictors.predict(..., precision="exact")`, `gf.models.predict(...,
+precision="exact")`, `gf.Classifier("tabicl-v2", precision="exact")` and
+`gf.experiments.create(..., precision="exact")` all take it, and so do the
+CLI's `predictors predict`, `models predict` and `experiments` commands as
+`--precision exact`. A context holds as many rows at either precision. An
+unknown precision is refused before anything is sent.
+
 ## Logging in
 
 `gf.login()` holds a 12-hour token in memory and never writes a file. Outside

@@ -40,6 +40,7 @@ from generalforecast.errors import (
 from generalforecast.types import (
     COLUMN_TYPES,
     NAME,
+    PRECISIONS,
     PREDICTOR_FIELDS,
     SOURCE_KINDS,
     STANDARD_PERMISSIONS,
@@ -1029,6 +1030,17 @@ def _task(task: str | None) -> str | None:
     return task
 
 
+def precision_json(precision: str) -> dict[str, str]:
+    """A prediction payload's `precision`: none for `fast`, the service's default."""
+    if precision not in PRECISIONS:
+        raise InvalidInput(
+            f"`{precision}` is not a precision",
+            hint="precisions are " + ", ".join(PRECISIONS),
+            param="precision",
+        )
+    return {} if precision == "fast" else {"precision": precision}
+
+
 def setup(values: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
     """An experiment's setup payload from `create`'s or `update`'s arguments.
 
@@ -1066,13 +1078,16 @@ def experiment_create(
     wait: bool,
     timeout: float | None,
     poll: float | None = None,
+    precision: str = "fast",
 ) -> Op:
-    """Creates an experiment and starts run 1."""
+    """Creates an experiment and starts run 1, its models' calls at `precision`."""
+    chosen = precision_json(precision)
     if values.get("name") is not None:
         _checked_name(values["name"], "experiment")
     payload = setup(values)
     if models is not None:
         payload["models"] = _names(models, "models")
+    payload.update(chosen)
     reply = yield _http.experiments_create(payload)
     found = load(Experiment, reply.result)
     yield Reached(found)
@@ -1085,11 +1100,15 @@ def experiment_create(
     )
 
 
-def experiment_estimate(values: Mapping[str, Any], models: Any) -> Op:
-    """Prices an experiment's run 1 without starting it."""
+def experiment_estimate(
+    values: Mapping[str, Any], models: Any, precision: str = "fast"
+) -> Op:
+    """Prices an experiment's run 1 at `precision` without starting it."""
+    chosen = precision_json(precision)
     payload = setup(values)
     if models is not None:
         payload["models"] = _names(models, "models")
+    payload.update(chosen)
     payload["dry_run"] = True
     reply = yield _http.experiments_create(payload)
     result = reply.result or {}
@@ -1104,10 +1123,11 @@ def experiment_run(
     wait: bool,
     timeout: float | None,
     poll: float | None = None,
+    precision: str = "fast",
 ) -> Op:
-    """Starts another run of an experiment."""
+    """Starts another run of an experiment, its models' calls at `precision`."""
     name = name_of(experiment, "experiment")
-    payload: dict[str, Any] = {}
+    payload: dict[str, Any] = precision_json(precision)
     if models is not None:
         payload["models"] = _names(models, "models")
     reply = yield _http.experiments_run(name, payload)
@@ -1719,10 +1739,11 @@ def predictor_predict(
     env: str,
     as_of: Any,
     request_id: str | None = None,
+    precision: str = "fast",
 ) -> Op:
     """Scores queries with a predictor, in parts by bytes and rows."""
     name = name_of(predictor, "predictor")
-    payload: dict[str, Any] = {}
+    payload: dict[str, Any] = precision_json(precision)
     if as_of is not None:
         payload["as_of"] = (
             as_of.isoformat() if isinstance(as_of, datetime) else str(as_of)
@@ -1820,7 +1841,7 @@ def predictor_batch(
     *,
     key: str | None,
     env: str,
-    precision: str | None,
+    precision: str,
     wait: bool,
     timeout: float | None,
     poll: float | None,
@@ -1828,6 +1849,8 @@ def predictor_batch(
 ) -> Op:
     """Starts a batch job of a predictor's queries; with `wait`, until it ends."""
     name = name_of(predictor, "predictor")
+    # Refused before anything is sent, the queries' upload included.
+    chosen = precision_json(precision)
     payload: dict[str, Any] = {
         "queries": (yield from _batch_queries(state, queries, key))
     }
@@ -1835,8 +1858,7 @@ def predictor_batch(
         payload["key"] = key
     if env != "production":
         payload["env"] = env
-    if precision is not None:
-        payload["precision"] = precision
+    payload.update(chosen)
     request = _http.predictors_batch(name, payload)
     reply = yield replace(request, request_id=call_id(request_id))
     found = _batch_of(reply)
@@ -2025,8 +2047,11 @@ def model_predict(
     task: str | None,
     fields: Mapping[str, Any],
     request_id: str | None = None,
+    precision: str = "fast",
 ) -> Op:
     """Scores queries with a model, its context sent once and named by digest (`snapshot`)."""
+    # Refused before anything is sent, the context's upload included.
+    chosen = precision_json(precision)
     for key in fields:
         if key not in PREDICTOR_FIELDS or key in ("context", "model", "target", "task"):
             raise InvalidInput(
@@ -2051,6 +2076,7 @@ def model_predict(
         "target": target,
         "context": {"snapshot": digest},
         **spec_json(fields, partial=False),
+        **chosen,
     }
     series = tuple(fields.get("series") or ())
     return (
@@ -2269,16 +2295,19 @@ def predict_estimate(
     context_rows: int,
     queries: int,
     inputs: int | None = None,
+    precision: str = "fast",
 ) -> Op:
     """Prices a prediction without making it (3.4), the large-context line included.
 
     `inputs` is the context's input columns, which with its rows place it
     against the large-context line; left out, the service takes 32.
     """
+    chosen = precision_json(precision)
     payload: dict[str, Any] = {
         "model": model,
         "context_rows": context_rows,
         "queries": queries,
+        **chosen,
     }
     if inputs is not None:
         payload["inputs"] = inputs

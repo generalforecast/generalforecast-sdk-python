@@ -144,6 +144,31 @@ def test_a_command_line_gf_cannot_read_exits_2(monkeypatch, env, argv, said):
     assert code == 2 and out == "" and said in err
 
 
+def test_precision_is_a_flag_of_each_prediction_and_refuses_others(
+    monkeypatch, fake, tmp_path
+):
+    samples.adult_context(fake)
+    assert gf_cli(monkeypatch, "predictors", "create", "p", "--context", "adult",
+                  "--model", "tabicl-v2", "--target", "income")[0] == 0  # fmt: skip
+    queries = tmp_path / "queries.csv"
+    queries.write_text("age\n30\n41\n")
+    context = tmp_path / "context.csv"
+    context.write_text("age,income\n30,a\n41,b\n52,a\n")
+    code, _, err = gf_cli(monkeypatch, "predictors", "predict", "p", "--queries",
+                          str(queries), "--precision", "exact")  # fmt: skip
+    assert code == 0, err
+    sent = fake.calls_to("POST", r".*/predictors/p/predict")[-1]
+    assert sent.envelope["payload"]["precision"] == "exact"
+    code, _, err = gf_cli(monkeypatch, "models", "predict", "tabicl-v2", "--context",
+                          str(context), "--queries", str(queries), "--target", "income",
+                          "--precision", "exact")  # fmt: skip
+    assert code == 0, err
+    assert fake.last_prediction["precision"] == "exact"
+    code, _, err = gf_cli(monkeypatch, "predictors", "predict", "p", "--queries",
+                          str(queries), "--precision", "fast_half")  # fmt: skip
+    assert code == 2 and "fast or exact" in err
+
+
 def test_flags_become_the_sdk_keywords(monkeypatch, fake):
     samples.adult_context(fake)
     assert gf_cli(monkeypatch, "predictors", "create", "p", "--context", "adult", "--model", "tabicl-v2",

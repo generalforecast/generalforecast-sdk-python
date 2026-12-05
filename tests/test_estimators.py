@@ -189,3 +189,26 @@ def test_queries_go_in_parts_by_bytes_and_calls_are_the_model_calls_made(fake):
     sent = fake.calls_to("POST", r".*/predict")
     assert len(sent) == 1 and sent[0].table.num_rows == 10_001
     assert clf.last_usage_.calls == 3
+
+
+def test_an_estimators_precision_goes_with_each_predict_and_estimate(fake):
+    clf = gf.Classifier("tabicl-v2", precision="exact", verbose=False)
+    assert clf.get_params()["precision"] == "exact"
+    clf.fit(adult(), income()).predict(adult(5))
+    assert fake.last_prediction["precision"] == "exact"
+    clf.estimate(adult(5))
+    sent = fake.calls_to("POST", r".*/estimate")[-1]
+    assert sent.envelope["payload"]["precision"] == "exact"
+
+
+@pytest.mark.parametrize("cls", [gf.Classifier, gf.Regressor, gf.Forecaster])
+def test_an_unknown_precision_is_refused_before_fit_uploads(fake, cls):
+    estimator = (
+        cls(target="units", time="week", horizon=4, precision="f32")
+        if cls is gf.Forecaster
+        else cls(precision="f32")
+    )
+    with pytest.raises(gf.InvalidInput) as refused:
+        estimator.fit(adult(), income())
+    assert refused.value.param == "precision"
+    assert not uploads(fake)

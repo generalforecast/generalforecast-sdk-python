@@ -34,6 +34,7 @@ from generalforecast.types import (
     Logs,
     Model,
     NewKey,
+    Precision,
     Predictions,
     Predictor,
     PredictorInfo,
@@ -260,6 +261,7 @@ class Experiments(_Sync):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
@@ -269,6 +271,8 @@ class Experiments(_Sync):
         `name` defaults to `<context>-<target>`; `task` is inferred from the
         target; `models=None` runs the recommended set. `holdout` left out is
         the last 20% by `time` when one is declared, else a random 20%.
+        `precision` is what its models' matrix multiplies run at: `fast`, or
+        `exact` for float32, priced higher.
 
         Raises:
             Error: Not recoverable, when the run fails.
@@ -278,7 +282,9 @@ class Experiments(_Sync):
             name=name, title=title, context=context, target=target, task=task, id=id,
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
-        return self._run(_ops.experiment_create(values, models, wait, timeout, poll))
+        return self._run(
+            _ops.experiment_create(values, models, wait, timeout, poll, precision)
+        )
 
     def estimate(
         self,
@@ -296,25 +302,29 @@ class Experiments(_Sync):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
     ) -> Estimate:
         """What `create` with the same arguments would cost, without starting it."""
         values = _setup(
             name=name, title=title, context=context, target=target, task=task, id=id,
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
-        return self._run(_ops.experiment_estimate(values, models))
+        return self._run(_ops.experiment_estimate(values, models, precision))
 
     def run(
         self,
         experiment: str | Experiment,
         *,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
     ) -> Experiment:
-        """Starts another run with the same setup."""
-        return self._run(_ops.experiment_run(experiment, models, wait, timeout, poll))
+        """Starts another run with the same setup; `precision` as `create` takes it."""
+        return self._run(
+            _ops.experiment_run(experiment, models, wait, timeout, poll, precision)
+        )
 
     def update(
         self,
@@ -476,6 +486,7 @@ class Predictors(_Sync):
         env: str = "production",
         as_of: datetime | str | None = None,
         request_id: str | None = None,
+        precision: Precision = "fast",
     ) -> Predictions:
         """Scores queries; they go as Arrow, in parts of at most 8 MiB and 100,000 rows.
 
@@ -484,11 +495,18 @@ class Predictors(_Sync):
         as a failed call's error suggests, are answered from the parts the
         service already answered. The result's `warnings`, also raised as
         `gf.ContextWarning`, say where the call read fewer context rows than
-        the predictor holds.
+        the predictor holds. `precision` is what the call's matrix
+        multiplies run at: `fast`, or `exact` for float32, priced higher.
+        The predictor's context holds as many rows at either.
         """
         return self._run(
             _ops.predictor_predict(
-                predictor, queries, env=env, as_of=as_of, request_id=request_id
+                predictor,
+                queries,
+                env=env,
+                as_of=as_of,
+                request_id=request_id,
+                precision=precision,
             )
         )
 
@@ -559,7 +577,7 @@ class Predictors(_Sync):
         *,
         key: str | None = None,
         env: str = "production",
-        precision: Literal["fast", "exact"] | None = None,
+        precision: Precision = "fast",
         wait: bool = False,
         timeout: float | None = None,
         poll: float | None = None,
@@ -575,7 +593,8 @@ class Predictors(_Sync):
         empty, which the results are keyed and ordered by; left out, each
         query's row number. With `wait` it returns once the batch has ended;
         otherwise call `wait()` on it. The same `request_id` again answers
-        the batch it started.
+        the batch it started. `precision` is `fast`, or `exact` for float32
+        matrix multiplies, priced higher, checked before anything is sent.
         """
         return self._run(
             _ops.predictor_batch(
@@ -730,6 +749,7 @@ class Models(_Sync):
         target: str,
         task: Task | None = None,
         request_id: str | None = None,
+        precision: Precision = "fast",
         **predictor_fields: Any,
     ) -> Predictions:
         """Scores queries with a model and a context sent once by digest.
@@ -738,7 +758,9 @@ class Models(_Sync):
         for the same rows: as one Arrow snapshot within the sizes the
         service publishes for one request, past them in resumable chunks as
         the context `adhoc-<digest>`. The queries go as Arrow in parts.
-        `request_id` is as `gf.predictors.predict` takes it.
+        `request_id` is as `gf.predictors.predict` takes it. `precision` is
+        `fast`, or `exact` for float32 matrix multiplies, priced higher; the
+        context holds as many rows at either.
 
         Raises:
             CapacityExceeded: At once, before any request, for a context past what an upload holds.
@@ -753,6 +775,7 @@ class Models(_Sync):
                 task=task,
                 fields=predictor_fields,
                 request_id=request_id,
+                precision=precision,
             )
         )
 
@@ -1107,6 +1130,7 @@ class AsyncExperiments(_Async):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
@@ -1117,7 +1141,7 @@ class AsyncExperiments(_Async):
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
         return await self._run(
-            _ops.experiment_create(values, models, wait, timeout, poll)
+            _ops.experiment_create(values, models, wait, timeout, poll, precision)
         )
 
     async def estimate(
@@ -1136,26 +1160,28 @@ class AsyncExperiments(_Async):
         holdout: str | Holdout | None = None,
         sql: str | None = None,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
     ) -> Estimate:
         """See `Experiments.estimate`."""
         values = _setup(
             name=name, title=title, context=context, target=target, task=task, id=id,
             time=time, inputs=inputs, exclude=exclude, types=types, holdout=holdout, sql=sql,
         )  # fmt: skip
-        return await self._run(_ops.experiment_estimate(values, models))
+        return await self._run(_ops.experiment_estimate(values, models, precision))
 
     async def run(
         self,
         experiment: str | Experiment,
         *,
         models: Sequence[str] | None = None,
+        precision: Precision = "fast",
         wait: bool = True,
         timeout: float | None = None,
         poll: float | None = None,
     ) -> Experiment:
         """See `Experiments.run`."""
         return await self._run(
-            _ops.experiment_run(experiment, models, wait, timeout, poll)
+            _ops.experiment_run(experiment, models, wait, timeout, poll, precision)
         )
 
     async def update(
@@ -1308,11 +1334,17 @@ class AsyncPredictors(_Async):
         env: str = "production",
         as_of: datetime | str | None = None,
         request_id: str | None = None,
+        precision: Precision = "fast",
     ) -> Predictions:
         """See `Predictors.predict`."""
         return await self._run(
             _ops.predictor_predict(
-                predictor, queries, env=env, as_of=as_of, request_id=request_id
+                predictor,
+                queries,
+                env=env,
+                as_of=as_of,
+                request_id=request_id,
+                precision=precision,
             )
         )
 
@@ -1383,7 +1415,7 @@ class AsyncPredictors(_Async):
         *,
         key: str | None = None,
         env: str = "production",
-        precision: Literal["fast", "exact"] | None = None,
+        precision: Precision = "fast",
         wait: bool = False,
         timeout: float | None = None,
         poll: float | None = None,
@@ -1535,6 +1567,7 @@ class AsyncModels(_Async):
         target: str,
         task: Task | None = None,
         request_id: str | None = None,
+        precision: Precision = "fast",
         **predictor_fields: Any,
     ) -> Predictions:
         """See `Models.predict`."""
@@ -1548,6 +1581,7 @@ class AsyncModels(_Async):
                 task=task,
                 fields=predictor_fields,
                 request_id=request_id,
+                precision=precision,
             )
         )
 

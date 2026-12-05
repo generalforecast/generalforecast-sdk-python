@@ -194,3 +194,19 @@ def test_promote_rollback_logs_and_delete(adult):
     gf.predictors.delete("churn")
     with pytest.raises(gf.NotFound):
         gf.predictors.get("churn")
+
+
+def test_predict_sends_its_precision_and_refuses_an_unknown_one(adult):
+    gf.predictors.create(
+        "adult-income", context="adult", model="tabicl-v2", target="income"
+    )
+    queries = pd.DataFrame({"age": [30, 40]})
+    gf.predictors.predict("adult-income", queries)
+    gf.predictors.predict("adult-income", queries, precision="exact")
+    calls = adult.calls_to("POST", r".*/predictors/adult-income/predict")
+    # `fast` is the service's default, so the payload leaves it out.
+    assert "precision" not in calls[0].envelope["payload"]
+    assert calls[-1].envelope["payload"]["precision"] == "exact"
+    with pytest.raises(gf.InvalidInput) as error:
+        gf.predictors.predict("adult-income", queries, precision="float32")
+    assert error.value.param == "precision"
