@@ -285,6 +285,23 @@ def test_the_edges_413_page_reads_as_a_body_past_32_mib_with_where_to_upload():
     assert own.value.message == "the request body is 2 MiB"
 
 
+# The headers of staging's own 413 for a 33 MiB body, as observed: Cloud
+# Run's `run.app` URL, and the load balancer in front of it.
+RUN_APP_413 = {"content-type": "text/html; charset=UTF-8", "server": "Google Frontend"}
+LOAD_BALANCER_413 = RUN_APP_413 | {"via": "1.1 google"}
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [RUN_APP_413, LOAD_BALANCER_413, {"content-type": "text/html", "server": "gfe"}],
+    ids=["run.app", "load balancer", "gfe"],
+)
+def test_the_front_ends_413_is_known_by_its_headers(headers):
+    with pytest.raises(gf.CapacityExceeded) as refused:
+        _http.interpret(413, headers, b"<html>Request Entity Too Large</html>", "r-1")
+    assert refused.value.limit == _http.MAX_BODY_BYTES
+
+
 def test_a_body_past_32_mib_is_refused_before_it_is_sent(fake):
     connection = gf.Client(project="acme")._connection
     large = _http.Request(
