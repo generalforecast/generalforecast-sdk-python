@@ -991,10 +991,10 @@ def _mib(size: int) -> str:
 
 
 def front_end(headers: Mapping[str, str]) -> bool:
-    """Whether an answer came from General Forecast's own front end, Google's, rather than a proxy between: its `server` or `via` says Google."""
+    """Whether an answer came from General Forecast's own front end, Google's, rather than a proxy between: its `server` says Google (`Google Frontend`, as Cloud Run's and the load balancer's 413 say it, or `gfe`), or its `via` does (`1.1 google`, the load balancer's)."""
     server = headers.get("server", "").lower()
     via = headers.get("via", "").lower()
-    return "google" in server or "google" in via
+    return "google" in server or "gfe" in server or "google" in via
 
 
 def proxy_refused(size: int | None, rid: str | None) -> CapacityExceeded:
