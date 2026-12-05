@@ -320,28 +320,37 @@ class Envelope(Payload):
 class ErrorCode(StrEnum):
     """The ErrorCode values.
 
-    ValidationError 422, NotFound 404, Unauthorized 401, CapacityExceeded 422,
-    ModelNotReady 503 (a model, or the runtime or pool serving it, is still loading,
-    starting or compiling), Internal 500, Conflict 409 (a compare-and-swap on a stale
-    generation), Unsupported 501 (an operation this server does not offer, such as a
-    hosted route on gf serve), PaymentRequired 402 (the workspace's plan or credit does
-    not cover the request), AmbiguousReference 422 (a short model name whose task
-    nothing decides: pass `task`, or the full id), Unavailable 503 or 504 (a service
-    the request needs, such as a database, storage or a control plane, is down for now
-    or did not answer in time). Every 503 carries `Retry-After`, and a client may retry
-    it, as it may a 504. A code the server raises that is not in this enum is sent as
+    ValidationError 422, NotFound 404, Unauthorized 401 or 403, CapacityExceeded 413 (a
+    request body past one request's bytes), 422 (a request past a model's or the
+    policy's limit) or 429 (a quota or a rate), ModelNotReady 503 (a model, or the pool
+    serving it, is loading, starting or out of room for the call now), Internal 500,
+    502 or 504 (the service failed or did not finish), Conflict 409 (a compare-and-swap
+    on a stale generation), Unsupported 501 (an operation this server does not offer,
+    such as a hosted route on gf serve), PaymentRequired 402 (the workspace's plan or
+    credit does not cover the request), AmbiguousReference 422 (a short model name
+    whose task nothing decides: pass `task`, or the full id), Unavailable 503 (a
+    service the request needs, such as a database, storage or a control plane, is down
+    for now) or 504 (it did not answer in time). Every error has a `class`, which says
+    who acts on it: `caller` (the request must change; a retry gets the same answer),
+    `capacity` (the service is busy or starting; wait `Retry-After` and send the same
+    request again) or `fault` (the service failed; report it with the request id). An
+    answer carries `Retry-After` if and only if its class is `capacity`, so a client
+    retries exactly those. A code the server raises that is not in this enum is sent as
     the enum code it folds into, with the code itself, in snake case, as `reason`:
     `CredentialUnavailable` 503 is `Unavailable` with reason `credential_unavailable`.
-    Hosted fine-tuning's gates, with their `reason`: `PaymentRequired` 402
-    `plan_required` (fine-tuning, and the resumable uploads and synthetic batches that
-    feed it, need a Pro or Enterprise plan) and `credits_exhausted` (an enforced
-    workspace has used its credits, which also refuses predictions); `Unauthorized` 403
+    `x-reasons` lists every code a General Forecast service raises, with the enum code
+    it is sent as, its status, its class and what it means; it is the one table every
+    service and client folds codes by. Hosted fine-tuning's gates, with their `reason`:
+    `PaymentRequired` 402 `plan_required` (fine-tuning, and the training store's
+    uploads and synthetic batches that feed it, need a Pro or Enterprise plan; a
+    context's upload needs no plan) and `credits_exhausted` (an enforced workspace has
+    used its credits, which also refuses predictions); `Unauthorized` 403
     `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
     `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
-    running as it may), `quota_exceeded` (the project's training data would pass its
-    quota) and `snapshot_quota_exceeded`. Those three 429s carry `limit` and `actual`,
-    and lift only when the caller ends a run or deletes data, so clients do not retry
-    them; a 429 `rate_limited` passes on its own and may be retried. A run's create is
+    running as it may). No upload, context or snapshot is refused for a quota: a
+    project keeps as many as it likes. That 429 carries `limit` and `actual`, is of
+    class `caller` and lifts only when the caller ends a run; a 429 `rate_limited` is
+    of class `capacity`, passes on its own and carries `Retry-After`. A run's create is
     refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
     queued or running) or `base_mismatch` (the fine-tune's versions train from another
     base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
@@ -363,29 +372,48 @@ class ErrorCode(StrEnum):
 
 @dataclass(frozen=True, kw_only=True)
 class Error(Payload):
-    """The Error schema.
+    """`param` names the payload field (`target`, `inputs.plan`, `queries`).
 
-    `param` names the payload field (`target`, `inputs.plan`, `queries`); every limit
-    error carries `limit` and `actual` and names the model in `message`. The request id
-    is in the envelope.
+    `class` says who acts on the error (see `ErrorCode`). The request id is in the
+    envelope. A request past a limit is one record, the same from every service:
+    `CapacityExceeded` of class `caller` with `limit`, `actual`, what they count
+    (`unit`), the model whose limit it is (`model`, unless the limit is the service's,
+    such as a request body's bytes), what to do instead (`hint`) and, where uploading
+    the table is the way past the limit, where it goes (`upload_route`). Its status is
+    413 for a request body past one request's bytes (reason `body_too_large`), 422 for
+    a request past a model's or the policy's limit, and 429 for a quota that lifts when
+    the caller acts.
     """
 
     code: ErrorCode
     message: str
+    class_: Literal["caller", "capacity", "fault"] | None = None
     reason: str | None = None
     param: str | None = None
     hint: str | None = None
     limit: int | None = None
     actual: int | None = None
+    unit: Literal["rows", "cells", "columns", "bytes", "items", "seconds"] | None = None
+    model: str | None = None
+    upload_route: str | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("code", "code", True, _enum(ErrorCode)),
         Field("message", "message", True, _text),
+        Field("class", "class_", False, _literal("caller", "capacity", "fault")),
         Field("reason", "reason", False, _pattern("^[a-z][a-z0-9_]{0,63}$")),
         Field("param", "param", False, _text),
         Field("hint", "hint", False, _text),
         Field("limit", "limit", False, _integer),
         Field("actual", "actual", False, _integer),
+        Field(
+            "unit",
+            "unit",
+            False,
+            _literal("rows", "cells", "columns", "bytes", "items", "seconds"),
+        ),
+        Field("model", "model", False, _text),
+        Field("upload_route", "upload_route", False, _text),
     )
 
 
@@ -462,24 +490,39 @@ class Selection(Payload):
     """The Selection schema.
 
     which context rows a query sees; fractions below 1 are of the model's row cap,
-    integers are rows; `core: null` is the whole table
+    integers are rows; `core: null` is the whole table. `seed` draws the core.
+    `strategy: exact`, alone, reads every context row or refuses the call
+    (`CapacityExceeded`, `unit: rows`) where the context is past the rows the model
+    reads whole: never a core or retrieved rows, nor a smaller retry after the device
+    runs out of memory. `group_by` names a column whose value keys each query's
+    context: a query reads the core and up to `neighbors` rows of its key (its latest
+    where the context has times), and queries of one key share one context. A predictor
+    deployed to the hosted platform reads contexts by key; an ad hoc call and gf serve
+    refuse `group_by`
     """
 
+    strategy: Literal["exact"] | None = None
     core: float | None = None
     neighbors: float | None = None
     kind: Literal["stratified", "random"] | None = None
     recent: int | None = None
+    seed: int | None = None
+    group_by: str | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("strategy", "strategy", False, _literal("exact")),
         Field("core", "core", False, _union(_number, _null)),
         Field("neighbors", "neighbors", False, _number),
         Field("kind", "kind", False, _literal("stratified", "random")),
         Field("recent", "recent", False, _union(_integer, _null)),
+        Field("seed", "seed", False, _integer),
+        Field("group_by", "group_by", False, _text),
     )
     DEFAULTS: ClassVar[dict[str, Any]] = {
         "core": 0.25,
         "neighbors": 0.75,
         "kind": "stratified",
+        "seed": 0,
     }
 
 
@@ -576,13 +619,71 @@ class Manifest(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
-class Usage(Payload):
-    """The Usage schema.
+class PricedContexts(Payload):
+    """The PricedContexts schema.
 
-    what a call is billed: its scored rows, and past the large-context line
-    (`large_context_cells` in the price book) the GPU seconds of its own execution.
+    the contexts a call's queries read: `count` contexts of `read` rows each (R', the
+    context's `read`), as many as the engine encoded for the call (the context's
+    `contexts`) or one they share, `paid` of them charged in this call (0 for a
+    predictor revision's context its first call paid for), and the `queries` that read
+    them
+    """
+
+    read: int
+    count: int
+    paid: int
+    queries: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("read", "read", True, _integer),
+        Field("count", "count", True, _integer),
+        Field("paid", "paid", True, _integer),
+        Field("queries", "queries", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PricedModel(Payload):
+    """The PricedModel schema.
+
+    one model of a call as its price reads it, its price book key and its members
+    (estimators times codes)
+    """
+
+    model: str
+    members: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("model", "model", True, _text),
+        Field("members", "members", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PriceBookVersion(Payload):
+    """The price book versions a price was computed in, its rates' and its models'."""
+
+    rates: int
+    models: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("rates", "rates", True, _integer),
+        Field("models", "models", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Usage(Payload):
+    """What a call is billed.
+
     `calls` is the model calls the engine made to answer it, its result's
-    `timing.calls`
+    `timing.calls`. Where the call price meters the workspace, a call is billed its
+    price, the context charge and the query charge, shown with what they were computed
+    from: each size of context its queries read (`contexts`, R' each), F (`width`), Q
+    (`queries`), its precision, each model's members and the price books' versions.
+    Elsewhere it is billed its scored rows, and past the large-context line
+    (`large_context_cells` in the price book) the GPU seconds of its own execution
+    (`gpu_seconds`)
     """
 
     rows: int
@@ -590,6 +691,14 @@ class Usage(Payload):
     usd: float
     calls: int | None = None
     gpu_seconds: float | None = None
+    context_credits: float | None = None
+    query_credits: float | None = None
+    contexts: tuple[PricedContexts, ...] | None = None
+    width: int | None = None
+    queries: int | None = None
+    precision: Precision | None = None
+    models: tuple[PricedModel, ...] | None = None
+    price_book: PriceBookVersion | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("calls", "calls", False, _integer),
@@ -597,6 +706,14 @@ class Usage(Payload):
         Field("credits", "credits", True, _number),
         Field("usd", "usd", True, _number),
         Field("gpu_seconds", "gpu_seconds", False, _union(_number, _null)),
+        Field("context_credits", "context_credits", False, _number),
+        Field("query_credits", "query_credits", False, _number),
+        Field("contexts", "contexts", False, _items(_record(PricedContexts))),
+        Field("width", "width", False, _integer),
+        Field("queries", "queries", False, _integer),
+        Field("precision", "precision", False, _decode_Precision),
+        Field("models", "models", False, _items(_record(PricedModel))),
+        Field("price_book", "price_book", False, _record(PriceBookVersion)),
     )
 
 
@@ -683,9 +800,9 @@ _decode_AsOfRequest: Decoder = _union(_text, _number)
 class Queries(Payload):
     """The Queries schema.
 
-    a predictor's payload: the queries, `as_of` for a live context, and `context` for a
-    predictor whose lock takes its context with each request, which only gf serve
-    serves. The environment is the route's `?env=`.
+    a predictor's payload: the queries, `as_of` for a live context, `precision`, and
+    `context` for a predictor whose lock takes its context with each request, which
+    only gf serve serves. The environment is the route's `?env=`.
     """
 
     queries: tuple[Row, ...]
@@ -728,6 +845,21 @@ AsOf = str | None
 _decode_AsOf: Decoder = _union(_pattern("Z$"), _null)
 
 
+ReadRows = int
+_decode_ReadRows: Decoder = _integer
+
+
+ReadHow = Literal["whole", "core", "retrieved"]
+_decode_ReadHow: Decoder = _literal("whole", "core", "retrieved")
+
+
+ReadWhy = Literal["whole_limit", "device_fallback", "selection"] | None
+_decode_ReadWhy: Decoder = _union(
+    _literal("whole_limit", "device_fallback", "selection"),
+    _null,
+)
+
+
 @dataclass(frozen=True, kw_only=True)
 class ContextInfo(Payload):
     """The ContextInfo schema.
@@ -735,8 +867,9 @@ class ContextInfo(Payload):
     the context a prediction actually used, the same shape from gf serve and the hosted
     platform. `source` is the context's kind; `name` names a live context; `version` is
     a live context's accepted sequence; `digest` is a snapshot's content digest; `rows`
-    counts the rows read; `as_of` is the instant a live context was read as of. Each
-    field a source does not have is null.
+    counts the context's rows; `as_of` is the instant a live context was read as of.
+    Each field a source does not have is null. `rows`, `read`, `how` and `why` are the
+    call's `Reading`.
     """
 
     source: ContextKind
@@ -748,6 +881,11 @@ class ContextInfo(Payload):
     used: Literal["exact", "retrieved"] | None = None
     core: int | None = None
     cells: int | None = None
+    read: ReadRows | None = None
+    how: ReadHow | None = None
+    why: ReadWhy | None = None
+    contexts: int | None = None
+    width: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("source", "source", True, _decode_ContextKind),
@@ -759,6 +897,34 @@ class ContextInfo(Payload):
         Field("used", "used", False, _literal("exact", "retrieved")),
         Field("core", "core", False, _union(_integer, _null)),
         Field("cells", "cells", False, _integer),
+        Field("read", "read", False, _decode_ReadRows),
+        Field("how", "how", False, _decode_ReadHow),
+        Field("why", "why", False, _decode_ReadWhy),
+        Field("contexts", "contexts", False, _integer),
+        Field("width", "width", False, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Reading(Payload):
+    """The Reading schema.
+
+    how much of its context a call read, the one record of it: an answer's `context`
+    carries these fields, and gf-server's `context` event and the telemetry API's
+    `TelemetryContext` carry the same names and types. `rows` is the context's rows;
+    `read` those each query read; `how` they were drawn; `why` they are fewer.
+    """
+
+    rows: int
+    read: ReadRows
+    how: ReadHow
+    why: ReadWhy
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("rows", "rows", True, _integer),
+        Field("read", "read", True, _decode_ReadRows),
+        Field("how", "how", True, _decode_ReadHow),
+        Field("why", "why", True, _decode_ReadWhy),
     )
 
 
@@ -792,6 +958,7 @@ class Result(Payload):
 
     model: ModelId
     task: Task
+    precision: Precision
     context: ContextInfo
     predictions: tuple[Prediction, ...]
     predictor: Name | None = None
@@ -800,10 +967,12 @@ class Result(Payload):
     usage: Usage | None = None
     timing: Timing | None = None
     notes: tuple[str, ...] | None = None
+    warnings: tuple[str, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelId),
         Field("task", "task", True, _decode_Task),
+        Field("precision", "precision", True, _decode_Precision),
         Field("context", "context", True, _record(ContextInfo)),
         Field("predictor", "predictor", False, _union(_decode_Name, _null)),
         Field("revision", "revision", False, _union(_integer, _null)),
@@ -812,6 +981,7 @@ class Result(Payload):
         Field("usage", "usage", False, _record(Usage)),
         Field("timing", "timing", False, _record(Timing)),
         Field("notes", "notes", False, _items(_text)),
+        Field("warnings", "warnings", False, _items(_text)),
     )
 
 
@@ -839,6 +1009,52 @@ _decode_PredictionId: Decoder = _pattern("^pred-[0-9a-f]{24}$")
 
 
 @dataclass(frozen=True, kw_only=True)
+class PredictionProgress(Payload):
+    """The PredictionProgress schema.
+
+    how far a running prediction has got, as the server that runs it reports it, every
+    10 s and every 2 s near its deadline: its `phase`, `queued` (behind other calls'
+    work, at `position`), `loading` (its model), `fit`, `encode` (its context, then its
+    queries) or `decode` (its answers); the phase's items `done` of `total` in its
+    current run, or its rows where it counts no items; its query rows answered; its
+    share done, `percent`, and the seconds its phase has left at the rate it has moved
+    (`eta_seconds`); when the plane stops waiting for it (`deadline`), which each
+    report that moves on extends; and when it last reported (`updated`)
+    """
+
+    phase: Literal["queued", "loading", "fit", "encode", "decode"] | None
+    done: int | None
+    total: int | None
+    rows_done: int
+    rows_total: int
+    position: int | None
+    percent: float | None
+    eta_seconds: float | None
+    deadline: float | None
+    updated: float
+    long_call_limit: bool
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field(
+            "phase",
+            "phase",
+            True,
+            _union(_literal("queued", "loading", "fit", "encode", "decode"), _null),
+        ),
+        Field("done", "done", True, _union(_integer, _null)),
+        Field("total", "total", True, _union(_integer, _null)),
+        Field("rows_done", "rows_done", True, _integer),
+        Field("rows_total", "rows_total", True, _integer),
+        Field("position", "position", True, _union(_integer, _null)),
+        Field("percent", "percent", True, _union(_number, _null)),
+        Field("eta_seconds", "eta_seconds", True, _union(_number, _null)),
+        Field("deadline", "deadline", True, _union(_number, _null)),
+        Field("updated", "updated", True, _number),
+        Field("long_call_limit", "long_call_limit", True, _boolean),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class PredictionStatus(Payload):
     """The PredictionStatus schema.
 
@@ -850,12 +1066,19 @@ class PredictionStatus(Payload):
     state: Literal["starting", "running"]
     created: float
     retry_after: int
+    progress: PredictionProgress | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("id", "id", True, _decode_PredictionId),
         Field("state", "state", True, _literal("starting", "running")),
         Field("created", "created", True, _number),
         Field("retry_after", "retry_after", True, _integer),
+        Field(
+            "progress",
+            "progress",
+            False,
+            _union(_record(PredictionProgress), _null),
+        ),
     )
 
 
@@ -879,21 +1102,107 @@ class PredictionAccepted(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class StepRows(Payload):
+    """The StepRows schema.
+
+    the most rows one step of a model reads at a table of up to `width` model features
+    """
+
+    width: int
+    rows: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("width", "width", True, _integer),
+        Field("rows", "rows", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class AcceptLimits(Payload):
+    """What a stored context a predictor deploys on may hold."""
+
+    rows: int
+    columns: int
+    cells: int
+    bytes: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("rows", "rows", True, _integer),
+        Field("columns", "columns", True, _integer),
+        Field("cells", "cells", True, _integer),
+        Field("bytes", "bytes", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Extent(Payload):
+    """A bound in rows and in cells, rows times model features; both hold."""
+
+    rows: int
+    cells: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("rows", "rows", True, _integer),
+        Field("cells", "cells", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TransportLimits(Payload):
+    """What one request carries."""
+
+    bytes: int
+    json_bytes: int
+    json_values: int
+    query_rows: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("bytes", "bytes", True, _integer),
+        Field("json_bytes", "json_bytes", True, _integer),
+        Field("json_values", "json_values", True, _integer),
+        Field("query_rows", "query_rows", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class Limits(Payload):
     """The Limits schema.
 
-    the context sizes a model was trained and measured to, its own as its catalog entry
-    gives them: a call past them is admitted by the device's memory and carries a note.
-    No count of queries is a limit: a call's queries are decoded in as many model calls
-    as the device needs, which `timing.calls` counts
+    what a context may hold and how a model reads it, the one block the plane, gf serve
+    and gf-server report from the model catalog, each bound in rows and in cells (rows
+    times model features), from the model's cache on the pool's GPU. `accept` is what a
+    stored context a predictor deploys on may hold; `whole` what a predictor's context
+    reads whole on the device, encoded once when its revision publishes (also
+    `context_rows`); `inline` what a call's own context holds, encoded in the call.
+    Past `whole` a stored context is read by `beyond`, a shared stratified core or
+    retrieved rows per query, and is never refused; an exact selection refuses it
+    instead. `steps` is the rows one step of the encode maps at each grid width, widest
+    last. `transport` is what one request carries. A forecaster has `accept` and
+    `transport` alone. A call or upload past any of it is refused with
+    `CapacityExceeded`, the limit, what was sent, what they count and what to do
+    instead
     """
 
     context_rows: int
     inputs: int
+    accept: AcceptLimits
+    transport: TransportLimits
+    steps: tuple[StepRows, ...] | None = None
+    retrieved_rows: int | None = None
+    whole: Extent | None = None
+    inline: Extent | None = None
+    beyond: Literal["retrieval"] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("context_rows", "context_rows", True, _integer),
         Field("inputs", "inputs", True, _integer),
+        Field("steps", "steps", False, _items(_record(StepRows))),
+        Field("retrieved_rows", "retrieved_rows", False, _integer),
+        Field("accept", "accept", True, _record(AcceptLimits)),
+        Field("whole", "whole", False, _record(Extent)),
+        Field("inline", "inline", False, _record(Extent)),
+        Field("beyond", "beyond", False, _literal("retrieval")),
+        Field("transport", "transport", True, _record(TransportLimits)),
     )
 
 
@@ -2567,6 +2876,33 @@ class RunUsage(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class FineTuneEstimate(Payload):
+    """The FineTuneEstimate schema.
+
+    what a fine-tune is estimated to cost: rate x (compile_seconds + steps x
+    step_seconds), the rate the price book's training rate
+    """
+
+    credits: float
+    usd: float
+    steps: int
+    compile_seconds: float
+    step_seconds: float
+    rate: float
+    price_book: PriceBookVersion
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("credits", "credits", True, _number),
+        Field("usd", "usd", True, _number),
+        Field("steps", "steps", True, _integer),
+        Field("compile_seconds", "compile_seconds", True, _number),
+        Field("step_seconds", "step_seconds", True, _number),
+        Field("rate", "rate", True, _number),
+        Field("price_book", "price_book", True, _record(PriceBookVersion)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunReportMetrics(Payload):
     """The RunReportMetrics schema.
 
@@ -2694,6 +3030,7 @@ class Run(Payload):
     architecture: tuple[RunResolvedArchitectureChange, ...] | None = None
     warnings: tuple[RunWarning, ...] | None = None
     usage: RunUsage | None = None
+    estimate: FineTuneEstimate | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("origin", "origin", True, _record(Origin)),
@@ -2732,6 +3069,7 @@ class Run(Payload):
         Field("created", "created", True, _number),
         Field("updated", "updated", True, _number),
         Field("usage", "usage", False, _union(_record(RunUsage), _null)),
+        Field("estimate", "estimate", False, _union(_record(FineTuneEstimate), _null)),
         Field("published", "published", True, _union(_record(RunPublished), _null)),
     )
 
@@ -2785,6 +3123,17 @@ class RunEvaluationRequest(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RunEstimate(Payload):
+    """A dry run's answer, what the run would cost."""
+
+    estimate: FineTuneEstimate | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("estimate", "estimate", True, _union(_record(FineTuneEstimate), _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunReply(Payload):
     """The RunReply schema."""
 
@@ -2792,14 +3141,14 @@ class RunReply(Payload):
     project: Name
     request_id: str
     resource: Resource
-    result: Run
+    result: Run | RunEstimate
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
         Field("project", "project", True, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
-        Field("result", "result", True, _record(Run)),
+        Field("result", "result", True, _union(_record(Run), _record(RunEstimate))),
     )
 
 
@@ -2850,6 +3199,7 @@ class RunCreate(Payload):
     base: ModelField
     method: RunMethod
     data: tuple[RunDataItem, ...] | None = None
+    dry_run: bool | None = None
     target: str | None = None
     plan: RunPlan | RunCurriculumPlan | None = None
     phases: tuple[RunPhase, ...] | None = None
@@ -2863,6 +3213,7 @@ class RunCreate(Payload):
         Field("name", "name", True, _decode_Name),
         Field("base", "base", True, _decode_ModelField),
         Field("data", "data", False, _items(_decode_RunDataItem)),
+        Field("dry_run", "dry_run", False, _boolean),
         Field("target", "target", False, _text),
         Field("method", "method", True, _record(RunMethod)),
         Field(
@@ -3202,14 +3553,14 @@ class SnapshotCreate(Payload):
 
     name: Name
     bytes: int
-    format: Literal["parquet"] = "parquet"
+    format: Literal["parquet", "csv", "arrow"]
     metadata: SnapshotMetadata
     tags: tuple[RunTag, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("name", "name", True, _decode_Name),
         Field("bytes", "bytes", True, _integer),
-        Field("format", "format", True, _literal("parquet")),
+        Field("format", "format", True, _literal("parquet", "csv", "arrow")),
         Field("metadata", "metadata", True, _record(SnapshotMetadata)),
         Field("tags", "tags", False, _items(_decode_RunTag)),
     )
@@ -3924,6 +4275,7 @@ class Resolved(Payload):
     inputs: tuple[str, ...]
     types: dict[str, ColumnType]
     context_rows: int | None = None
+    warnings: tuple[str, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
@@ -3937,6 +4289,7 @@ class Resolved(Payload):
         Field("context_rows", "context_rows", False, _union(_integer, _null)),
         Field("inputs", "inputs", True, _items(_text)),
         Field("types", "types", True, _mapping(_decode_ColumnType)),
+        Field("warnings", "warnings", False, _items(_text)),
     )
 
 
@@ -4883,12 +5236,14 @@ class Principal(Payload):
 class UploadLimits(Payload):
     """The UploadLimits schema.
 
-    the sizes this service takes data in, for a client to size its requests by instead
-    of copying them: one streamed snapshot (`snapshots.create` with an Arrow body,
-    `?name=`) holds at most `snapshot_rows` rows and `snapshot_bytes` bytes; a
-    resumable upload at most `upload_rows` rows and `upload_bytes` bytes, or
-    `csv_bytes` for a CSV, sent in chunks of `chunk_bytes` unless the upload names its
-    own; a JSON request body holds at most `request_bytes`
+    the sizes this service takes data in, from the serving policy, for a client to pick
+    a table's route by instead of copying them: a table of up to `snapshot_bytes` goes
+    in one request (a call's own context, a streamed snapshot, `snapshots.create` with
+    an Arrow body and `?name=`, or a context's upload in one `PUT`); a larger one is a
+    resumable upload of up to `upload_bytes` (`csv_bytes` for a CSV, the same), sent in
+    chunks of `chunk_bytes` unless the upload names its own. A table holds at most
+    `upload_rows` rows (`snapshot_rows` the same); a JSON request body at most
+    `request_bytes`. No quota bounds what a project keeps
     """
 
     snapshot_bytes: int
@@ -7080,11 +7435,14 @@ class LargeContext(Payload):
 class Estimate(Payload):
     """The Estimate schema.
 
-    what a call or a run would cost from the live price book: model calls, scored rows,
-    credits (1 credit is $0.001) and dollars. `calls` is the model calls the queries of
-    each call decode in, as the engine's worker splits them by its shape buckets (the
-    engine's `gf_engine.hosting.estimate_calls`); no model bounds the queries of a
-    call, and an answered call's `timing.calls` says what it took
+    what a call or a run would cost from the project's price book: model calls, scored
+    rows, credits (1 credit is $0.001) and dollars. Where the call price meters the
+    workspace, also a call's context and query charges with what they were computed
+    from, as its answer's `usage` will show them; elsewhere, past the large-context
+    line, `large_context`. `calls` is the model calls the queries of each call decode
+    in, as the engine's worker splits them by its shape buckets (the engine's
+    `gf_engine.hosting.estimate_calls`); no model bounds the queries of a call, and an
+    answered call's `timing.calls` says what it took
     """
 
     calls: int
@@ -7092,6 +7450,14 @@ class Estimate(Payload):
     credits: float
     usd: float
     large_context: LargeContext | None = None
+    context_credits: float | None = None
+    query_credits: float | None = None
+    contexts: tuple[PricedContexts, ...] | None = None
+    width: int | None = None
+    queries: int | None = None
+    precision: Precision | None = None
+    models: tuple[PricedModel, ...] | None = None
+    price_book: PriceBookVersion | None = None
     warnings: tuple[str, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
@@ -7100,6 +7466,14 @@ class Estimate(Payload):
         Field("credits", "credits", True, _number),
         Field("usd", "usd", True, _number),
         Field("large_context", "large_context", False, _record(LargeContext)),
+        Field("context_credits", "context_credits", False, _number),
+        Field("query_credits", "query_credits", False, _number),
+        Field("contexts", "contexts", False, _items(_record(PricedContexts))),
+        Field("width", "width", False, _integer),
+        Field("queries", "queries", False, _integer),
+        Field("precision", "precision", False, _decode_Precision),
+        Field("models", "models", False, _items(_record(PricedModel))),
+        Field("price_book", "price_book", False, _record(PriceBookVersion)),
         Field("warnings", "warnings", False, _items(_text)),
     )
 
@@ -7214,11 +7588,13 @@ class ContextUploadTarget(Payload):
     version: int
     url: str | None
     chunk_bytes: int
+    route: Literal["single", "resumable"] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("version", "version", True, _integer),
         Field("url", "url", True, _union(_text, _null)),
         Field("chunk_bytes", "chunk_bytes", True, _integer),
+        Field("route", "route", False, _literal("single", "resumable")),
     )
 
 
@@ -7547,6 +7923,306 @@ class Entry(Payload):
     )
 
 
+BatchId = str
+_decode_BatchId: Decoder = _pattern("^batch-[0-9a-f]{24}$")
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchSnapshotQueries(Payload):
+    """A ready snapshot of the project, by name."""
+
+    snapshot: Name
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("snapshot", "snapshot", True, _decode_Name),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchContextQueries(Payload):
+    """A snapshot context's version, the latest when `version` is left out."""
+
+    context: Name
+    version: int | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("context", "context", True, _decode_Name),
+        Field("version", "version", False, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchCreate(Payload):
+    """`queries` is the table of queries, as `predict` takes them, one a row.
+
+    `key` is its column of query ids, unique and never empty, which each row of the
+    results carries; left out, each query's row number, as `row`. `env` is the
+    environment whose revision scores it.
+    """
+
+    queries: BatchSnapshotQueries | BatchContextQueries
+    key: str | None = None
+    env: Name | None = None
+    precision: Precision | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field(
+            "queries",
+            "queries",
+            True,
+            _union(_record(BatchSnapshotQueries), _record(BatchContextQueries)),
+        ),
+        Field("key", "key", False, _text),
+        Field("env", "env", False, _decode_Name),
+        Field("precision", "precision", False, _decode_Precision),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchCreateRequest(Payload):
+    """The BatchCreateRequest schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    payload: BatchCreate
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("payload", "payload", True, _record(BatchCreate)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchSource(Payload):
+    """The queries as the batch was given them, with their rows."""
+
+    rows: int
+    snapshot: Name | None = None
+    context: Name | None = None
+    version: int | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("snapshot", "snapshot", False, _decode_Name),
+        Field("context", "context", False, _decode_Name),
+        Field("version", "version", False, _integer),
+        Field("rows", "rows", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchChunks(Payload):
+    """The BatchChunks schema.
+
+    the chunks answered, in flight, and in all; `total` is null while the batch is
+    planned
+    """
+
+    done: int
+    running: int
+    total: int | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("done", "done", True, _integer),
+        Field("running", "running", True, _integer),
+        Field("total", "total", True, _union(_integer, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchRows(Payload):
+    """The BatchRows schema."""
+
+    done: int
+    total: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("done", "done", True, _integer),
+        Field("total", "total", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchProgress(Payload):
+    """The BatchProgress schema."""
+
+    chunks: BatchChunks
+    rows: BatchRows
+    percent: float | None = None
+    eta_seconds: float | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("chunks", "chunks", True, _record(BatchChunks)),
+        Field("rows", "rows", True, _record(BatchRows)),
+        Field("percent", "percent", False, _union(_number, _null)),
+        Field("eta_seconds", "eta_seconds", False, _union(_number, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchCost(Payload):
+    """What the batch's answered chunks were metered."""
+
+    credits: float
+    usd: float
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("credits", "credits", True, _number),
+        Field("usd", "usd", True, _number),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchChunkError(Payload):
+    """A chunk's latest failure, the tries it has taken, and the queries it holds."""
+
+    chunk: int
+    rows: int
+    attempts: int
+    code: ErrorCode
+    message: str
+    reason: str | None = None
+    hint: str | None = None
+    param: str | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("chunk", "chunk", True, _integer),
+        Field("rows", "rows", True, _integer),
+        Field("attempts", "attempts", True, _integer),
+        Field("code", "code", True, _enum(ErrorCode)),
+        Field("message", "message", True, _text),
+        Field("reason", "reason", False, _text),
+        Field("hint", "hint", False, _text),
+        Field("param", "param", False, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchPart(Payload):
+    """The BatchPart schema.
+
+    one Parquet part of a done batch's answers, downloaded from `url` with the same key
+    """
+
+    part: int
+    rows: int
+    bytes: int
+    url: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("part", "part", True, _integer),
+        Field("rows", "rows", True, _integer),
+        Field("bytes", "bytes", True, _integer),
+        Field("url", "url", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Batch(Payload):
+    """A batch job of a predictor's queries."""
+
+    id: BatchId
+    predictor: Name
+    environment: Name
+    state: Literal["planning", "running", "assembling", "done", "failed", "cancelled"]
+    queries: BatchSource
+    key: str
+    precision: Precision
+    progress: BatchProgress
+    cost: BatchCost
+    errors: tuple[BatchChunkError, ...]
+    error: Error | None
+    results: tuple[BatchPart, ...]
+    created: float
+    finished: float | None
+    expires: float | None
+    origin: Origin | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _decode_BatchId),
+        Field("predictor", "predictor", True, _decode_Name),
+        Field("environment", "environment", True, _decode_Name),
+        Field(
+            "state",
+            "state",
+            True,
+            _literal(
+                "planning",
+                "running",
+                "assembling",
+                "done",
+                "failed",
+                "cancelled",
+            ),
+        ),
+        Field("queries", "queries", True, _record(BatchSource)),
+        Field("key", "key", True, _text),
+        Field("precision", "precision", True, _decode_Precision),
+        Field("progress", "progress", True, _record(BatchProgress)),
+        Field("cost", "cost", True, _record(BatchCost)),
+        Field("errors", "errors", True, _items(_record(BatchChunkError))),
+        Field("error", "error", True, _union(_record(Error), _null)),
+        Field("results", "results", True, _items(_record(BatchPart))),
+        Field("created", "created", True, _number),
+        Field("finished", "finished", True, _union(_number, _null)),
+        Field("expires", "expires", True, _union(_number, _null)),
+        Field("origin", "origin", True, _union(_record(Origin), _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchReply(Payload):
+    """The BatchReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: Batch
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(Batch)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchList(Payload):
+    """The BatchList schema."""
+
+    batches: tuple[Batch, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("batches", "batches", True, _items(_record(Batch))),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class BatchListReply(Payload):
+    """The BatchListReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: BatchList
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(BatchList)),
+    )
+
+
 @dataclass(frozen=True, kw_only=True)
 class ExperimentRun(Payload):
     """The ExperimentRun schema.
@@ -7560,6 +8236,7 @@ class ExperimentRun(Payload):
     state: Literal["queued", "running", "finished", "failed", "cancelled"]
     stale: bool
     models: tuple[ModelId, ...]
+    precision: Precision
     metric: str
     lower_is_better: bool
     held_rows: int
@@ -7575,7 +8252,6 @@ class ExperimentRun(Payload):
     origin: Origin
     error: str | None
     url: str
-    precision: Precision | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("experiment", "experiment", True, _decode_Name),
@@ -7588,7 +8264,7 @@ class ExperimentRun(Payload):
         ),
         Field("stale", "stale", True, _boolean),
         Field("models", "models", True, _items(_decode_ModelId)),
-        Field("precision", "precision", False, _decode_Precision),
+        Field("precision", "precision", True, _decode_Precision),
         Field("metric", "metric", True, _text),
         Field("lower_is_better", "lower_is_better", True, _boolean),
         Field("held_rows", "held_rows", True, _integer),
@@ -7796,6 +8472,426 @@ class SliceList(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class TelemetrySpan(Payload):
+    """One phase of a request or a model's run, in seconds since its origin."""
+
+    stage: Literal["start", "queue", "load", "encode", "decode"]
+    phase: str
+    from_: float
+    to: float
+    ongoing: bool
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field(
+            "stage",
+            "stage",
+            True,
+            _literal("start", "queue", "load", "encode", "decode"),
+        ),
+        Field("phase", "phase", True, _text),
+        Field("from", "from_", True, _number),
+        Field("to", "to", True, _number),
+        Field("ongoing", "ongoing", True, _boolean),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryContext(Payload):
+    """The TelemetryContext schema.
+
+    how a request's context was read, its `Reading`, and whether its encode was a hit
+    """
+
+    rows: int
+    read: ReadRows
+    how: ReadHow
+    why: ReadWhy
+    encode: str | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("rows", "rows", True, _integer),
+        Field("read", "read", True, _decode_ReadRows),
+        Field("how", "how", True, _decode_ReadHow),
+        Field("why", "why", True, _decode_ReadWhy),
+        Field("encode", "encode", True, _union(_text, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryContainer(Payload):
+    """The TelemetryContainer schema.
+
+    the container that served a request: its GPUs, how it started and how the context
+    was read
+    """
+
+    id: str | None
+    gpu: str | None
+    gpus: int | None
+    start: str | None
+    snapshot: str | None
+    snapshot_seconds: float | None
+    ready_at: float | None
+    context: TelemetryContext | None
+    first_rows: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _union(_text, _null)),
+        Field("gpu", "gpu", True, _union(_text, _null)),
+        Field("gpus", "gpus", True, _union(_integer, _null)),
+        Field("start", "start", True, _union(_text, _null)),
+        Field("snapshot", "snapshot", True, _union(_text, _null)),
+        Field("snapshot_seconds", "snapshot_seconds", True, _union(_number, _null)),
+        Field("ready_at", "ready_at", True, _union(_number, _null)),
+        Field("context", "context", True, _union(_record(TelemetryContext), _null)),
+        Field("first_rows", "first_rows", True, _union(_number, _null)),
+    )
+
+
+FallbackCode = Literal[
+    "not_built",
+    "arena",
+    "schedule",
+    "devices",
+    "unavailable",
+    "not_loaded",
+    "failed",
+]
+_decode_FallbackCode: Decoder = _literal(
+    "not_built",
+    "arena",
+    "schedule",
+    "devices",
+    "unavailable",
+    "not_loaded",
+    "failed",
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryBackend(Payload):
+    """The TelemetryBackend schema.
+
+    one stage's calls by the backend that ran them: gfir, xla, or mixed where some ran
+    on each, and why a gfir model's ran on XLA
+    """
+
+    backend: Literal["gfir", "xla", "mixed"]
+    gfir_calls: int
+    xla_calls: int
+    why: tuple[FallbackCode, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("backend", "backend", True, _literal("gfir", "xla", "mixed")),
+        Field("gfir_calls", "gfir_calls", True, _integer),
+        Field("xla_calls", "xla_calls", True, _integer),
+        Field("why", "why", True, _items(_decode_FallbackCode)),
+    )
+
+
+TelemetryBackends = dict[str, TelemetryBackend]
+_decode_TelemetryBackends: Decoder = _mapping(_record(TelemetryBackend))
+
+
+@dataclass(frozen=True, kw_only=True)
+class TelemetryEvent(Payload):
+    """The TelemetryEvent schema.
+
+    one event of a run or a request, in seconds since its origin; docs/telemetry.md in
+    gfi names each
+    """
+
+    id: int
+    at: float
+    level: Literal["info", "warn"]
+    source: Literal["plane", "modal", "gf-server", "engine"]
+    event: str
+    model: str | None
+    container: str | None
+    request_id: str | None
+    message: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _integer),
+        Field("at", "at", True, _number),
+        Field("level", "level", True, _literal("info", "warn")),
+        Field(
+            "source",
+            "source",
+            True,
+            _literal("plane", "modal", "gf-server", "engine"),
+        ),
+        Field("event", "event", True, _text),
+        Field("model", "model", True, _union(_text, _null)),
+        Field("container", "container", True, _union(_text, _null)),
+        Field("request_id", "request_id", True, _union(_text, _null)),
+        Field("message", "message", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class LatestAnswer(Payload):
+    """One held-out row a model answered: its id, its answer and its truth."""
+
+    id: str | float | bool | None
+    label: str | float | bool | None
+    probabilities: dict[str, float] | None
+    actual: str | float | bool | None
+    at: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _union(_text, _number, _boolean, _null)),
+        Field("label", "label", True, _union(_text, _number, _boolean, _null)),
+        Field("probabilities", "probabilities", True, _union(_mapping(_number), _null)),
+        Field("actual", "actual", True, _union(_text, _number, _boolean, _null)),
+        Field("at", "at", True, _union(_number, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProbabilityHistogram(Payload):
+    """The ProbabilityHistogram schema.
+
+    the answers so far by their positive class's probability, in twentieths from 0 to 1
+    """
+
+    class_: str | float | bool | None
+    counts: tuple[int, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("class", "class_", True, _union(_text, _number, _boolean, _null)),
+        Field("counts", "counts", True, _items(_integer)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelTelemetry(Payload):
+    """One model of a run: its rows, its stages and the container that served it."""
+
+    model: ModelField
+    short: str | None
+    state: str
+    rows: int
+    total: int
+    stage: str | None
+    container: TelemetryContainer | None
+    stages: tuple[TelemetrySpan, ...]
+    phases: dict[str, float]
+    stage_seconds: dict[str, float]
+    first_rows: float | None
+    backends: TelemetryBackends
+    seconds: float | None
+    latest: tuple[LatestAnswer, ...] | None = None
+    histogram: ProbabilityHistogram | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("model", "model", True, _decode_ModelField),
+        Field("short", "short", True, _union(_text, _null)),
+        Field("state", "state", True, _text),
+        Field("rows", "rows", True, _integer),
+        Field("total", "total", True, _integer),
+        Field("stage", "stage", True, _union(_text, _null)),
+        Field(
+            "container",
+            "container",
+            True,
+            _union(_record(TelemetryContainer), _null),
+        ),
+        Field("stages", "stages", True, _items(_record(TelemetrySpan))),
+        Field("phases", "phases", True, _mapping(_number)),
+        Field("stage_seconds", "stage_seconds", True, _mapping(_number)),
+        Field("first_rows", "first_rows", True, _union(_number, _null)),
+        Field("backends", "backends", True, _decode_TelemetryBackends),
+        Field("seconds", "seconds", True, _union(_number, _null)),
+        Field("latest", "latest", False, _items(_record(LatestAnswer))),
+        Field(
+            "histogram",
+            "histogram",
+            False,
+            _union(_record(ProbabilityHistogram), _null),
+        ),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunTelemetry(Payload):
+    """The RunTelemetry schema."""
+
+    number: int
+    state: str
+    started: float | None
+    now: float
+    elapsed_seconds: float
+    held_rows: int
+    models: tuple[ModelTelemetry, ...]
+    events: tuple[TelemetryEvent, ...]
+    next: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("number", "number", True, _integer),
+        Field("state", "state", True, _text),
+        Field("started", "started", True, _union(_number, _null)),
+        Field("now", "now", True, _number),
+        Field("elapsed_seconds", "elapsed_seconds", True, _number),
+        Field("held_rows", "held_rows", True, _integer),
+        Field("models", "models", True, _items(_record(ModelTelemetry))),
+        Field("events", "events", True, _items(_record(TelemetryEvent))),
+        Field("next", "next", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestSummary(Payload):
+    """One request as the recent requests list it."""
+
+    request_id: str
+    environment: str | None
+    revision: int | None
+    model: str | None
+    received: float
+    status: Literal["answering", "answered", "failed"]
+    code: str | None
+    rows: int | None
+    start: str | None
+    context_encode: str | None
+    container: str | None
+    gpu: str | None
+    gpus: int | None
+    first_row_seconds: float | None
+    latency_seconds: float | None
+    turned_away: int
+    seconds: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("request_id", "request_id", True, _text),
+        Field("environment", "environment", True, _union(_text, _null)),
+        Field("revision", "revision", True, _union(_integer, _null)),
+        Field("model", "model", True, _union(_text, _null)),
+        Field("received", "received", True, _number),
+        Field("status", "status", True, _literal("answering", "answered", "failed")),
+        Field("code", "code", True, _union(_text, _null)),
+        Field("rows", "rows", True, _union(_integer, _null)),
+        Field("start", "start", True, _union(_text, _null)),
+        Field("context_encode", "context_encode", True, _union(_text, _null)),
+        Field("container", "container", True, _union(_text, _null)),
+        Field("gpu", "gpu", True, _union(_text, _null)),
+        Field("gpus", "gpus", True, _union(_integer, _null)),
+        Field("first_row_seconds", "first_row_seconds", True, _union(_number, _null)),
+        Field("latency_seconds", "latency_seconds", True, _union(_number, _null)),
+        Field("turned_away", "turned_away", True, _integer),
+        Field("seconds", "seconds", True, _union(_number, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestsToday(Payload):
+    """The RequestsToday schema."""
+
+    day: str
+    requests: int
+    warm_p50_seconds: float | None
+    cold_p50_seconds: float | None
+    cold_starts: int
+    containers: int
+    containers_state: str | None
+    recent: tuple[RequestSummary, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("day", "day", True, _text),
+        Field("requests", "requests", True, _integer),
+        Field("warm_p50_seconds", "warm_p50_seconds", True, _union(_number, _null)),
+        Field("cold_p50_seconds", "cold_p50_seconds", True, _union(_number, _null)),
+        Field("cold_starts", "cold_starts", True, _integer),
+        Field("containers", "containers", True, _integer),
+        Field("containers_state", "containers_state", True, _union(_text, _null)),
+        Field("recent", "recent", True, _items(_record(RequestSummary))),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RowBack(Payload):
+    """The RowBack schema.
+
+    one row of a request's answer, as the answer holds it, and when it came in seconds
+    since the request
+    """
+
+    row: dict[str, Any]
+    at: float | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("row", "row", True, _mapping(_any)),
+        Field("at", "at", True, _union(_number, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestTelemetry(Payload):
+    """The RequestTelemetry schema."""
+
+    request_id: str
+    kind: Literal["predictor", "experiment"]
+    subject: str
+    environment: str | None
+    revision: int | None
+    model: str | None
+    received: float
+    status: Literal["answering", "answered", "failed"]
+    code: str | None
+    rows: int | None
+    rows_done: int
+    start: str | None
+    context_encode: str | None
+    container: TelemetryContainer
+    backends: TelemetryBackends
+    gpu: str | None
+    gpus: int | None
+    first_row_seconds: float | None
+    latency_seconds: float | None
+    turned_away: int
+    seconds: float | None
+    stage: str | None
+    stages: tuple[TelemetrySpan, ...]
+    events: tuple[TelemetryEvent, ...]
+    rows_back: tuple[RowBack, ...] | None
+    progress: PredictionProgress | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("request_id", "request_id", True, _text),
+        Field("kind", "kind", True, _literal("predictor", "experiment")),
+        Field("subject", "subject", True, _text),
+        Field("environment", "environment", True, _union(_text, _null)),
+        Field("revision", "revision", True, _union(_integer, _null)),
+        Field("model", "model", True, _union(_text, _null)),
+        Field("received", "received", True, _number),
+        Field("status", "status", True, _literal("answering", "answered", "failed")),
+        Field("code", "code", True, _union(_text, _null)),
+        Field("rows", "rows", True, _union(_integer, _null)),
+        Field("rows_done", "rows_done", True, _integer),
+        Field("start", "start", True, _union(_text, _null)),
+        Field("context_encode", "context_encode", True, _union(_text, _null)),
+        Field("container", "container", True, _record(TelemetryContainer)),
+        Field("backends", "backends", True, _decode_TelemetryBackends),
+        Field("gpu", "gpu", True, _union(_text, _null)),
+        Field("gpus", "gpus", True, _union(_integer, _null)),
+        Field("first_row_seconds", "first_row_seconds", True, _union(_number, _null)),
+        Field("latency_seconds", "latency_seconds", True, _union(_number, _null)),
+        Field("turned_away", "turned_away", True, _integer),
+        Field("seconds", "seconds", True, _union(_number, _null)),
+        Field("stage", "stage", True, _union(_text, _null)),
+        Field("stages", "stages", True, _items(_record(TelemetrySpan))),
+        Field("events", "events", True, _items(_record(TelemetryEvent))),
+        Field(
+            "progress",
+            "progress",
+            False,
+            _union(_record(PredictionProgress), _null),
+        ),
+        Field("rows_back", "rows_back", True, _union(_items(_record(RowBack)), _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class HeldRows(Payload):
     """The held-out rows with one model's predictions beside them."""
 
@@ -7915,12 +9011,14 @@ class Deploy(Payload):
     changes: tuple[Change, ...]
     revision: Revision
     environment: Environment | None
+    warnings: tuple[str, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("predictor", "predictor", True, _decode_Name),
         Field("env", "env", True, _decode_Name),
         Field("action", "action", True, _literal("created", "updated", "unchanged")),
         Field("changes", "changes", True, _items(_record(Change))),
+        Field("warnings", "warnings", False, _items(_text)),
         Field("revision", "revision", True, _record(Revision)),
         Field("environment", "environment", True, _union(_record(Environment), _null)),
     )
@@ -7971,7 +9069,10 @@ class EstimateQuery(Payload):
     queries: int
     task: Task | None = None
     inputs: int | None = None
+    timestamps: int | None = None
     precision: Precision | None = None
+    shared: bool | None = None
+    keys: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
@@ -7979,7 +9080,25 @@ class EstimateQuery(Payload):
         Field("context_rows", "context_rows", True, _integer),
         Field("queries", "queries", True, _integer),
         Field("inputs", "inputs", False, _integer),
+        Field("timestamps", "timestamps", False, _integer),
         Field("precision", "precision", False, _decode_Precision),
+        Field("shared", "shared", False, _boolean),
+        Field("keys", "keys", False, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class FineTuneEstimateQuery(Payload):
+    """The FineTuneEstimateQuery schema."""
+
+    model: ModelField
+    steps: int
+    task: Task | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("model", "model", True, _decode_ModelField),
+        Field("task", "task", False, _decode_Task),
+        Field("steps", "steps", True, _integer),
     )
 
 
@@ -8366,6 +9485,63 @@ class SliceListReply(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RunTelemetryReply(Payload):
+    """The RunTelemetryReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: RunTelemetry
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(RunTelemetry)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestsTodayReply(Payload):
+    """The RequestsTodayReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: RequestsToday
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(RequestsToday)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestTelemetryReply(Payload):
+    """The RequestTelemetryReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    project: Name
+    request_id: str
+    resource: Resource
+    result: RequestTelemetry
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", True, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(RequestTelemetry)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class HeldRowsReply(Payload):
     """The HeldRowsReply schema."""
 
@@ -8449,14 +9625,19 @@ class EstimateReply(Payload):
     project: Name
     request_id: str
     resource: Resource
-    result: Estimate
+    result: Estimate | FineTuneEstimate
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
         Field("project", "project", True, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
-        Field("result", "result", True, _record(Estimate)),
+        Field(
+            "result",
+            "result",
+            True,
+            _union(_record(Estimate), _record(FineTuneEstimate)),
+        ),
     )
 
 
@@ -8658,14 +9839,19 @@ class EstimateQueryRequest(Payload):
     project: Name
     request_id: str
     resource: Resource
-    payload: EstimateQuery
+    payload: EstimateQuery | FineTuneEstimateQuery
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
         Field("project", "project", True, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
-        Field("payload", "payload", True, _record(EstimateQuery)),
+        Field(
+            "payload",
+            "payload",
+            True,
+            _union(_record(EstimateQuery), _record(FineTuneEstimateQuery)),
+        ),
     )
 
 
@@ -8786,6 +9972,22 @@ ROUTES: tuple[Route, ...] = (
         "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs/histogram",
         None,
         LogHistogramReply,
+        None,
+    ),
+    Route(
+        "environments.requests",
+        "GET",
+        "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests",
+        None,
+        RequestsTodayReply,
+        None,
+    ),
+    Route(
+        "environments.request",
+        "GET",
+        "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests/{request_id}",
+        None,
+        RequestTelemetryReply,
         None,
     ),
     Route(
@@ -8973,6 +10175,14 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "experiments.telemetry",
+        "GET",
+        "/v1/projects/{project}/experiments/{name}/runs/{number}/telemetry",
+        None,
+        RunTelemetryReply,
+        None,
+    ),
+    Route(
         "experiments.delete",
         "POST",
         "/v1/projects/{project}/experiments/{name}/delete",
@@ -9051,6 +10261,38 @@ ROUTES: tuple[Route, ...] = (
         None,
         CodeReply,
         None,
+    ),
+    Route(
+        "predictors.batch",
+        "POST",
+        "/v1/projects/{project}/predictors/{name}/batches",
+        BatchCreateRequest,
+        BatchReply,
+        "application/json",
+    ),
+    Route(
+        "predictors.batches",
+        "GET",
+        "/v1/projects/{project}/predictors/{name}/batches",
+        None,
+        BatchListReply,
+        None,
+    ),
+    Route(
+        "predictors.batch_get",
+        "GET",
+        "/v1/projects/{project}/predictors/{name}/batches/{batch}",
+        None,
+        BatchReply,
+        None,
+    ),
+    Route(
+        "predictors.batch_cancel",
+        "POST",
+        "/v1/projects/{project}/predictors/{name}/batches/{batch}/cancel",
+        EmptyRequest,
+        BatchReply,
+        "application/json",
     ),
     Route(
         "estimate",

@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
 QUERY_PART_BYTES = 8 * 1024 * 1024
 """The most Arrow bytes of queries one prediction request carries."""
+QUERY_PART_ROWS = 100_000
+"""The most query rows one prediction request carries, a model's `transport.query_rows`."""
 
 FILE_FORMATS = {
     ".csv": "csv",
@@ -169,8 +171,14 @@ HELD_TYPES = (
     (pa.types.is_date, pa.date32()),
     (pa.types.is_timestamp, pa.timestamp("us", tz="UTC")),
 )
-DIGEST_BATCH_ROWS = 1_000_000
-"""The rows of each record batch in the stream a table's digest hashes, as the engine writes it."""
+BATCH_ROWS = 65_536
+BATCH_CELLS = 4_194_304
+"""The most rows, and cells, of each record batch of the stream a table's digest hashes, as the engine writes it."""
+
+
+def batch_rows(columns: int) -> int:
+    """The rows of each batch of a digest's stream of `columns` columns, the engine's `batch_rows`."""
+    return max(1, min(BATCH_ROWS, BATCH_CELLS // max(1, columns)))
 
 
 def _held_column(name: str, column: pa.ChunkedArray) -> pa.ChunkedArray:
@@ -283,18 +291,75 @@ class _Hashing:
         self.closed = True
 
 
+def _compact(batch: pa.RecordBatch) -> pa.RecordBatch:
+    """A record batch whose buffers hold its own values alone, so it writes the same bytes however it was sliced."""
+    return pa.RecordBatch.from_arrays(
+        [pa.concat_arrays([column]) for column in batch.columns], schema=batch.schema
+    )
+
+
+class Digest:
+    """The engine's `table_digest` of a normalized table given a piece at a time.
+
+    It hashes the table's Arrow IPC stream in batches of `batch_rows` of its
+    width, each in buffers of its own, so the digest of a table given whole
+    and given piece by piece is one, and no more than a batch is held.
+    """
+
+    def __init__(self) -> None:
+        """An empty digest; `add` normalized pieces, then `finish`."""
+        self._sink = _Hashing()
+        self._writer: Any = None
+        self._held: list[pa.Table] = []
+        self._count = 0
+        self._each = BATCH_ROWS
+        self.rows = 0
+        self.schema: pa.Schema | None = None
+
+    def add(self, part: pa.Table) -> pa.Table:
+        """Adds normalized rows, cast to the first piece's schema; returns them as added."""
+        if self._writer is None:
+            self.schema = part.schema.remove_metadata()
+            self._writer = pa.ipc.new_stream(self._sink, self.schema)
+            self._each = batch_rows(part.num_columns)
+        elif part.schema != self.schema:
+            part = part.cast(self.schema)
+        self._held.append(part)
+        self._count += part.num_rows
+        self.rows += part.num_rows
+        if self._count >= self._each:
+            self._write(last=False)
+        return part
+
+    def _write(self, *, last: bool) -> None:
+        held = pa.concat_tables(self._held).combine_chunks()
+        whole = (held.num_rows // self._each) * self._each
+        done = held if last else held.slice(0, whole)
+        for batch in done.to_batches(max_chunksize=self._each):
+            self._writer.write_batch(_compact(batch))
+        rest = held.slice(whole)
+        self._held = [] if last or not rest.num_rows else [rest]
+        self._count = 0 if last else rest.num_rows
+
+    def finish(self) -> str:
+        """The digest, `sha256:<hex>`."""
+        if self._writer is None:
+            raise InvalidInput("a table needs at least one column")
+        self._write(last=True)
+        self._writer.close()
+        return "sha256:" + self._sink.hash.hexdigest()
+
+
 def table_digest(data: pa.Table) -> str:
     """The digest the service names a table by, the engine's `table_digest`.
 
-    It hashes the normalized table's Arrow IPC stream. Every cell under a
-    null holds its type's zero, so a table has one digest whether it is
-    sent as Parquet or as an Arrow stream.
+    It hashes the normalized table's Arrow IPC stream (`Digest`). Every cell
+    under a null holds its type's zero, so a table has one digest whether it
+    is sent as Parquet or as an Arrow stream.
     """
-    table = normalized(data)
-    sink = _Hashing()
-    with pa.ipc.new_stream(sink, table.schema) as writer:
-        writer.write_table(table, max_chunksize=DIGEST_BATCH_ROWS)
-    return "sha256:" + sink.hash.hexdigest()
+    digest = Digest()
+    digest.add(normalized(data))
+    return digest.finish()
 
 
 def parquet(data: pa.Table) -> bytes:
@@ -316,13 +381,15 @@ class Spooled:
     Attributes:
         rows: The rows.
         columns: The columns.
+        digest: The rows' `table_digest`, computed as they were written.
         body: The file's bytes, mapped: sliced and measured as bytes are,
             never read into memory whole.
     """
 
-    def __init__(self, file: Any, rows: int, columns: int) -> None:
+    def __init__(self, file: Any, rows: int, columns: int, digest: str = "") -> None:
         """Rows written to `file`, an open temporary file it closes."""
         self._file, self.rows, self.columns = file, rows, columns
+        self.digest = digest
         file.flush()
         self.body: Any = mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ)
 
@@ -332,30 +399,128 @@ class Spooled:
         self._file.close()
 
 
+def _is_batches(data: Any) -> bool:
+    """Whether `data` is record batches to read one at a time: a reader, or an iterator of batches or tables."""
+    import collections.abc
+
+    return isinstance(data, pa.RecordBatchReader) or (
+        isinstance(data, collections.abc.Iterator)
+        and not isinstance(data, (str, bytes, os.PathLike))
+    )
+
+
+def _peeked(batches: Any, what: str) -> tuple[pa.Schema, Any]:
+    """The schema of an iterator of record batches or tables, and the iterator from its start."""
+    import itertools
+
+    if isinstance(batches, pa.RecordBatchReader):
+        return batches.schema, batches
+    first = next(batches, None)
+    if first is None:
+        raise InvalidInput(f"{what} holds no record batches", param=what)
+    if not isinstance(first, (pa.RecordBatch, pa.Table)):
+        raise InvalidInput(
+            f"{what} is an iterator of {type(first).__name__}, not of record batches",
+            hint="pass an iterator of pyarrow.RecordBatch, a RecordBatchReader, or a table",
+            param=what,
+        )
+    return first.schema, itertools.chain([first], batches)
+
+
 def _batches(data: Any, what: str) -> tuple[pa.Schema, Any]:
-    """Rows a batch at a time: a Parquet file's read as stored, anything else read whole first."""
+    """Rows a batch at a time: a Parquet, CSV or Arrow file's or an iterator's as they come, anything else read whole first."""
+    if _is_batches(data):
+        return _peeked(data, what)
     if isinstance(data, (str, os.PathLike)):
         path = Path(os.fspath(data)).expanduser()
-        if FILE_FORMATS.get(path.suffix.lower()) == "parquet" and path.is_file():
-            import pyarrow.parquet as pq
-
+        kind = FILE_FORMATS.get(path.suffix.lower())
+        if kind is not None and path.is_file():
             try:
-                # Pre-buffering would keep each row group read until the
-                # file closes: a pass would come to hold the whole file.
-                file = pq.ParquetFile(path, pre_buffer=False)
-                schema = file.schema_arrow
-                batches = file.iter_batches(batch_size=SPOOL_ROWS, use_threads=False)
+                return _file_batches(path, kind)
             except (pa.ArrowException, OSError) as error:
                 raise InvalidInput(f"cannot read `{path}`: {error}") from None
-            return schema, batches
     whole = table(data, what=what)
     return whole.schema, iter(whole.to_batches(max_chunksize=SPOOL_ROWS))
 
 
-def spooled(data: Any, *, what: str = "data") -> Spooled:
-    """Rows as `normalized` and `parquet` give them, written to a temporary file a batch at a time.
+def _file_batches(path: Path, kind: str) -> tuple[pa.Schema, Any]:
+    """A file's rows a batch at a time; a JSON lines file is read whole first."""
+    if kind == "parquet":
+        import pyarrow.parquet as pq
 
-    A Parquet file is read a batch at a time, so no more than a batch of
+        # Pre-buffering would keep each row group read until the file
+        # closes: a pass would come to hold the whole file.
+        file = pq.ParquetFile(path, pre_buffer=False)
+        return file.schema_arrow, file.iter_batches(
+            batch_size=SPOOL_ROWS, use_threads=False
+        )
+    if kind in ("csv", "tsv"):
+        from pyarrow import csv
+
+        reader = csv.open_csv(
+            path,
+            read_options=csv.ReadOptions(block_size=8 << 20),
+            parse_options=csv.ParseOptions(delimiter="\t" if kind == "tsv" else ","),
+        )
+        return reader.schema, iter(reader)
+    if kind == "arrow":
+        return _arrow_batches(path)
+    whole = _from_file(path)
+    return whole.schema, iter(whole.to_batches(max_chunksize=SPOOL_ROWS))
+
+
+def _arrow_batches(path: Path) -> tuple[pa.Schema, Any]:
+    """An Arrow IPC file's, or stream's, record batches as they are read."""
+    source = pa.memory_map(str(path))
+    try:
+        reader = pa.ipc.open_file(source)
+        return reader.schema, (
+            reader.get_batch(i) for i in range(reader.num_record_batches)
+        )
+    except pa.ArrowInvalid:
+        source.seek(0)
+        stream = pa.ipc.open_stream(source)
+        return stream.schema, iter(stream)
+
+
+def _normalized_pieces(data: Any, what: str) -> Any:
+    """Rows normalized a batch at a time, as `normalized` normalizes them whole; an empty table's columns, once, when there are none."""
+    schema, batches = _batches(data, what)
+    seen = False
+    for batch in batches:
+        piece = (
+            batch
+            if isinstance(batch, pa.Table)
+            else pa.Table.from_batches([batch], schema)
+        )
+        seen = True
+        yield normalized(table(piece, what=what))
+    if not seen:
+        yield normalized(table(schema.empty_table(), what=what))
+
+
+def digest_of(data: Any, *, what: str = "data") -> Digest:
+    """A table's digest read a batch at a time, never holding it whole; `rows` and `schema` are read too.
+
+    Raises:
+        InvalidInput: As `table` and `normalized` do.
+    """
+    digest = Digest()
+    try:
+        for piece in _normalized_pieces(data, what):
+            digest.add(piece)
+    except (pa.ArrowException, OSError) as error:
+        raise InvalidInput(
+            f"{what} cannot be read as a table: {error}", param=what
+        ) from None
+    return digest
+
+
+def spooled(data: Any, *, what: str = "data") -> Spooled:
+    """Rows as `normalized` and `parquet` give them, written to a temporary file a batch at a time, with their digest.
+
+    A Parquet, CSV, TSV or Arrow file, a `RecordBatchReader` or an iterator
+    of record batches is read a batch at a time, so no more than a batch of
     its rows is in memory however many it has; other data is read whole
     first, as `table` reads it, but its Parquet is never held in memory.
 
@@ -364,28 +529,18 @@ def spooled(data: Any, *, what: str = "data") -> Spooled:
     """
     import pyarrow.parquet as pq
 
-    schema, batches = _batches(data, what)
     # Open past this call: `Spooled.close` closes it.
     file = tempfile.TemporaryFile(prefix="gf-upload-", suffix=".parquet")  # noqa: SIM115
-    rows = 0
+    digest = Digest()
     writer = None
     try:
         try:
-            for batch in batches:
-                part = normalized(
-                    table(pa.Table.from_batches([batch], schema), what=what)
-                )
+            for piece in _normalized_pieces(data, what):
+                part = digest.add(piece)
                 if writer is None:
                     writer = pq.ParquetWriter(file, part.schema, compression="zstd")
-                elif part.schema != writer.schema:
-                    part = part.cast(writer.schema)
                 writer.write_table(part)
-                rows += part.num_rows
-            if writer is None:
-                empty = normalized(table(schema.empty_table(), what=what))
-                writer = pq.ParquetWriter(file, empty.schema, compression="zstd")
-                writer.write_table(empty)
-            columns = len(writer.schema)
+            columns = len(writer.schema) if writer is not None else 0
         except (pa.ArrowException, OSError) as error:
             raise InvalidInput(
                 f"{what} cannot be read as a table: {error}", param=what
@@ -393,7 +548,7 @@ def spooled(data: Any, *, what: str = "data") -> Spooled:
         finally:
             if writer is not None:
                 writer.close()
-        return Spooled(file, rows, columns)
+        return Spooled(file, digest.rows, columns, digest.finish())
     except BaseException:
         file.close()
         raise
@@ -475,24 +630,29 @@ def size(count: int) -> str:
 
 
 def split(
-    data: pa.Table, *, max_bytes: int | None = None, series: Sequence[str] = ()
+    data: pa.Table,
+    *,
+    max_bytes: int | None = None,
+    max_rows: int | None = None,
+    series: Sequence[str] = (),
 ) -> list[pa.Table]:
-    """Queries in parts of at most `max_bytes` Arrow bytes each, in order.
+    """Rows in parts of at most `max_bytes` Arrow bytes and `max_rows` rows each, in order.
 
     A forecast's series stay whole: rows of one series never straddle two
-    parts. A single row, or series, past `max_bytes` is a part on its own.
-    `max_bytes` defaults to `QUERY_PART_BYTES`.
+    parts. A single row, or series, past a bound is a part on its own.
+    The bounds default to `QUERY_PART_BYTES` and `QUERY_PART_ROWS`.
     """
     max_bytes = max_bytes or QUERY_PART_BYTES
+    max_rows = max_rows or QUERY_PART_ROWS
     if data.num_rows == 0:
         return [data]
     if series:
-        return _split_series(data, max_bytes, series)
+        return _split_series(data, max_bytes, max_rows, series)
     parts: list[pa.Table] = []
     start = 0
     per_row = max(1, data.nbytes // max(1, data.num_rows))
     while start < data.num_rows:
-        count = max(1, min(data.num_rows - start, max_bytes // per_row))
+        count = max(1, min(data.num_rows - start, max_bytes // per_row, max_rows))
         while True:
             part = data.slice(start, count)
             if count == 1 or len(stream(part)) <= max_bytes:
@@ -504,7 +664,7 @@ def split(
 
 
 def _split_series(
-    data: pa.Table, max_bytes: int, series: Sequence[str]
+    data: pa.Table, max_bytes: int, max_rows: int, series: Sequence[str]
 ) -> list[pa.Table]:
     missing = [column for column in series if column not in data.column_names]
     if missing:
@@ -517,7 +677,8 @@ def _split_series(
     parts: list[pa.Table] = []
     current: list[int] = []
     for indices in groups.values():
-        if current and (len(current) + len(indices)) * per_row > max_bytes:
+        more = len(current) + len(indices)
+        if current and (more * per_row > max_bytes or more > max_rows):
             parts.append(data.take(current))
             current = []
         current.extend(indices)

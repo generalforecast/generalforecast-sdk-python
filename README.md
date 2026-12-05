@@ -152,13 +152,24 @@ API (`live=True` with `columns=`, then `append` and `label`). Uploads add a
 version only when the rows changed, so a CI re-run is a no-op. Any reference
 can pin a version: `"adult@2"`.
 
+An upload takes a table of up to 64 GiB: a Parquet or Arrow file goes up as
+it is, and a CSV, a frame or an iterator of record batches is written to
+Parquet a batch at a time, so none is held whole. The service picks the
+route by size, one request or resumable chunks, and a chunk that fails is
+sent again from the bytes the service holds. An upload of a file keeps its
+session in `.<file>.gf-upload` beside it, so `gf contexts upload NAME FILE`
+run again after a crash goes on from where it stopped, and shows how far it
+is as it goes.
+
 ## Models and estimators
 
 `gf.models.predict(model, context=..., queries=..., target=...)` sends the
-context once, as an Arrow snapshot named by its digest, and the queries as
-Arrow in parts by bytes. `Classifier`, `Regressor` and `Forecaster` are
-hosted and in-context: `fit` uploads your rows and trains nothing; `predict`
-reads them as context. A context too large to send fails at `fit`, at once,
+context once, named by its digest: as one Arrow snapshot within the sizes the
+service publishes for one request, and past them in resumable chunks as the
+context `adhoc-<digest>`. The queries go as Arrow in parts of at most 8 MiB
+and 100,000 rows. `Classifier`, `Regressor` and `Forecaster` are hosted and
+in-context: `fit` uploads your rows and trains nothing; `predict` reads them
+as context. A context past what an upload holds fails at `fit`, at once,
 with `CapacityExceeded`.
 
 ```python
@@ -173,6 +184,46 @@ clf.usage_                # every call since fit; clf.last_usage_ is the last on
 Rows go up once, named by their digest, so `cross_val_score` and
 `GridSearchCV` send each fold's rows only the first time; `verbose=False`
 keeps the estimators quiet.
+
+## Predictions: what was read, and sending again
+
+A prediction says how much of its context it read: `out.context.rows` is the
+context's rows, `out.context.read` those each query read, `out.context.how`
+how they were drawn (`whole`, `core` or `retrieved`) and `out.context.why`
+why fewer. When a call read fewer rows than it was given, `out.warnings` says
+so and each warning is raised as `gf.ContextWarning`; `gf predictors
+predict` prints them as `warning:` lines. A deploy's `warnings` say the same
+of its revision's calls. `gf.Selection(strategy="exact")` refuses a call
+rather than read fewer rows than the context holds.
+
+Every part of a prediction carries a request id made from the call's. A part
+whose final answer is a 503 or 504 is sent again under its id, which the
+service attaches to the try still running. A part that still fails raises
+with the parts answered before it as `error.partial`; the same queries sent
+again with `request_id=` the call's id are answered from those parts, billed
+once.
+
+## Batch jobs
+
+For more queries than a call answers in time, 100,000 to 10,000,000, a batch
+job scores them in chunks behind calls and keeps its results 7 days:
+
+```python
+batch = gf.predictors.batch("churn", "accounts.parquet", key="account_id")
+batch = batch.wait()          # Batch batch-5d0c... done  250,000 of 250,000 rows  500 credits ($0.5)
+batch.results("scores.parquet")
+gf.predictors.batches("churn")       # newest first
+batch.cancel()
+```
+
+```console
+$ gf predictors batch churn --queries accounts.parquet --key account_id --out scores.parquet
+$ gf predictors batches churn
+$ gf predictors cancel-batch churn batch-5d0c4a1e9b7f3a2c8e6d4b1a
+```
+
+Rows go up once as the context `adhoc-<digest>`; a training snapshot or a
+context can be named instead.
 
 ## Fine-tuning
 
@@ -211,12 +262,26 @@ what a training run has kept.
 `gf.Client` and `gf.AsyncClient` carry the same resources: `contexts`,
 `experiments`, `predictors`, `snapshots`, `runs`, `sources`, `keys` and
 `models`. Every error is a `gf.Error` with `message`, `hint`, `code`,
-`reason`, `request_id` and `recoverable`, false only for `Internal`,
-`Unavailable` and failed runs or deploys. Reads, and writes named by their id, are sent again after a lost
-connection, a 502, 503 or 504, or a 429 that passes, such as `rate_limited`;
-a 429 for a limit that lifts only when you end a run or delete data
-(`run_limit_reached`, `quota_exceeded`, `snapshot_quota_exceeded`) is raised
-at once.
+`reason`, `request_id` and `recoverable`, and the service's `error_class`:
+`caller` (change the request), `capacity` (wait and send it again) or `fault`
+(the service failed). A refusal past a limit carries `limit`, `actual`,
+`unit`, the `model` whose limit it is and the `upload_route` past it, which
+`str(error)` and `gf` show as notes. An answer is sent again, up to
+`retries` times, if and only if it carries `Retry-After`, which the service
+sends on its capacity answers; a lost connection is tried again only for a
+request that may run twice.
+
+## The API spec
+
+`api/openapi.yaml` is a copy of gfi's `gf/api/openapi.yaml`, pinned by commit
+and SHA-256 in `api/pin.json`; CI checks the copy against the pin and, with
+`GFI_READ_TOKEN`, against gfi, and a release requires a pin on gfi's main.
+Refresh it, and the generated types, with:
+
+```sh
+uv run python api/sync.py --gfi ../gfi                       # gfi's origin/main
+uv run python api/sync.py --gfi ../gfi --ref origin/x --merge origin/y
+```
 
 ## License
 

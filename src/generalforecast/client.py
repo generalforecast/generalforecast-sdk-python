@@ -134,8 +134,14 @@ class _Base:
         self._line: Progress = _Line(
             _origin.interactive() if progress is None else progress
         )
-        self._state = _ops.State()
+        self._state = _ops.State(
+            where=lambda: f"{self._connection.url} {self._connection.project or ''}"
+        )
         self._sleep: Callable[[float], Any] = time.sleep
+        # The keys runs hold against each other (`_ops.Exclusive`), such as a
+        # context while a version of it uploads.
+        self._locks: dict[str, Any] = {}
+        self._locks_lock = threading.Lock()
 
     def __deepcopy__(self, memo: dict[int, Any]) -> Self:
         """The client itself: a connection is shared, so scikit-learn's `clone` keeps it."""
@@ -180,11 +186,14 @@ class Client(_Base):
     Credentials resolve in order: `api_key=`, `gf.login()` in this process,
     `GF_API_KEY`, then the credentials file `gf login` writes. `GF_PROJECT`
     and `GF_URL` override the project and server. Requests honour
-    `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. Safe
-    requests are retried `retries` times after a transient failure: a lost
-    connection, a 502, 503 or 504, or a 429 that passes, but not a 429 for
-    a standing limit such as `run_limit_reached`. Use it as a context
-    manager, or call `close`.
+    `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. A
+    refusal is sent again, up to `retries` times, if and only if it carries
+    `Retry-After`, which the service sends on its capacity answers (busy,
+    starting, rate limited); a lost connection is tried again only for a
+    request that may run twice. A prediction part whose final answer is a
+    503 or 504 is sent again under its request id, which the service
+    attaches to the part still running. Use it as a context manager, or
+    call `close`.
     """
 
     def __init__(
@@ -246,10 +255,24 @@ class Client(_Base):
             self._learned(reply)
         return reply
 
-    def _step(self, step: Any) -> Any:
+    def _hold(self, step: _ops.Exclusive, held: list[str]) -> None:
+        """Takes or lets go of a key for one run; another thread's run waits for it."""
+        with self._locks_lock:
+            lock = self._locks.setdefault(step.key, threading.Lock())
+        if step.release:
+            if step.key in held:
+                held.remove(step.key)
+                lock.release()
+        elif step.key not in held:
+            lock.acquire()
+            held.append(step.key)
+
+    def _step(self, step: Any, held: list[str] | None = None) -> Any:
         if isinstance(step, _http.Request):
             return self._send(step)
-        if isinstance(step, _ops.Sleep):
+        if isinstance(step, _ops.Exclusive):
+            self._hold(step, held if held is not None else [])
+        elif isinstance(step, _ops.Sleep):
             self._sleep(step.seconds)
         elif isinstance(step, _ops.Say):
             self._line.say(step)
@@ -264,13 +287,14 @@ class Client(_Base):
     def _run(self, op: _ops.Op) -> Any:
         """Runs an operation to its result."""
         self._line.start()
+        held: list[str] = []
         try:
             step = next(op)
             while True:
                 if isinstance(step, _ops.Emit):
                     raise TypeError("an iterating operation needs _iterate")
                 try:
-                    result = self._step(step)
+                    result = self._step(step, held)
                 except Error as error:
                     step = op.throw(error)
                     continue
@@ -278,10 +302,16 @@ class Client(_Base):
         except StopIteration as stop:
             return stop.value
         finally:
+            self._let_go(held)
             self._line.clear()
+
+    def _let_go(self, held: list[str]) -> None:
+        for key in list(held):
+            self._hold(_ops.Exclusive(key, release=True), held)
 
     def _iterate(self, op: _ops.Op) -> Iterator[Any]:
         """Runs an operation, yielding each item it emits."""
+        held: list[str] = []
         try:
             step = next(op)
             while True:
@@ -290,7 +320,7 @@ class Client(_Base):
                     step = op.send(None)
                     continue
                 try:
-                    result = self._step(step)
+                    result = self._step(step, held)
                 except Error as error:
                     step = op.throw(error)
                     continue
@@ -298,6 +328,7 @@ class Client(_Base):
         except StopIteration:
             return
         finally:
+            self._let_go(held)
             self._line.clear()
 
 
@@ -364,10 +395,30 @@ class AsyncClient(_Base):
             self._learned(reply)
         return reply
 
-    async def _step(self, step: Any) -> Any:
+    async def _hold(self, step: _ops.Exclusive, held: list[str]) -> None:
+        """Takes or lets go of a key for one run; another task's run waits for it."""
+        if step.key not in self._locks:
+            self._locks[step.key] = asyncio.Lock()
+        lock = self._locks[step.key]
+        if step.release:
+            if step.key in held:
+                held.remove(step.key)
+                lock.release()
+        elif step.key not in held:
+            await lock.acquire()
+            held.append(step.key)
+
+    def _let_go(self, held: list[str]) -> None:
+        for key in list(held):
+            held.remove(key)
+            self._locks[key].release()
+
+    async def _step(self, step: Any, held: list[str] | None = None) -> Any:
         if isinstance(step, _http.Request):
             return await self._send(step)
-        if isinstance(step, _ops.Sleep):
+        if isinstance(step, _ops.Exclusive):
+            await self._hold(step, held if held is not None else [])
+        elif isinstance(step, _ops.Sleep):
             await self._sleep(step.seconds)
         elif isinstance(step, _ops.Say):
             self._line.say(step)
@@ -384,11 +435,12 @@ class AsyncClient(_Base):
     async def _run(self, op: _ops.Op) -> Any:
         """Runs an operation to its result."""
         self._line.start()
+        held: list[str] = []
         try:
             step = next(op)
             while True:
                 try:
-                    result = await self._step(step)
+                    result = await self._step(step, held)
                 except Error as error:
                     step = op.throw(error)
                     continue
@@ -396,10 +448,12 @@ class AsyncClient(_Base):
         except StopIteration as stop:
             return stop.value
         finally:
+            self._let_go(held)
             self._line.clear()
 
     async def _iterate(self, op: _ops.Op) -> AsyncIterator[Any]:
         """Runs an operation, yielding each item it emits."""
+        held: list[str] = []
         try:
             step = next(op)
             while True:
@@ -408,7 +462,7 @@ class AsyncClient(_Base):
                     step = op.send(None)
                     continue
                 try:
-                    result = await self._step(step)
+                    result = await self._step(step, held)
                 except Error as error:
                     step = op.throw(error)
                     continue
@@ -416,6 +470,7 @@ class AsyncClient(_Base):
         except StopIteration:
             return
         finally:
+            self._let_go(held)
             self._line.clear()
 
 

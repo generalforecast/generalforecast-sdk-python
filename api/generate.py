@@ -182,7 +182,11 @@ class Spec:
                     for status, response in operation["responses"].items()
                     if status.startswith("2")
                 )
-                reply = self.ref_name(success["content"]["application/json"]["schema"])
+                if JSON not in success.get("content", {}):
+                    # A download, such as a batch's Parquet results, has no
+                    # reply type to generate.
+                    continue
+                reply = self.ref_name(success["content"][JSON]["schema"])
                 if reply is None:
                     raise ValueError(f"{path} {method} reply must be a $ref")
                 yield Operation(

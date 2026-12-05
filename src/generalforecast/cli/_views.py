@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from generalforecast import _render
 from generalforecast.term import count, duration, plural
-from generalforecast.types import STANDARD_PERMISSIONS, money
+from generalforecast.types import STANDARD_PERMISSIONS, Batch, money
 
 if TYPE_CHECKING:
     import pandas
@@ -535,6 +535,8 @@ def predictor_reached(call: Call, deploy: Deploy) -> None:
         call.out.changes(change_items(deploy.changes, deploy, 14))
     else:
         call.out.status("Unchanged", f"{name}  nothing to change")
+    for warning in deploy.warnings:
+        call.out.warning(warning)
     call.state["deploy"] = deploy
 
 
@@ -656,9 +658,68 @@ def predicted(call: Call, result: Predictions) -> None:
         f"{plural(result.rows, 'row')} in {duration(call.seconds())}  "
         + usage(result.credits, result.usd, result.calls),
     )
-    for note in result.notes:
-        call.out.warning(note)
+    for text in (*result.warnings, *result.notes):
+        call.out.warning(text)
     write(call, result.to_pandas())
+
+
+def _batch_line(batch: Batch) -> str:
+    """`batch-5d0c... of card-pricing  74,000 of 250,000 rows, 148 credits ($0.148)`."""
+    return (
+        f"{batch.id} of {batch.predictor}  {count(batch.rows_done)} of "
+        f"{plural(batch.rows, 'row')}, {usage(batch.credits, batch.usd)}"
+    )
+
+
+def batch_shown(call: Call, batch: Batch) -> None:
+    """A batch's state line, its chunk failures and its error, and where its results went or how to get them."""
+    out = call.out
+    verb = {
+        "done": "Scored",
+        "failed": "Failed",
+        "cancelled": "Cancelled",
+    }.get(batch.state, "Running")
+    if batch.done or not call.state.get("started"):
+        seconds = call.seconds() if batch.done else None
+        out.status(verb, _batch_line(batch), seconds=seconds)
+    for failure in batch.errors:
+        out.warning(
+            f"chunk {failure.chunk} ({plural(failure.rows, 'row')}) failed "
+            f"{plural(failure.attempts, 'time')}: {failure.message}"
+        )
+    path = call.state.get("results")
+    if path is not None:
+        out.status("Wrote", f"{plural(batch.rows, 'row')} to {path}")
+    elif batch.state == "done" and not call.options.get("out"):
+        out.say(
+            f"Write its results with `gf predictors get-batch {batch.predictor} "
+            f"{batch.id} --out results.parquet`."
+        )
+    elif not batch.done:
+        out.say(
+            f"Wait for it with `gf predictors wait-batch {batch.predictor} {batch.id}`."
+        )
+
+
+def batch_job_started(call: Call, batch: Batch) -> None:
+    """The step a batch reaches once the service took it: its id, before the wait."""
+    call.state["started"] = True
+    if not batch.done:
+        call.out.status(
+            "Started",
+            f"{batch.id} of {batch.predictor}  {plural(batch.rows, 'query row')}",
+        )
+
+
+def batches_list(call: Call, batches: list[Batch]) -> None:
+    """Id, state, rows answered, cost, created and finished, newest first."""
+    rows = [
+        [b.id, b.state, f"{count(b.rows_done)} of {count(b.rows)}",
+         usage(b.credits, b.usd), when(b.created), when(b.finished)]
+        for b in batches
+    ]  # fmt: skip
+    header = ["Batch", "State", "Rows", "Cost", "Created", "Finished"]
+    call.out.table(header, rows, align="<<><<<", drop=(5, 4))
 
 
 def _was(call: Call, env: Environment) -> str:
