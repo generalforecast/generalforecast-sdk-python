@@ -21,7 +21,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import pyarrow as pa
 
@@ -1404,7 +1404,15 @@ def models_list(fake: Fake, call: Call) -> Any:
 
 
 def models_get(fake: Fake, call: Call, name: str) -> Any:
-    name = unquote(name)
+    # The service refuses any escape in a path, and reads a catalog model by
+    # its name without the owner.
+    if "%" in name:
+        raise Refusal(400, "ValidationError", "invalid request target")
+    name = (
+        f"general-forecast/{name}"
+        if any(m["name"] == f"general-forecast/{name}" for m in fake.catalog)
+        else name
+    )
     task = call.query.get("task")
     found = [
         m

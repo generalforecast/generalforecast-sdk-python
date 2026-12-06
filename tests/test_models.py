@@ -39,6 +39,8 @@ def test_list_and_get_return_the_same_model_shape(fake):
         gf.models.get("tabicl-v2")
     with pytest.raises(gf.NotFound):
         gf.models.get("kumo-med")
+    # A full id reads the same model: the service takes it without the owner.
+    assert gf.models.get("general-forecast/tabicl-v2-classifier") == one
 
 
 def test_predict_uploads_the_context_once_by_digest(fake):
