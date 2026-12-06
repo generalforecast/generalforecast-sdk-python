@@ -814,10 +814,15 @@ def models_list(task: str | None, all: bool) -> Request:
 
 
 def models_get(name: str, task: str | None) -> Request:
-    """Reads one model by short name or full id."""
+    """Reads one model by short name or full id.
+
+    The service reads a catalog model by its name without the owner, and
+    refuses a path that holds an escaped `/`, so a full id goes without
+    `general-forecast/`.
+    """
     return Request(
         "GET",
-        f"/models/{quote(name, safe='@')}",
+        f"/models/{quote(name.removeprefix('general-forecast/'), safe='@')}",
         "model",
         name,
         params=_query(task=task),
