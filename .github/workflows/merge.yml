@@ -105,9 +105,12 @@ jobs:
             fi
             GH_TOKEN=$CHECKS_TOKEN gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
             jq -r '.body // ""' /tmp/pr.json | python3 .github/scripts/clean-pr-body.py >/tmp/body
+            # --admin: main's org ruleset lets only this App update main, so GitHub reports every
+            # pull request as blocked, and gh refuses one it sees blocked without asking GitHub.
+            # Required checks still hold: no ruleset that requires them lets this App bypass it.
             merge_token=$(mint_merge_token)
             echo "::add-mask::$merge_token"
-            if GH_TOKEN=$merge_token gh pr merge "$PR" -R "$REPO" --squash               --subject "$(jq -r .title /tmp/pr.json) (#$PR)" --body-file /tmp/body               --match-head-commit "$(jq -r .head.sha /tmp/pr.json)" 2>/tmp/refused; then
+            if GH_TOKEN=$merge_token gh pr merge "$PR" -R "$REPO" --squash --admin               --subject "$(jq -r .title /tmp/pr.json) (#$PR)" --body-file /tmp/body               --match-head-commit "$(jq -r .head.sha /tmp/pr.json)" 2>/tmp/refused; then
               exit 0
             fi
             cat /tmp/refused
