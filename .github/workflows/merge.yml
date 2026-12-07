@@ -1,14 +1,5 @@
-# Squash-merges a pull request when it's labeled "merge", or when a member comments /merge on it,
-# with its title and description (assistant footers removed) as the commit message. GitHub's merge
-# box, and its API when given no message, add a Co-authored-by line for each other author or
-# committer on the branch, assistants' bots included; a message given explicitly has none.
-#
-# MERGE_APP_ID + MERGE_APP_PRIVATE_KEY belong to the org-owned gf-merge-bot GitHub App (contents,
-# pull requests and workflows, read and write):
-# a merge made with the workflow's own token doesn't start the workflows that run on pushes to main.
-# The workflow's own token reads the checks, which the merge token doesn't need to.
-# pull_request_target runs this file and the script from main, never the pull request's code, since
-# the job holds that token.
+# Squash-merges a pull request when it's labeled "merge", or when a member comments /merge on it.
+# The merge is squash-merge.yml, the one every generalforecast repo calls.
 name: merge
 
 on:
@@ -27,7 +18,6 @@ jobs:
       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
        startsWith(github.event.comment.body, '/merge') &&
        contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
-    runs-on: ubuntu-latest
     permissions:
       # Reading checks: gh pr checks also looks up each check's workflow run.
       actions: read
@@ -35,86 +25,7 @@ jobs:
       checks: read
       statuses: read
       pull-requests: read
-    timeout-minutes: 30
-    concurrency: merge-${{ github.event.pull_request.number || github.event.issue.number }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-          sparse-checkout: .github/scripts
-          persist-credentials: false
-      - name: Squash-merge with a clean message
-        env:
-          MERGE_APP_ID: ${{ secrets.MERGE_APP_ID }}
-          MERGE_APP_PRIVATE_KEY: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
-          CHECKS_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
-        run: |
-          set -euo pipefail
-          if [ -z "$MERGE_APP_ID" ] || [ -z "$MERGE_APP_PRIVATE_KEY" ]; then
-            echo "::error::Add MERGE_APP_ID and MERGE_APP_PRIVATE_KEY secrets so this workflow can merge."
-            exit 1
-          fi
-          mint_merge_token() {
-            python3 - <<'PY'
-          import base64, json, os, subprocess, tempfile, time, urllib.request
-          def b64(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-          now = int(time.time())
-          hdr = b64(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
-          pay = b64(json.dumps({"iat": now - 60, "exp": now + 300, "iss": os.environ["MERGE_APP_ID"]}, separators=(",", ":")).encode())
-          inp = f"{hdr}.{pay}".encode()
-          fd, path = tempfile.mkstemp(prefix="merge-app-", suffix=".pem")
-          try:
-              os.chmod(path, 0o600)
-              with os.fdopen(fd, "w") as f:
-                  f.write(os.environ["MERGE_APP_PRIVATE_KEY"])
-              sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", path], input=inp)
-          finally:
-              os.unlink(path)
-          jwt = f"{hdr}.{pay}.{b64(sig)}"
-          repo = os.environ["REPO"]
-          req_hdrs = {
-              "Authorization": f"Bearer {jwt}",
-              "Accept": "application/vnd.github+json",
-              "X-GitHub-Api-Version": "2022-11-28",
-          }
-          with urllib.request.urlopen(urllib.request.Request(f"https://api.github.com/repos/{repo}/installation", headers=req_hdrs)) as r:
-              inst_id = json.loads(r.read())["id"]
-          body = json.dumps({"repositories": [repo.split("/", 1)[1]]}).encode()
-          req = urllib.request.Request(
-              f"https://api.github.com/app/installations/{inst_id}/access_tokens",
-              data=body,
-              headers={**req_hdrs, "Content-Type": "application/json"},
-              method="POST",
-          )
-          with urllib.request.urlopen(req) as r:
-              print(json.loads(r.read())["token"], end="")
-          PY
-          }
-          # Until it merges: wait for the required checks and stop if one fails, then merge. GitHub
-          # refuses the merge while a check it requires hasn't reported yet, as when the label comes
-          # with the pull request, before its checks have started; that refusal waits and goes round.
-          for _ in $(seq 1 40); do
-            status=0
-            GH_TOKEN=$CHECKS_TOKEN gh pr checks "$PR" -R "$REPO" --required --watch --fail-fast               --interval 20 >/tmp/checks 2>&1 || status=$?
-            if [ "$status" != 0 ] && ! grep -q "no required checks reported" /tmp/checks; then
-              cat /tmp/checks
-              echo "::error::A required check didn't pass, so the pull request wasn't merged."
-              exit 1
-            fi
-            GH_TOKEN=$CHECKS_TOKEN gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
-            jq -r '.body // ""' /tmp/pr.json | python3 .github/scripts/clean-pr-body.py >/tmp/body
-            merge_token=$(mint_merge_token)
-            echo "::add-mask::$merge_token"
-            if GH_TOKEN=$merge_token gh pr merge "$PR" -R "$REPO" --squash               --subject "$(jq -r .title /tmp/pr.json) (#$PR)" --body-file /tmp/body               --match-head-commit "$(jq -r .head.sha /tmp/pr.json)" 2>/tmp/refused; then
-              exit 0
-            fi
-            cat /tmp/refused
-            # GitHub sometimes merges and still answers with an error, such as a 502.
-            [ "$(GH_TOKEN=$CHECKS_TOKEN gh api "repos/$REPO/pulls/$PR" --jq .merged)" = true ] && exit 0
-            grep -qE "base branch policy prohibits the merge|status code: 50[234]" /tmp/refused || exit 1
-            sleep 20
-          done
-          echo "::error::GitHub still refuses the merge; see the reason above."
-          exit 1
+    uses: generalforecast/.github/.github/workflows/squash-merge.yml@main
+    secrets:
+      MERGE_APP_ID: ${{ secrets.MERGE_APP_ID }}
+      MERGE_APP_PRIVATE_KEY: ${{ secrets.MERGE_APP_PRIVATE_KEY }}

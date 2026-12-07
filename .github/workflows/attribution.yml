@@ -4,7 +4,7 @@
 # warns on its commits, which don't reach main. GitHub's merge box pre-fills a Co-authored-by line for
 # each other author or committer on the branch, so merge through merge.yml (label "merge" or comment
 # /merge), which gives the message explicitly. Footers in a description are removed here
-# (.github/scripts/clean-pr-body.py) rather than failed on, since assistants and their GitHub
+# (generalforecast/.github's clean-pr-body action) rather than failed on, since assistants and their GitHub
 # integrations add them back on every edit. Main is checked on every push, to flag anything that got
 # past a pull request.
 name: attribution
@@ -26,10 +26,8 @@ jobs:
       pull-requests: write
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          sparse-checkout: .github/scripts
-          persist-credentials: false
+      - id: cleaner
+        uses: generalforecast/.github/actions/clean-pr-body@main
       - name: No AI or bot attribution
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,6 +35,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
+          CLEANER: ${{ steps.cleaner.outputs.script }}
         run: |
           set -euo pipefail
           # Trailers, footers and session links that credit an assistant or a bot.
@@ -62,7 +61,7 @@ jobs:
           [ -n "$PR" ] && commits=warning
           if [ -n "$PR" ]; then
             gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
-            jq -r '.body // ""' /tmp/pr.json | python3 .github/scripts/clean-pr-body.py >/tmp/body
+            jq -r '.body // ""' /tmp/pr.json | python3 "$CLEANER" >/tmp/body
             if ! jq -r '.body // ""' /tmp/pr.json | cmp -s - /tmp/body; then
               if gh api -X PATCH "repos/$REPO/pulls/$PR" -F body=@/tmp/body >/dev/null; then
                 echo "Removed an assistant footer from the pull request's description."
