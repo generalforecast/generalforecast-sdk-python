@@ -3,9 +3,10 @@
 
 """Removes assistant footers from a pull request's description, read on stdin and written to stdout.
 
-Claude Code's "Generated with/by" line and session link, and Devin's session link and "Requested by"
-line, go; so does a separator or blank lines they leave at the end. A description without them is
-written back unchanged. The attribution check and the merge workflow both use it.
+Claude Code's "Generated with/by" line and session link, Devin's session link and "Requested by"
+line, and any Co-authored-by line crediting Claude, Devin or another assistant go; so does a separator
+or blank lines they leave at the end. A description without them is written back unchanged. The
+attribution check and the merge workflow both use it, so a squash-merge's message never credits one.
 """
 
 import re
@@ -13,6 +14,7 @@ import sys
 
 FOOTER = re.compile(
     r"^\s*(_?(\U0001F916\s*)?generated (with|by) \[?(claude|devin)"
+    r"|co-authored-by:.*(claude|anthropic|devin|blacksmith|codesmith)"
     r"|claude-session:|<?https://claude\.ai/code/session_\S*>?\s*$"
     r"|link to devin (run|session)|requested by:.*)",
     re.IGNORECASE,
