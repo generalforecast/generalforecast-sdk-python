@@ -6,6 +6,7 @@
 import asyncio
 import dataclasses
 import json
+import pickle
 
 import pandas as pd
 import pytest
@@ -13,7 +14,12 @@ from jsonschema import Draft202012Validator, validators
 
 import generalforecast as gf
 from generalforecast import _api
-from generalforecast.types import SCHEMA_WORDS, SELECTION_SCHEMA, Selection
+from generalforecast.types import (
+    SCHEMA_WORDS,
+    SELECTION_SCHEMA,
+    Selection,
+    selection_rule,
+)
 from tests import contract
 from tests.test_cli import gf_cli
 
@@ -55,6 +61,8 @@ CANDIDATES = [
     "time", "1d", "7d", "12h", "30min", "1w", "45s", "0d", "1y", "d", "1.5h",
     [], ["age"], ["age", "income"], ["age", "age"], [""], [1],
     {}, {"age": 2}, {"age": 0}, {"age": -1}, {"age": "x"}, {"age": 1.5, "x": 0.0},
+    1e3, 100.0, float("nan"), float("inf"), {"age": float("nan")}, {"age": float("inf")},
+    {"age": 3.0e38}, {"age": 3.5e38},
 ]  # fmt: skip
 
 
@@ -85,7 +93,9 @@ def test_each_field_takes_what_the_spec_takes_and_refuses_what_it_refuses(name):
     for value in CANDIDATES:
         if value is None:
             continue
-        spec_takes = checked.is_valid(value)
+        # What the spec's schema takes, less what its description rules out
+        # past it: a float count past 1, a weight that is no finite float32.
+        spec_takes = checked.is_valid(value) and selection_rule(name, value) is None
         try:
             made = Selection(**{name: value})
         except gf.InvalidInput as error:
@@ -96,6 +106,10 @@ def test_each_field_takes_what_the_spec_takes_and_refuses_what_it_refuses(name):
             continue
         assert spec_takes, f"{name}={value!r} is not the spec's, but taken"
         sent = made.to_json()
+        if name == "seed" and value == 0:
+            # The default, not sent.
+            assert sent == {}
+            continue
         assert sent == {name: value}
         assert type(sent[name]) is type(value)
         assert _api.Selection.from_payload(sent).to_payload() == sent
@@ -115,9 +129,58 @@ def test_every_field_goes_to_the_wire_and_comes_back_as_given():
         '{"core": 1, "neighbors": 1.0}'
     )
     assert Selection(strategy="exact").to_json() == {"strategy": "exact"}
-    # Left out is not sent; a selection of no fields is the service's defaults.
-    assert Selection().to_json() == {}
-    assert hash(every) == hash(Selection.of(EVERY))
+    # Left out is not sent, nor a seed of 0; a selection of no fields is the
+    # service's defaults.
+    assert Selection().to_json() == {} == Selection(seed=0).to_json()
+    assert Selection().seed == 0
+
+
+def test_equal_selections_hash_equal_and_none_changes_past_its_checks():
+    every = Selection(**EVERY)
+    turned = Selection(**{**EVERY, "weights": dict(reversed(EVERY["weights"].items()))})
+    assert turned == every and hash(turned) == hash(every)
+    assert len({every, turned, Selection.of(EVERY)}) == 1
+    # One row is not every row.
+    assert Selection(core=1) != Selection(core=1.0)
+    assert Selection(core=0.25) != Selection(core=0.5)
+    with pytest.raises(TypeError):
+        every.weights["age"] = -1  # type: ignore[index]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        every.core = 1e9  # type: ignore[misc]
+    assert pickle.loads(pickle.dumps(every)) == every
+    assert repr(Selection(core=0.25, weights={"age": 2})) == (
+        "Selection(core=0.25, weights={'age': 2})"
+    )
+    # One field of a stored selection changed, the rest kept, checked again.
+    stored = Selection(core=0.1, neighbors=512, match=["store"])
+    assert dataclasses.replace(stored, before="time").to_json() == {
+        "core": 0.1,
+        "neighbors": 512,
+        "match": ["store"],
+        "before": "time",
+    }
+    with pytest.raises(gf.InvalidInput):
+        dataclasses.replace(stored, core=512.0)
+
+
+def test_a_float_count_past_one_and_a_weight_past_float32_are_refused():
+    np = pytest.importorskip("numpy")
+    for count in (1e3, np.float64(1000), len(range(1000)) * 0.1, 1.5, float("nan")):
+        for name in ("core", "neighbors"):
+            with pytest.raises(gf.InvalidInput) as error:
+                Selection(**{name: count})
+            assert error.value.param == f"selection.{name}"
+            assert "int(" in error.value.hint
+    assert Selection(core=1.0, neighbors=0.0).to_json() == {
+        "core": 1.0,
+        "neighbors": 0.0,
+    }
+    assert Selection(core=int(len(range(1000)) * 0.1)).to_json() == {"core": 100}
+    for weight in (float("nan"), float("inf"), -float("inf"), 3.5e38, np.float64(1e39)):
+        with pytest.raises(gf.InvalidInput) as error:
+            Selection(weights={"age": 1, "income": weight})
+        assert error.value.param == "selection.weights.income"
+    assert Selection(weights={"age": 3.0e38}).weights["age"] == 3.0e38
 
 
 def test_a_selection_takes_numpy_numbers_and_any_list_of_columns():
@@ -161,9 +224,17 @@ def test_a_selection_refuses_a_field_it_does_not_have_and_one_string_for_a_list(
 
 def test_exact_goes_alone_and_other_combinations_are_the_services_to_judge():
     for name, value in EVERY.items():
+        if name == "seed":
+            continue
         with pytest.raises(gf.InvalidInput) as error:
             Selection(strategy="exact", **{name: value})
         assert error.value.param == f"selection.{name}"
+    # A seed draws nothing without a core, and the service takes it with `exact`.
+    assert Selection(strategy="exact", seed=0).to_json() == {"strategy": "exact"}
+    assert Selection(strategy="exact", seed=7).to_json() == {
+        "strategy": "exact",
+        "seed": 7,
+    }
     # A key with `before` is refused by the service today; the SDK leaves
     # that to it, so a service that composes them needs no new SDK.
     Selection(group_by="store", before="time", bucket="7d")
@@ -188,6 +259,11 @@ def queries(rows: int) -> pd.DataFrame:
     return pd.DataFrame({"store": ["a"] * rows, "age": range(rows)})
 
 
+def wire(value) -> str:
+    """JSON as sent, so `1` (one row) and `1.0` (every row) differ."""
+    return json.dumps(value, sort_keys=True)
+
+
 def sent_selections(fake, pattern: str) -> list:
     return [
         c.payload.get("selection", "absent") for c in fake.calls_to("POST", pattern)
@@ -201,12 +277,14 @@ def test_a_predictor_call_sends_its_own_selection_and_reads_what_it_read(sales):
     )
     gf.predictors.predict("demand", queries(3), selection=gf.Selection())
     gf.predictors.predict("demand", queries(3))
-    assert sent_selections(sales, r".*/predictors/demand/predict") == [
-        EVERY,
-        {"match": ["store"], "before": "time"},
-        {},  # the service's defaults, in place of the predictor's selection
-        "absent",  # the predictor's own
-    ]
+    assert wire(sent_selections(sales, r".*/predictors/demand/predict")) == wire(
+        [
+            EVERY,
+            {"match": ["store"], "before": "time"},
+            {},  # the service's defaults, in place of the predictor's selection
+            "absent",  # the predictor's own
+        ]
+    )
     reading = out.context
     assert (reading.why, reading.how, reading.kind) == (
         "selection",
@@ -232,6 +310,14 @@ def test_a_refused_selection_sends_nothing(sales):
     assert error.value.param == "selection.kind"
     with pytest.raises(gf.InvalidInput):
         gf.predictors.batch("demand", queries(30), selection={"bucket": 0})
+    # A float count past 1, refused before the call or the batch's upload.
+    with pytest.raises(gf.InvalidInput) as error:
+        gf.predictors.predict("demand", queries(3), selection={"core": 1e3})
+    assert error.value.param == "selection.core"
+    with pytest.raises(gf.InvalidInput):
+        gf.predictors.batch(
+            "demand", queries(40), selection={"neighbors": 4 * 0.5 * 100}
+        )
     with pytest.raises(gf.InvalidInput):
         gf.models.predict(
             "tabicl-v2", context=queries(4), queries=queries(2), target="age",
@@ -245,10 +331,12 @@ def test_a_batch_sends_its_selection_for_every_chunk(sales):
         "demand", queries(30), selection={"group_by": "store", "neighbors": 64}
     )
     gf.predictors.batch("demand", queries(30))
-    assert sent_selections(sales, r".*/predictors/demand/batches") == [
-        {"neighbors": 64, "group_by": "store"},
-        "absent",
-    ]
+    assert wire(sent_selections(sales, r".*/predictors/demand/batches")) == wire(
+        [
+            {"neighbors": 64, "group_by": "store"},
+            "absent",
+        ]
+    )
 
 
 def test_an_ad_hoc_call_sends_its_selection_in_the_manifest(fake):
@@ -257,12 +345,14 @@ def test_an_ad_hoc_call_sends_its_selection_in_the_manifest(fake):
         "tabicl-v2", context=context, queries=context.drop(columns="y").head(2), target="y",
         selection={"core": 4, "neighbors": 2, "match": ["store"], "by": ["age"]},
     )  # fmt: skip
-    assert fake.last_prediction["selection"] == {
-        "core": 4,
-        "neighbors": 2,
-        "by": ["age"],
-        "match": ["store"],
-    }
+    assert wire(fake.last_prediction["selection"]) == wire(
+        {
+            "core": 4,
+            "neighbors": 2,
+            "by": ["age"],
+            "match": ["store"],
+        }
+    )
     assert out.context.key.columns == ("store",) and out.context.key.read == "nearest"
 
 
@@ -297,10 +387,12 @@ def test_the_async_client_sends_a_calls_selection(sales):
 
     out = asyncio.run(main())
     assert out.context.kind == "balanced"
-    assert sent_selections(sales, r".*/predictors/demand/predict")[-1] == {
-        "core": 8,
-        "kind": "balanced",
-    }
+    assert wire(sent_selections(sales, r".*/predictors/demand/predict")[-1]) == wire(
+        {
+            "core": 8,
+            "kind": "balanced",
+        }
+    )
 
 
 def test_the_cli_takes_a_calls_selection_as_pairs_or_json(monkeypatch, sales, tmp_path):
@@ -324,21 +416,72 @@ def test_the_cli_takes_a_calls_selection_as_pairs_or_json(monkeypatch, sales, tm
         "--selection", as_json, "--no-wait",
     )  # fmt: skip
     assert code == 0, err
-    assert sent_selections(sales, r".*/predictors/demand/predict")[-1] == {
-        "core": 1,
-        "neighbors": 1.0,
-        "weights": {"age": 2, "income": 0.5},
-        "match": ["store", "dept"],
-        "before": "time",
-        "bucket": "1d",
-    }
-    assert sent_selections(sales, r".*/predictors/demand/batches")[-1] == {
-        "recent": 100,
-        "by": ["age"],
-        "weights": {"age": 2},
-    }
+    assert wire(sent_selections(sales, r".*/predictors/demand/predict")[-1]) == wire(
+        {
+            "core": 1,
+            "neighbors": 1.0,
+            "weights": {"age": 2, "income": 0.5},
+            "match": ["store", "dept"],
+            "before": "time",
+            "bucket": "1d",
+        }
+    )
+    assert wire(sent_selections(sales, r".*/predictors/demand/batches")[-1]) == wire(
+        {
+            "recent": 100,
+            "by": ["age"],
+            "weights": {"age": 2},
+        }
+    )
     code, _, err = gf_cli(
         monkeypatch, "predictors", "predict", "demand", "--queries", str(path),
         "--selection", "kind=nearest",
     )  # fmt: skip
     assert code != 0 and "selection" in err
+
+
+@pytest.mark.parametrize(
+    ("text", "sent"),
+    [
+        # A text field keeps its text: the column named 2024.
+        ("group_by=2024,neighbors=64", {"neighbors": 64, "group_by": "2024"}),
+        ("kind=random,core=0.5", {"core": 0.5, "kind": "random"}),
+        # A column whose name holds `:` takes its weight after the last one.
+        ("by=a:b+age,weights=a:b:2+age:1.5", {"by": ["a:b", "age"], "weights": {"a:b": 2, "age": 1.5}}),
+        ('{"by": ["a+b", "c,d"], "core": 1.0}', {"core": 1.0, "by": ["a+b", "c,d"]}),
+    ],
+)  # fmt: skip
+def test_the_cli_reads_each_field_as_its_type(monkeypatch, sales, tmp_path, text, sent):
+    path = tmp_path / "q.csv"
+    queries(2).to_csv(path, index=False)
+    code, _, err = gf_cli(
+        monkeypatch, "predictors", "predict", "demand", "--queries", str(path),
+        "--selection", text,
+    )  # fmt: skip
+    assert code == 0, err
+    got = sent_selections(sales, r".*/predictors/demand/predict")[-1]
+    assert wire(got) == wire(sent)
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("core=1e3", "a float is a share of the rows"),
+        ("weights=age", "weight `age` has no weight"),
+        ("core=10,core=20", "gives `core` twice"),
+        ('{"core": 10, "core": 20}', "gives `core` twice"),
+        ("weights=age:2+age:3", "gives `age` twice"),
+    ],
+)
+def test_the_cli_refuses_a_selection_before_any_call(
+    monkeypatch, sales, tmp_path, text, said
+):
+    path = tmp_path / "q.csv"
+    queries(2).to_csv(path, index=False)
+    before = len(sales.calls)
+    code, _, err = gf_cli(
+        monkeypatch, "predictors", "predict", "demand", "--queries", str(path),
+        "--selection", text,
+    )  # fmt: skip
+    assert code != 0 and said in err, err
+    assert len(sales.calls) == before

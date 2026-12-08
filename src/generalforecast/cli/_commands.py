@@ -124,13 +124,15 @@ SPEC = (
     _flag("quantiles", "The quantiles to predict, as 0.1,0.5,0.9", NUMBERS),
     _flag("past", "Covariates known only in the past", NAMES, metavar="C,..."),
     _flag("future", "Covariates known in the future too", NAMES, metavar="C,..."),
-    Flag("selection", "How each query's context is drawn from a large one", SELECTION),
+    Flag("selection", "How each query's context is drawn from a large one; a column named with + or , "
+         "needs the JSON form", SELECTION),
 )  # fmt: skip
 
 
 CALL_SELECTION = Flag(
     "selection",
-    "Read the context this way instead of the predictor's selection",
+    "Read the context this way instead of the predictor's selection: core=X,neighbors=Y,"
+    "match=A+B,weights=A:2, or a JSON object, which a column named with + or , needs",
     SELECTION,
 )
 

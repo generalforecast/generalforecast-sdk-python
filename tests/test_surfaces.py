@@ -97,7 +97,7 @@ def test_an_exact_selection_is_sent_alone_and_a_selection_by_key_too(adult):
     gf.predictors.update("adult-income", selection=keyed)
     sent = adult.calls_to("POST", r".*/predictors/adult-income/update")[1].payload
     assert sent["spec"]["selection"] == {"core": 0.5, "group_by": "age", "seed": 7}
-    for drawn in ({"core": 0.5}, {"group_by": "age"}, {"seed": 7}):
+    for drawn in ({"core": 0.5}, {"group_by": "age"}, {"kind": "random"}):
         with pytest.raises(gf.InvalidInput) as error:
             gf.Selection(strategy="exact", **drawn)
         assert error.value.param == f"selection.{next(iter(drawn))}"

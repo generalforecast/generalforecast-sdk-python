@@ -16,7 +16,7 @@ import builtins
 import re
 import types as _types
 import typing
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, MISSING, dataclass, field, fields, is_dataclass
 from datetime import UTC, date, datetime, timedelta
 from functools import cache
@@ -50,6 +50,7 @@ __all__ = [
     "Experiment",
     "Extent",
     "FineTuneRun",
+    "FrozenMapping",
     "Holdout",
     "Key",
     "KeyOwner",
@@ -694,8 +695,10 @@ SELECTION_STRATEGIES: tuple[str, ...] = tuple(SELECTION_SCHEMA["strategy"]["enum
 
 # What a refusal suggests for a field, where its schema alone says too little.
 _SELECTION_HINTS = {
-    "core": "a whole number of rows, or a share of the labeled rows from 0 to 1 such as 0.25",
-    "neighbors": "a whole number of rows, or a share of the labeled rows from 0 to 1 such as 0.75",
+    "core": "a whole number of rows such as int(len(df) * 0.1), or a share of the labeled rows "
+    "from 0 to 1 such as 0.25",
+    "neighbors": "a whole number of rows such as int(len(df) * 0.1), or a share of the labeled "
+    "rows from 0 to 1 such as 0.75",
     "by": 'a list of input columns, such as by=["age", "income"]',
     "match": 'a list of columns, such as match=["store"]',
     "weights": 'a mapping of input columns to weights of 0 or more, such as weights={"age": 2}',
@@ -795,6 +798,84 @@ def schema_problem(
     return None
 
 
+# The largest float32, past which a weight is no finite number to the service.
+FLOAT32_MAX = 3.4028234663852886e38
+
+
+def selection_rule(name: str, value: Any) -> tuple[str, str] | None:
+    """Where and how a field departs from what the spec's description of `Selection` says, past its schema.
+
+    A count (`core`, `neighbors`) is a whole number of rows, or a number
+    with a fraction from 0 to 1, a share: a float past 1, such as `1e3` or
+    `len(df) * 0.1`, is neither. A weight is a finite number the service
+    holds as a float32.
+    """
+    import math
+
+    if (
+        name in ("core", "neighbors")
+        and isinstance(value, float)
+        and not 0 <= value <= 1
+    ):
+        return f"selection.{name}", (
+            "a float is a share of the rows, from 0 to 1; a count of rows is a whole number"
+        )
+    if name == "weights" and isinstance(value, Mapping):
+        for key, weight in value.items():
+            if isinstance(weight, float) and not (
+                math.isfinite(weight) and weight <= FLOAT32_MAX
+            ):
+                return f"selection.weights.{key}", (
+                    "expected a finite number, at most float32's largest"
+                )
+    return None
+
+
+class FrozenMapping(Mapping[str, Any]):
+    """A mapping that does not change, hashed by its sorted items: a selection's `weights`."""
+
+    __slots__ = ("_items",)
+
+    def __init__(self, items: Mapping[str, Any]) -> None:
+        """Keeps a copy of the items."""
+        self._items = dict(items)
+
+    def __getitem__(self, key: str) -> Any:
+        """The value of a key."""
+        return self._items[key]
+
+    def __iter__(self) -> Iterator[str]:
+        """The keys, in the order given."""
+        return iter(self._items)
+
+    def __len__(self) -> int:
+        """How many items."""
+        return len(self._items)
+
+    def __eq__(self, other: object) -> bool:
+        """Equal to a mapping of the same items."""
+        return isinstance(other, Mapping) and self._items == dict(other.items())
+
+    def __hash__(self) -> int:
+        """Hashes the items in sorted order, so the order they were given in does not count."""
+        return hash(tuple(sorted(self._items.items())))
+
+    def __repr__(self) -> str:
+        """As a dict."""
+        return repr(self._items)
+
+
+def _typed(value: Any) -> Any:
+    """A value with each number's type beside it, so `1` (one row) and `1.0` (every row) differ."""
+    if isinstance(value, Mapping):
+        return tuple(sorted((k, _typed(v)) for k, v in value.items()))
+    if isinstance(value, (list, tuple)):
+        return tuple(_typed(v) for v in value)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return (type(value).__name__, value)
+    return value
+
+
 def _plain(value: Any) -> Any:
     """A value as JSON carries it: numpy and other numbers as int or float, sequences as tuples."""
     import numbers
@@ -821,16 +902,20 @@ class Selection:
     A predictor's spec takes one (`selection=`), and so do a single call
     (`gf.predictors.predict(..., selection=)`, `gf.models.predict(...,
     selection=)`) and a batch (`gf.predictors.batch(..., selection=)`), in
-    place of the predictor's own. A field left as None is not sent and takes
-    the service's default; a call's selection replaces the predictor's
-    whole, so a field it leaves out takes that default, not the
-    predictor's value.
+    place of the predictor's own. A field left as None (or `seed` left 0)
+    is not sent and takes the service's default; a call's selection
+    replaces the predictor's whole, so a field it leaves out takes that
+    default, not the predictor's value: `gf.Selection()` reads with every
+    default, where `selection=None` keeps the predictor's own. To change
+    one field of a stored selection, `dataclasses.replace(stored,
+    before="time")`.
 
     - `core`: rows every query shares, drawn by `kind` with `seed`.
     - `neighbors`: each query's nearest rows outside the core.
       Each count is a whole number of rows, or a number with a fraction
       from 0 to 1 such as `0.25`, a share of the context's labeled rows:
-      `1` is one row and `1.0` every row. Under `group_by` a share is of
+      `1` is one row and `1.0` every row, and a float past 1 is refused:
+      pass `int(...)` for rows. Under `group_by` a share is of
       the per-query budget instead (8,192 rows, or the model's
       whole-context limit where fewer). With neither set and no key, a
       context within the model's whole-context limit is read whole.
@@ -840,7 +925,7 @@ class Selection:
       by farthest-point sampling).
     - `recent`: leans each query's nearest rows to the newest of that many,
       where the context has times.
-    - `seed`: draws the core, 0 to 4294967295 (the service's default is 0).
+    - `seed`: draws the core, 0 (the default, not sent) to 4294967295.
     - `strategy`: `exact`, alone, reads every context row or refuses the
       call with `CapacityExceeded` where the context is past the rows the
       model reads whole: never a core or retrieved rows.
@@ -852,7 +937,8 @@ class Selection:
       both key a query's context; the service takes one.
     - `by`: the inputs nearness is measured in (every input when left out).
     - `weights`: multiplies an input's standardized value in that distance,
-      1 for the rest; 0 places no row.
+      1 for the rest; 0 places no row. Each is a finite number, at most
+      float32's largest; the mapping is kept as a `FrozenMapping`.
     - `before`: `time` reads, for each query, only the context rows strictly
       before its own time, in the predictor's time column.
     - `bucket`: rounds each query's time down to its bucket's start, so the
@@ -862,9 +948,11 @@ class Selection:
 
     Each field is checked against the spec's schema for it when the
     selection is made, so a value the service would refuse for its shape is
-    refused here, with `param` naming it. How fields combine (a key with
-    `before`, `match` with `group_by`) is the service's to judge, except that
-    `strategy="exact"` goes alone. gf serve and a predictor read in process
+    refused here, with `param` naming it, as is what the spec's description
+    rules out past its schema (`selection_rule`). How fields combine (a key
+    with `before`, `match` with `group_by`) is the service's to judge, except
+    that `strategy="exact"` takes no field that draws rows (`seed` aside,
+    which draws nothing without a core). gf serve and a predictor read in process
     refuse a key and `before`; an ad hoc call refuses `before`, having no
     time column.
     """
@@ -873,7 +961,7 @@ class Selection:
     neighbors: float | int | None = None
     kind: Literal["stratified", "random", "balanced", "diverse"] | None = None
     recent: int | None = None
-    seed: int | None = None
+    seed: int = 0
     strategy: Literal["exact"] | None = None
     group_by: str | None = None
     _: KW_ONLY
@@ -898,13 +986,17 @@ class Selection:
                     param=f"selection.{name}",
                 )
             value = _plain(given)
+            if name == "seed" and value is None:
+                value = 0
             if name == "weights" and isinstance(value, Mapping):
-                value = dict(value)
+                value = FrozenMapping(value)
             object.__setattr__(self, name, value)
             if value is None:
                 # Left out, as `null` is where the spec takes it.
                 continue
-            found = schema_problem(schema, value, f"selection.{name}")
+            found = schema_problem(
+                schema, value, f"selection.{name}"
+            ) or selection_rule(name, value)
             if found is not None:
                 param, problem = found
                 raise InvalidInput(
@@ -917,7 +1009,7 @@ class Selection:
         drawn = [
             k
             for k in SELECTION_SCHEMA
-            if k != "strategy" and getattr(self, k) is not None
+            if k not in ("strategy", "seed") and getattr(self, k) is not None
         ]
         if drawn:
             raise InvalidInput(
@@ -926,9 +1018,27 @@ class Selection:
                 param=f"selection.{drawn[0]}",
             )
 
+    def __eq__(self, other: object) -> bool:
+        """Equal to a selection that sends the same: `core=1` (one row) is not `core=1.0` (every row)."""
+        if not isinstance(other, Selection):
+            return NotImplemented
+        return self._key() == other._key()
+
     def __hash__(self) -> int:
-        """Hashes by what it sends."""
-        return hash(repr(self.to_json()))
+        """Hashes by what it sends, weights in sorted order."""
+        return hash(self._key())
+
+    def __repr__(self) -> str:
+        """`Selection(core=0.25, match=('store',))`: the fields it sends."""
+        given = ", ".join(
+            f"{name}={getattr(self, name)!r}"
+            for name in SELECTION_SCHEMA
+            if name in self.to_json()
+        )
+        return f"Selection({given})"
+
+    def _key(self) -> tuple[Any, ...]:
+        return tuple(_typed(self.to_json().get(name)) for name in SELECTION_SCHEMA)
 
     @classmethod
     def of(
@@ -959,7 +1069,12 @@ class Selection:
         """A selection as the service sent it, unchecked, so a newer service still reads."""
         out = object.__new__(cls)
         for name in SELECTION_SCHEMA:
-            object.__setattr__(out, name, _plain(data.get(name)))
+            value = _plain(data.get(name))
+            if name == "seed" and value is None:
+                value = 0
+            if isinstance(value, Mapping):
+                value = FrozenMapping(value)
+            object.__setattr__(out, name, value)
         return out
 
     def to_json(self) -> dict[str, Any]:
@@ -967,7 +1082,7 @@ class Selection:
         out: dict[str, Any] = {}
         for name in SELECTION_SCHEMA:
             value = getattr(self, name)
-            if value is None:
+            if value is None or (name == "seed" and value == 0):
                 continue
             if isinstance(value, tuple):
                 value = list(value)

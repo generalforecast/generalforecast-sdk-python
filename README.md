@@ -230,11 +230,25 @@ gf.models.predict("tabicl-v2", context=rows, queries=queries, target="sold",
 ```
 
 A call's selection replaces the predictor's whole: a field it leaves out
-takes the service's default, not the predictor's value, and
-`gf.Selection()` reads with every default. In `gf`, `--selection` takes
-`core=0.1,neighbors=512,match=store+dept,weights=price:2` or the same as a
-JSON object, on `predictors predict`, `predictors batch` and `models
-predict`.
+takes the service's default, not the predictor's value. `selection=None`
+(the default) keeps the predictor's own, and `gf.Selection()`, sent as
+`{}`, reads with every default instead. To change one field of the stored
+selection, replace it in a copy:
+
+```python
+import dataclasses
+
+stored = gf.predictors.get("demand").spec.selection
+gf.predictors.predict("demand", queries,
+                      selection=dataclasses.replace(stored, before="time"))
+```
+
+A count is a whole number of rows, or a float from 0 to 1, a share of the
+labeled rows: `1` is one row and `1.0` every row, and a float past 1, such
+as `len(df) * 0.1`, is refused; pass `int(len(df) * 0.1)`. In `gf`,
+`--selection` takes `core=0.1,neighbors=512,match=store+dept,weights=price:2`
+or the same as a JSON object, which a column whose name holds `+` or `,`
+needs, on `predictors predict`, `predictors batch` and `models predict`.
 
 Every part of a prediction carries a request id made from the call's. A part
 whose final answer is a 503 or 504 is sent again under its id, which the

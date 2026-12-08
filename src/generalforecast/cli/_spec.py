@@ -186,26 +186,59 @@ def _selection(text: str) -> Any:
     """`core=0.5,neighbors=200`, with `+` between a list's columns and `C:W` for a weight, or a JSON object.
 
     `match=store+dept,before=time,bucket=1d` and `weights=age:2+income:0.5`
-    read as the spec's lists and mapping; `{"by": ["age"]}` is the spec's
-    `Selection` as it is.
+    read as the spec's lists and mapping; a text field (`group_by`, `kind`,
+    `before`) keeps its text as given, so `group_by=2024` names the column
+    `2024`. A column whose name holds `+` or `,` needs the JSON form,
+    `{"by": ["a+b"]}`, the spec's `Selection` as it is. A key given twice
+    is refused.
+
+    Raises:
+        InvalidInput: For a key given twice or a weight with no `:`.
     """
     import json
 
+    from generalforecast.errors import InvalidInput
     from generalforecast.types import SELECTION_SCHEMA, Selection
 
+    def once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in out:
+                raise InvalidInput(
+                    f"--selection gives `{key}` twice", param=f"selection.{key}"
+                )
+            out[key] = value
+        return out
+
     if text.lstrip().startswith("{"):
-        return Selection.of(json.loads(text))
-    values: dict[str, Any] = {}
-    for key, item in _pairs(text).items():
+        return Selection.of(json.loads(text, object_pairs_hook=once))
+    pairs: list[tuple[str, Any]] = []
+    for part in _names(text):
+        key, sep, item = part.partition("=")
+        key, item = key.strip(), item.strip()
+        if not sep or not key:
+            raise ValueError(part)
         kind = SELECTION_SCHEMA.get(key, {}).get("type")
-        if kind == "array":
-            values[key] = [part for part in item.split("+") if part]
+        if kind == "string":
+            value: Any = item
+        elif kind == "array":
+            value = [column for column in item.split("+") if column]
         elif kind == "object":
-            pairs = (part.partition(":") for part in item.split("+") if part)
-            values[key] = {k: _scalar(w) if sep else w for k, sep, w in pairs}
+            weights = []
+            for entry in (e for e in item.split("+") if e):
+                column, colon, weight = entry.rpartition(":")
+                if not colon or not column:
+                    raise InvalidInput(
+                        f"--selection weight `{entry}` has no weight",
+                        hint=f"write {key}={entry}:2, a column and its weight",
+                        param=f"selection.{key}",
+                    )
+                weights.append((column, _scalar(weight)))
+            value = once(weights)
         else:
-            values[key] = _scalar(item)
-    return Selection.of(values)
+            value = _scalar(item)
+        pairs.append((key, value))
+    return Selection.of(once(pairs))
 
 
 def _expires(text: str) -> str | None:
@@ -253,7 +286,7 @@ SELECTION = Kind(
     "core=X,neighbors=Y",
     _selection,
     "a selection such as core=0.5,neighbors=0.5, match=store+dept,before=time,bucket=1d, "
-    "weights=age:2 or a JSON object",
+    "weights=age:2, or a JSON object",
 )
 EXPIRES = Kind("90d|never", _expires)
 STDIN = Kind("", _stdin, switch=True)
