@@ -1,0 +1,16 @@
+# The description cleaner, for workflows in any generalforecast repo: this action gives the path of
+# clean-pr-body.py, which reads a pull request's description on stdin and writes it without assistant
+# footers or Co-authored-by lines crediting an assistant. squash-merge.yml and each repo's
+# attribution.yml run it.
+name: clean-pr-body
+description: Path of clean-pr-body.py, which removes assistant footers and credits from a pull request description
+outputs:
+  script:
+    description: Absolute path of clean-pr-body.py
+    value: ${{ steps.path.outputs.script }}
+runs:
+  using: composite
+  steps:
+    - id: path
+      shell: bash
+      run: echo "script=$GITHUB_ACTION_PATH/clean-pr-body.py" >>"$GITHUB_OUTPUT"

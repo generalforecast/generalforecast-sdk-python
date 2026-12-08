@@ -1,5 +1,5 @@
 # Squash-merges a pull request when it's labeled "merge", or when a member comments /merge on it.
-# The merge is squash-merge.yml, the one every generalforecast repo calls.
+# The merge is squash-merge.yml: generalforecast/.github's, which this public repo keeps a synced copy of.
 name: merge
 
 on:
@@ -25,7 +25,5 @@ jobs:
       checks: read
       statuses: read
       pull-requests: read
-    uses: generalforecast/.github/.github/workflows/squash-merge.yml@main
-    secrets:
-      MERGE_APP_ID: ${{ secrets.MERGE_APP_ID }}
-      MERGE_APP_PRIVATE_KEY: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+    # The App's key comes from this repo's `merge` environment, which only main can use.
+    uses: ./.github/workflows/squash-merge.yml
