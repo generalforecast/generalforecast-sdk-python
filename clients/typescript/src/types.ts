@@ -254,11 +254,19 @@ export interface Selection {
 }
 
 /**
- * a model by its short name, such as `tabicl-v2`, or its full id; a short name resolves
- * to its family's entry for the task given, else the task inferred from the target
- * column, else the family's only task
+ * short names or full ids, each with an optional pin and variant suffix, joined by `+`
+ * into a blend: `kumo-large*4`, `kumo-large+tabicl-v2`,
+ * `kumo-large@3*2+general-forecast/tabicl-v2-classifier`
  */
-export type ModelField = ModelId | ModelName;
+export type ModelBlend = string;
+
+/**
+ * a model by its short name, such as `tabicl-v2`, or its full id, or a variant or blend
+ * of either, such as `kumo-large*4` or `kumo-large+tabicl-v2`; a short name resolves to
+ * its family's entry for the task given, else the task its members share, else the task
+ * inferred from the target column, else the family's only task
+ */
+export type ModelField = ModelId | ModelName | ModelBlend;
 
 /**
  * what a call's float32 matrix multiplies run at. `fast` lets them take TensorFloat-32

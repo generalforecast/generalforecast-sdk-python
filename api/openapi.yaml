@@ -14368,10 +14368,19 @@ components:
           description: "the caller's email, or its key's id"
 
     ModelField:
-      description: "a model by its short name, such as `tabicl-v2`, or its full id; a short name resolves to its family's entry for the task given, else the task inferred from the target column, else the family's only task"
+      description: "a model by its short name, such as `tabicl-v2`, or its full id, or a variant or blend of either, such as `kumo-large*4` or `kumo-large+tabicl-v2`; a short name resolves to its family's entry for the task given, else the task its members share, else the task inferred from the target column, else the family's only task"
       anyOf:
       - $ref: "#/components/schemas/ModelId"
       - $ref: "#/components/schemas/ModelName"
+      - $ref: "#/components/schemas/ModelBlend"
+
+    ModelBlend:
+      type: string
+      pattern: "^(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?(?:\\+(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?)*$"
+      description: |
+        short names or full ids, each with an optional pin and variant
+        suffix, joined by `+` into a blend: `kumo-large*4`,
+        `kumo-large+tabicl-v2`, `kumo-large@3*2+general-forecast/tabicl-v2-classifier`
 
     Code:
       type: object
