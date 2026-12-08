@@ -42,6 +42,8 @@ EVERY = {
     "match": ["store", "dept"],
     "before": "time",
     "bucket": "1d",
+    "empty": "refuse",
+    "unkeyed": "nearest",
 }
 
 # JSON Schema counts 5.0 an integer; the SDK sends a number as it is given,
@@ -58,7 +60,7 @@ Strict = validators.extend(
 CANDIDATES = [
     None, True, False, 0, 1, 7, -1, 0.0, 0.25, 1.0, 1.5, -0.5, 4294967295, 4294967296,
     "", "x", "exact", "nearest", "stratified", "random", "balanced", "diverse",
-    "time", "1d", "7d", "12h", "30min", "1w", "45s", "0d", "1y", "d", "1.5h",
+    "time", "skip", "refuse", "1d", "7d", "12h", "30min", "1w", "45s", "0d", "1y", "d", "1.5h",
     [], ["age"], ["age", "income"], ["age", "age"], [""], [1],
     {}, {"age": 2}, {"age": 0}, {"age": -1}, {"age": "x"}, {"age": 1.5, "x": 0.0},
     1e3, 100.0, float("nan"), float("inf"), {"age": float("nan")}, {"age": float("inf")},
@@ -76,7 +78,7 @@ def test_the_sdk_holds_the_specs_selection_property_for_property():
     # Positionally as before 0.2.12; the fields since are keyword-only.
     assert [f.name for f in dataclasses.fields(Selection)] == [
         "core", "neighbors", "kind", "recent", "seed", "strategy", "group_by",
-        "by", "weights", "match", "before", "bucket",
+        "by", "weights", "match", "before", "bucket", "empty", "unkeyed",
     ]  # fmt: skip
     assert {f.name for f in dataclasses.fields(Selection)} == set(spec["properties"])
     # Every word of it is one the SDK checks.
@@ -235,9 +237,10 @@ def test_exact_goes_alone_and_other_combinations_are_the_services_to_judge():
         "strategy": "exact",
         "seed": 7,
     }
-    # A key with `before` is refused by the service today; the SDK leaves
-    # that to it, so a service that composes them needs no new SDK.
-    Selection(group_by="store", before="time", bucket="7d")
+    # How the rest combine is the service's: `before` reads by key, and
+    # `empty` and `unkeyed` go with `before` and a key, as it says.
+    Selection(group_by="store", before="time", bucket="7d", empty="refuse")
+    Selection(match=["store"], unkeyed="nearest", before="time")
     Selection(match=["store"], group_by="store")
 
 
@@ -485,3 +488,77 @@ def test_the_cli_refuses_a_selection_before_any_call(
     )  # fmt: skip
     assert code != 0 and said in err, err
     assert len(sales.calls) == before
+
+
+def test_skipped_queries_have_their_id_nulls_and_why_in_arrow_and_json(sales):
+    sales.skip_rows = {0: "no_earlier_rows", 2: "no_key_rows"}
+    out = gf.predictors.predict(
+        "demand", queries(4), selection={"match": ["store"], "before": "time"}
+    )
+    table = out.table
+    assert table.column_names[-1] == "skipped"
+    assert table.column("skipped").to_pylist() == [
+        "no_earlier_rows",
+        None,
+        "no_key_rows",
+        None,
+    ]
+    assert table.column("id").to_pylist() == [0, 1, 2, 3]
+    assert table.column("label").to_pylist()[0] is None
+    assert table.column("label").to_pylist()[1] is not None
+    assert out.skipped == 2
+    assert out.context.window.skipped == 1 and out.context.key.skipped == 1
+    # The same skips answered as JSON, from a poll, read the same.
+    sales.accept_predictions = 1
+    polled = gf.predictors.predict("demand", queries(4), selection={"before": "time"})
+    assert (
+        polled.table.column("skipped").to_pylist()
+        == table.column("skipped").to_pylist()
+    )
+    assert polled.table.column_names == table.column_names
+    assert polled.skipped == 2
+    # A call that skips nothing has no `skipped` column, and counts none.
+    sales.skip_rows = {}
+    assert gf.predictors.predict("demand", queries(2)).skipped == 0
+
+
+def test_skipped_rows_join_across_parts(sales, monkeypatch):
+    from generalforecast import _data
+
+    monkeypatch.setattr(_data, "QUERY_PART_BYTES", 200)
+    sales.skip_rows = {0: "no_earlier_rows"}
+    out = gf.predictors.predict("demand", queries(60), selection={"before": "time"})
+    assert len(sales.calls_to("POST", r".*/predictors/demand/predict")) > 1
+    assert out.table.num_rows == 60
+    # The first query of each part is skipped; the rest are answered.
+    assert out.skipped == len(sales.calls_to("POST", r".*/predictors/demand/predict"))
+
+
+def test_quantiles_take_up_to_999_levels():
+    levels = [k / 1000 for k in range(1, 1000)]
+    spec = gf.Predictor(
+        "price", context="sales", model="tabicl-v2", target="sold", quantiles=levels
+    )
+    assert len(spec.to_json()["quantiles"]) == 999
+    with pytest.raises(gf.InvalidInput) as error:
+        gf.Predictor(
+            "price", context="sales", model="tabicl-v2", target="sold",
+            quantiles=[*levels, 0.9995],
+        )  # fmt: skip
+    assert error.value.param == "quantiles" and "999" in error.value.message
+    with pytest.raises(gf.InvalidInput):
+        gf.types.spec_json({"quantiles": [0.5, 1.0]}, partial=True)
+    assert gf.types.MAX_QUANTILE_CELLS == 9_900_000
+
+
+def test_the_cli_takes_empty_and_unkeyed(monkeypatch, sales, tmp_path):
+    path = tmp_path / "q.csv"
+    queries(2).to_csv(path, index=False)
+    code, _, err = gf_cli(
+        monkeypatch, "predictors", "predict", "demand", "--queries", str(path),
+        "--selection", "match=store,before=time,empty=refuse,unkeyed=nearest",
+    )  # fmt: skip
+    assert code == 0, err
+    assert wire(sent_selections(sales, r".*/predictors/demand/predict")[-1]) == wire(
+        {"match": ["store"], "before": "time", "empty": "refuse", "unkeyed": "nearest"}
+    )

@@ -224,6 +224,9 @@ class Fake:
     read_rows: int | None = None
     # More of the `context` every prediction answers with, and more `warnings`.
     context_fields: dict[str, Any] = field(default_factory=dict)
+    # Queries, by row number, that every prediction skips, and why: as
+    # `no_earlier_rows` (`selection.before`) or `no_key_rows` (`unkeyed: skip`).
+    skip_rows: dict[int, str] = field(default_factory=dict)
     answer_warnings: list[str] = field(default_factory=list)
     # Batch jobs by id; a batch is planned, runs, and ends as `batch_ends` says
     # after `polls_until_done` reads, its results in parts of `batch_part_rows`.
@@ -1168,6 +1171,9 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
     if task == "forecast":
         predictions = [{"value": 2.0, "quantiles": {f"{q:g}": q for q in payload.get("quantiles", [])}}
                        for _ in range(rows)]  # fmt: skip
+    for index, why in fake.skip_rows.items():
+        if index < rows:
+            predictions[index] = {"id": index, "skipped": why}
     fake.last_prediction = payload  # type: ignore[attr-defined]
     held = (payload.get("context") or {}).get("snapshot")
     context = {"source": "snapshot", "name": None, "version": None,
@@ -1177,6 +1183,13 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
     if "selection" in payload:
         context.update(_selection_read(payload["selection"], rows))
     context.update(fake.context_fields)
+    skipped = [w for i, w in fake.skip_rows.items() if i < rows]
+    if skipped.count("no_earlier_rows"):
+        context["window"] = {**context.get("window", {"before": "time"}),
+                             "skipped": skipped.count("no_earlier_rows")}  # fmt: skip
+    if skipped.count("no_key_rows"):
+        context["key"] = {**context.get("key", {"columns": ["store"], "read": "nearest"}),
+                          "skipped": skipped.count("no_key_rows")}  # fmt: skip
     return ok({
         "model": f"{CATALOG[0]['name']}@{CATALOG[0]['artifact']['digest']}", "task": "classification",
         "predictor": predictor, "revision": 1 if predictor else None,
@@ -2064,8 +2077,15 @@ def _arrow_answer(data: dict[str, Any]) -> bytes:
         row.update(
             {f"q_{q}": v for q, v in (prediction.get("quantiles") or {}).items()}
         )
+        if "skipped" in prediction:
+            row["skipped"] = prediction["skipped"]
         rows.append(row)
-    table = pa.Table.from_pylist(rows)
+    # One schema, whichever queries were answered: a skipped query's row holds
+    # nulls in the prediction columns, and `skipped` is null on the rest.
+    columns = list(dict.fromkeys(k for row in rows for k in row if k != "skipped"))
+    if any("skipped" in row for row in rows):
+        columns.append("skipped")
+    table = pa.Table.from_pylist([{k: row.get(k) for k in columns} for row in rows])
     table = table.replace_schema_metadata(
         {"gf.result": json.dumps({**data, "result": result})}
     )

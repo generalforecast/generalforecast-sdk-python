@@ -9145,7 +9145,8 @@ components:
         its latest where the context has times; a key of fewer rows is filled
         with the rows nearest them outside the key. Queries of one key share
         one context, the same whatever order they come in. A query whose key
-        holds no rows reads its nearest rows. A predictor deployed to the
+        holds no rows reads its nearest rows, unless `unkeyed` is `skip`. A
+        predictor deployed to the
         hosted platform and an ad hoc call read contexts by key; gf serve and
         a predictor read in process refuse `group_by`. Nearness is squared
         distance in the context's standardized inputs: `by` names the inputs
@@ -9160,8 +9161,16 @@ components:
         to be among its nearest rows: each query reads the core and its
         `neighbors` nearest rows among those, a context per query, never
         filled from elsewhere; a key of more than 4,096 rows is searched
-        within a seeded sample of 4,096, and a query no row matches reads
-        its nearest rows. `match` and
+        within a seeded sample of 4,096, and a query no row matches is
+        skipped, unless `unkeyed` is `nearest`. `unkeyed` says what a query
+        reads whose key no context row holds, before its time under
+        `before`: `nearest`, the default under `group_by`, reads the whole
+        context's nearest rows, counted in `context.key.unkeyed` and the
+        answer's warnings; `skip`, the default under `match`, whose rows are
+        its key's alone, answers it with no prediction, its row holding its
+        id and `skipped: no_key_rows`, answers every other query as though
+        it were not asked, and counts it in `context.key.skipped` and the
+        warnings. `unkeyed` goes with `group_by` or `match`. `match` and
         `group_by` both key a query's context, so a selection gives one;
         gf serve and a predictor read in process refuse `match`.
         `before: time` reads, for each query, only the context rows strictly
@@ -9185,9 +9194,24 @@ components:
         `bucket` its queries share, or a core and neighbors, keeps a call
         within that. Under `before`, each query's nearest rows are searched
         on the server that holds the context rather than by the shared
-        search, so calls on a large context take longer. `before` and a
-        context by key (`group_by`, `match`) are refused together; a
-        predictor read in process refuses `before`
+        search, so calls on a large context take longer. `before` reads
+        with a context by key: under `group_by` a query reads the core drawn
+        from the rows before its time and up to `neighbors` of its key's
+        rows before its time, filled with the rows before its time nearest
+        them, one context a key and window; under `match` it reads its
+        nearest rows among its key's rows before its time. A key with no row
+        before a query's time reads as a key the context does not hold, as
+        `unkeyed` says: the whole context's rows before its time nearest it,
+        or no prediction. A query no context row
+        comes before, as one at or before the context's earliest time, has
+        no rows to read, and no model predicts from none: `empty` says what
+        it gets. `skip`, the default, answers it with no prediction, its row
+        holding its id and `skipped: no_earlier_rows`, answers every other
+        query as though it were not asked, and counts it in
+        `context.window.skipped` and the answer's warnings; `refuse` refuses
+        the whole call (`EmptyContext`, `param: selection.empty`). `empty`
+        goes with `before` alone. A predictor read in process refuses
+        `before`
       additionalProperties: false
       properties:
         strategy: {type: string, enum: [exact]}
@@ -9216,6 +9240,8 @@ components:
           oneOf:
             - {type: string, pattern: "^[1-9][0-9]*(s|min|h|d|w)$"}
             - {type: integer, minimum: 1}
+        empty: {type: string, enum: [skip, refuse], default: skip}
+        unkeyed: {type: string, enum: [nearest, skip]}
 
     Manifest:
       type: object
@@ -9266,7 +9292,10 @@ components:
         quantiles:
           type: array
           items: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+          minItems: 1
+          maxItems: 999
           default: [0.1, 0.5, 0.9]
+          description: "the levels a regressor or forecaster answers, each strictly between 0 and 1. The limit is the model's, at most as many levels as it outputs: 999 for a regressor (each k/1000), and a forecaster's own levels, far fewer; `maxItems` is only the most any model in the catalog outputs, so a forecaster refuses a list it allows. A regressor's answer holds at most 9,900,000 quantile cells, its query rows times its levels, so a call past that is refused (`CapacityExceeded`, `unit: cells`, `param: quantiles`): at 999 levels, 9,909 query rows a call"
         outputs:
           type: array
           items: {type: string, enum: [label, value, probabilities, quantiles]}
@@ -9573,17 +9602,26 @@ components:
         key's rows were `read`, as the key's own rows filled to `neighbors`
         (`rows`) or as each query's nearest rows among them (`nearest`), and
         how many queries named no key the context holds (`unkeyed`), which
-        read their nearest rows of the whole context instead
+        read their nearest rows of the whole context instead, and how many
+        were answered with no prediction for it (`skipped`), as
+        `selection.unkeyed` says; `skipped` is left out where none was
       required: [columns, read]
       additionalProperties: false
       properties:
         columns: {type: array, items: {type: string}}
         read: {type: string, enum: [rows, nearest]}
         unkeyed: {type: integer, minimum: 0}
+        skipped: {type: integer, minimum: 1}
 
     ReadWindow:
       type: object
-      description: where each query read only the rows before its own time, `before` and its `bucket`, as the selection gave them, and how many distinct windows the call's queries read, each a context of its own
+      description: |
+        where each query read only the rows before its own time: `before`,
+        its `bucket` and `empty`, as the selection gave them (`empty` only
+        where it is `refuse`), how many distinct windows the call's queries
+        read, each a context of its own (absent where no query read one),
+        and how many queries no context row came before, which were
+        answered with no prediction (`skipped`, absent where none was)
       required: [before]
       additionalProperties: false
       properties:
@@ -9592,7 +9630,9 @@ components:
           oneOf:
             - {type: string}
             - {type: integer, minimum: 1}
+        empty: {type: string, enum: [refuse]}
         windows: {type: integer, minimum: 1}
+        skipped: {type: integer, minimum: 1}
 
     ReadRows:
       type: integer
@@ -9623,7 +9663,11 @@ components:
         the query's id under the predictor's id column name when it names
         one (omitted when it does not); `label` and `probabilities` for
         classification, `value` for regression, `value` and `quantiles` for
-        forecasts
+        forecasts. A query its selection left nothing to read, no context
+        row coming before its time (`selection.before`) or none holding its
+        key (`selection.unkeyed: skip`), has its id and `skipped` in place of
+        a prediction; an Arrow answer's row for it holds nulls and
+        `skipped`
       additionalProperties: {type: [string, integer]}
       properties:
         label: {type: [string, integer, boolean]}
@@ -9634,6 +9678,10 @@ components:
         quantiles:
           type: object
           additionalProperties: {type: number}
+        skipped:
+          type: string
+          enum: [no_earlier_rows, no_key_rows]
+          description: why the query has no prediction, `no_earlier_rows` where no context row came before its time, `no_key_rows` where none held its key
 
     Result:
       type: object
@@ -9686,7 +9734,11 @@ components:
             only where no target is negative. Also where a regression's
             context left out rows whose target gives no finite number
             (`context.unread_targets`), one warning for each cause, text or
-            a value infinite or past float32's range, with its count
+            a value infinite or past float32's range, with its count. Also
+            where queries read before their time (`selection.before`): how
+            many had no context row before it, so no prediction
+            (`skipped`), and, by key, how many held a key no row before
+            their time has, so read the whole context's nearest rows
 
     ResultReply:
       allOf:
@@ -11308,7 +11360,7 @@ components:
           oneOf:
           - type: integer
             minimum: 16
-            maximum: 16384
+            maximum: 100000
           - type: string
             enum: [auto]
         context_fraction:
@@ -15522,11 +15574,13 @@ components:
         task:
           $ref: "#/components/schemas/Task"
         id: {type: string}
-        time: {type: string}
+        time:
+          type: string
+          description: "the column of each row's time, which `selection.before` and `recent` read; not an input unless `inputs` lists it too"
         inputs:
           type: array
           items: {type: string}
-          description: "the inputs; left out, every column without a role"
+          description: "the inputs; left out, every column without a role. A tabular model's may list the `time` column too, which then also orders the rows and is read as its date parts, as any date input is"
         exclude:
           type: array
           items: {type: string}
@@ -15545,6 +15599,9 @@ components:
         quantiles:
           type: array
           items: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+          minItems: 1
+          maxItems: 999
+          description: "the levels a regressor or forecaster answers, each strictly between 0 and 1. The limit is the model's, at most as many levels as it outputs: 999 for a regressor (each k/1000), and a forecaster's own levels, far fewer; `maxItems` is only the most any model in the catalog outputs, so a forecaster refuses a list it allows. A regressor's answer holds at most 9,900,000 quantile cells, its query rows times its levels, so a call past that is refused (`CapacityExceeded`, `unit: cells`, `param: quantiles`): at 999 levels, 9,909 query rows a call"
         past:
           type: array
           items: {type: string}
@@ -15589,7 +15646,7 @@ components:
           oneOf:
           - type: array
             items: {type: string}
-            description: "the inputs; left out, every column without a role"
+            description: "the inputs; left out, every column without a role. A tabular model's may list the `time` column too"
           - type: "null"
         exclude:
           oneOf:
@@ -15621,6 +15678,8 @@ components:
           oneOf:
           - type: array
             items: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+            minItems: 1
+            maxItems: 999
           - type: "null"
         past:
           oneOf:

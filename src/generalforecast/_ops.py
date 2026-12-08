@@ -1568,15 +1568,22 @@ def _followed(request: _http.Request, label: str, log: str) -> Op:
     return reply
 
 
+PREDICTION_KEYS = ("label", "value", "probabilities", "quantiles", "skipped")
+
+
 def _id_name(row: Mapping[str, Any]) -> str | None:
     for key in row:
-        if key not in ("label", "value", "probabilities", "quantiles"):
+        if key not in PREDICTION_KEYS:
             return key
     return None
 
 
 def prediction_table(rows: Sequence[Mapping[str, Any]]) -> Any:
-    """Prediction rows as a table: `id`, `label`, `p_<class>`, `value`, `q_<level>`."""
+    """Prediction rows as a table: `id`, `label`, `p_<class>`, `value`, `q_<level>`, and `skipped`.
+
+    Every row has every column: a skipped query's row holds its id, nulls
+    and why in `skipped`, which is null on the rows answered.
+    """
     import pyarrow as pa
 
     out: list[dict[str, Any]] = []
@@ -1593,8 +1600,13 @@ def prediction_table(rows: Sequence[Mapping[str, Any]]) -> Any:
             item["value"] = row["value"]
         for level, v in (row.get("quantiles") or {}).items():
             item[f"q_{level}"] = v
+        if "skipped" in row:
+            item["skipped"] = row["skipped"]
         out.append(item)
-    return pa.Table.from_pylist(out)
+    columns = list(dict.fromkeys(k for item in out for k in item if k != "skipped"))
+    if any("skipped" in item for item in out):
+        columns.append("skipped")
+    return pa.Table.from_pylist([{k: item.get(k) for k in columns} for item in out])
 
 
 def predictions_of(reply: _http.Reply) -> Predictions:

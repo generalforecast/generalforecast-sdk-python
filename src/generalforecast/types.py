@@ -689,6 +689,8 @@ SELECTION_SCHEMA: dict[str, dict[str, Any]] = {
             {"type": "integer", "minimum": 1},
         ]
     },
+    "empty": {"type": "string", "enum": ["skip", "refuse"], "default": "skip"},
+    "unkeyed": {"type": "string", "enum": ["nearest", "skip"]},
 }
 
 SELECTION_STRATEGIES: tuple[str, ...] = tuple(SELECTION_SCHEMA["strategy"]["enum"])
@@ -945,12 +947,23 @@ class Selection:
       queries of a bucket read one window, encoded once: a span such as
       `1d`, `7d`, `12h` or `30min`, or a whole number of a numeric time
       column's units.
+    - `empty`: what a query gets that no context row comes before, under
+      `before`: `skip` (the service's default) answers it with no
+      prediction, its row's `skipped` saying `no_earlier_rows`, and every
+      other query as though it were not asked; `refuse` refuses the whole
+      call (`EmptyContext`). It goes with `before` alone.
+    - `unkeyed`: what a query reads whose key no context row holds (before
+      its time, under `before`): `nearest`, the whole context's nearest
+      rows, or `skip`, no prediction (`skipped: no_key_rows`). Left out, it
+      is `nearest` under `group_by` and `skip` under `match`. It goes with
+      `group_by` or `match`.
 
     Each field is checked against the spec's schema for it when the
     selection is made, so a value the service would refuse for its shape is
     refused here, with `param` naming it, as is what the spec's description
-    rules out past its schema (`selection_rule`). How fields combine (a key
-    with `before`, `match` with `group_by`) is the service's to judge, except
+    rules out past its schema (`selection_rule`). How fields combine (`empty`
+    without `before`, `unkeyed` without a key, `match` with `group_by`) is
+    the service's to judge, except
     that `strategy="exact"` takes no field that draws rows (`seed` aside,
     which draws nothing without a core). gf serve and a predictor read in process
     refuse a key and `before`; an ad hoc call refuses `before`, having no
@@ -970,6 +983,8 @@ class Selection:
     match: Sequence[str] | None = None
     before: Literal["time"] | None = None
     bucket: str | int | None = None
+    empty: Literal["skip", "refuse"] | None = None
+    unkeyed: Literal["nearest", "skip"] | None = None
 
     def __post_init__(self) -> None:
         """Checks each field against the spec's schema for it, and `exact` alone.
@@ -1092,6 +1107,35 @@ class Selection:
         return out
 
 
+# The most quantile levels any model outputs: a regressor's k/1000 grid. A
+# forecaster outputs far fewer and refuses more; each model's own limit is
+# the service's to check. A regressor's answer also holds at most
+# MAX_QUANTILE_CELLS quantile cells, query rows times levels: at 999 levels,
+# 9,909 query rows a call.
+MAX_QUANTILES = 999
+MAX_QUANTILE_CELLS = 9_900_000
+
+
+def quantile_levels(levels: Sequence[float]) -> tuple[float, ...]:
+    """Quantile levels as the spec takes them: 1 to 999, each strictly between 0 and 1.
+
+    Raises:
+        InvalidInput: For a level outside (0, 1), or more than MAX_QUANTILES.
+    """
+    if isinstance(levels, (str, bytes)):
+        raise InvalidInput("quantiles are a list of levels", param="quantiles")
+    found = tuple(float(q) for q in levels)
+    if any(not 0 < q < 1 for q in found):
+        raise InvalidInput("quantiles are between 0 and 1", param="quantiles")
+    if len(found) > MAX_QUANTILES:
+        raise InvalidInput(
+            f"{len(found)} quantile levels; a model outputs at most {MAX_QUANTILES}",
+            hint="a regressor outputs each k/1000, and a forecaster far fewer",
+            param="quantiles",
+        )
+    return found
+
+
 PREDICTOR_FIELDS = (
     "context",
     "model",
@@ -1191,10 +1235,7 @@ class Predictor:
             set_(self, "inputs", _names(self.inputs, "inputs"))
         for key in ("exclude", "series", "past", "future"):
             set_(self, key, _names(getattr(self, key), key))
-        quantiles = tuple(float(q) for q in self.quantiles)
-        if any(not 0 < q < 1 for q in quantiles):
-            raise InvalidInput("quantiles are between 0 and 1", param="quantiles")
-        set_(self, "quantiles", quantiles)
+        set_(self, "quantiles", quantile_levels(self.quantiles))
         if self.types is not None:
             for column, kind in self.types.items():
                 if kind not in COLUMN_TYPES:
@@ -1267,6 +1308,8 @@ def spec_json(values: Mapping[str, Any], *, partial: bool) -> dict[str, Any]:
             value = ref_of(value)
         elif key == "selection" and value is not None:
             value = Selection.of(value).to_json()
+        elif key == "quantiles" and value is not None:
+            value = list(quantile_levels(value))
         elif isinstance(value, tuple):
             value = list(value)
         if not partial and value in (None, [], (), {}):
@@ -1449,25 +1492,32 @@ class ReadKey:
     (`rows`, under `group_by`) or as each query's nearest rows among them
     (`nearest`, under `match`). `unkeyed` counts the queries that named no
     key the context holds, which read their nearest rows of the whole
-    context instead.
+    context instead, and `skipped` those answered with no prediction for it
+    (`selection.unkeyed: skip`); 0 where none was.
     """
 
     columns: tuple[str, ...] = ()
     read: Literal["rows", "nearest"] = "rows"
     unkeyed: int | None = None
+    skipped: int = 0
 
 
 @dataclass(frozen=True)
 class ReadWindow:
     """Where each query read only the context rows before its own time (`selection.before`).
 
-    `before` and `bucket` are as the selection gave them; `windows` counts
-    the distinct windows the call's queries read, each a context of its own.
+    `before`, `bucket` and `empty` are as the selection gave them (`empty`
+    only where it is `refuse`); `windows` counts the distinct windows the
+    call's queries read, each a context of its own (None where no query read
+    one), and `skipped` the queries no context row came before, answered
+    with no prediction; 0 where none was.
     """
 
     before: Literal["time"] = "time"
     bucket: str | int | None = None
     windows: int | None = None
+    empty: Literal["refuse"] | None = None
+    skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -1535,7 +1585,15 @@ class Predictions:
     `timing` keeps queueing and cold start apart from compute. `calls` is
     the model calls the engine made, its `timing.calls`, which the usage
     copies. `warnings` say where the call read fewer context rows than it
-    was given; `notes` what else the caller should know of the answer.
+    was given, or skipped queries; `notes` what else the caller should know
+    of the answer.
+
+    A query its selection left nothing to read, no context row before its
+    time (`selection.before`) or none holding its key (`selection.unkeyed`
+    of `skip`), is not predicted: its row holds its id, nulls, and a
+    `skipped` column saying why (`no_earlier_rows` or `no_key_rows`), which
+    is null on every row answered. `skipped` counts them; skipped queries
+    are not billed.
     """
 
     predictor: str | None
@@ -1558,6 +1616,13 @@ class Predictions:
     def to_pandas(self) -> pandas.DataFrame:
         """The predictions as a DataFrame."""
         return self.table.to_pandas()
+
+    @property
+    def skipped(self) -> int:
+        """How many queries were not predicted, their selection leaving them nothing to read."""
+        if "skipped" not in self.table.column_names:
+            return 0
+        return len(self.table) - self.table.column("skipped").null_count
 
     def __len__(self) -> int:
         """How many rows were predicted."""

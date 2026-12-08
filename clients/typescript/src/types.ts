@@ -182,21 +182,28 @@ export type ColumnType = "number" | "category" | "text" | "boolean" | "date" | "
  * query's context: a query reads the core and up to `neighbors` rows of its key, its
  * latest where the context has times; a key of fewer rows is filled with the rows
  * nearest them outside the key. Queries of one key share one context, the same whatever
- * order they come in. A query whose key holds no rows reads its nearest rows. A
- * predictor deployed to the hosted platform and an ad hoc call read contexts by key; gf
- * serve and a predictor read in process refuse `group_by`. Nearness is squared distance
- * in the context's standardized inputs: `by` names the inputs that count (every input
- * when left out), and `weights` multiplies an input's standardized value, 1 for the
- * rest, so its share of the squared distance scales with the weight squared; a datetime
- * input's parts each count, at its weight, and an input of weight 0 places no row. They
- * shape the nearest rows a query reads, so with no counts, `group_by` or `match` they
- * take effect only past the model's whole-context limit, where the context is read by
- * retrieval. `match` names columns whose values a row must share with the query to be
- * among its nearest rows: each query reads the core and its `neighbors` nearest rows
- * among those, a context per query, never filled from elsewhere; a key of more than
- * 4,096 rows is searched within a seeded sample of 4,096, and a query no row matches
- * reads its nearest rows. `match` and `group_by` both key a query's context, so a
- * selection gives one; gf serve and a predictor read in process refuse `match`.
+ * order they come in. A query whose key holds no rows reads its nearest rows, unless
+ * `unkeyed` is `skip`. A predictor deployed to the hosted platform and an ad hoc call
+ * read contexts by key; gf serve and a predictor read in process refuse `group_by`.
+ * Nearness is squared distance in the context's standardized inputs: `by` names the
+ * inputs that count (every input when left out), and `weights` multiplies an input's
+ * standardized value, 1 for the rest, so its share of the squared distance scales with
+ * the weight squared; a datetime input's parts each count, at its weight, and an input
+ * of weight 0 places no row. They shape the nearest rows a query reads, so with no
+ * counts, `group_by` or `match` they take effect only past the model's whole-context
+ * limit, where the context is read by retrieval. `match` names columns whose values a
+ * row must share with the query to be among its nearest rows: each query reads the core
+ * and its `neighbors` nearest rows among those, a context per query, never filled from
+ * elsewhere; a key of more than 4,096 rows is searched within a seeded sample of 4,096,
+ * and a query no row matches is skipped, unless `unkeyed` is `nearest`. `unkeyed` says
+ * what a query reads whose key no context row holds, before its time under `before`:
+ * `nearest`, the default under `group_by`, reads the whole context's nearest rows,
+ * counted in `context.key.unkeyed` and the answer's warnings; `skip`, the default under
+ * `match`, whose rows are its key's alone, answers it with no prediction, its row
+ * holding its id and `skipped: no_key_rows`, answers every other query as though it
+ * were not asked, and counts it in `context.key.skipped` and the warnings. `unkeyed`
+ * goes with `group_by` or `match`. `match` and `group_by` both key a query's context,
+ * so a selection gives one; gf serve and a predictor read in process refuse `match`.
  * `before: time` reads, for each query, only the context rows strictly before its own
  * time, in the predictor's time column: a query without one is refused, a context whose
  * labeled rows include some without a time is refused, naming how many, at deploy and
@@ -214,9 +221,20 @@ export type ColumnType = "number" | "category" | "text" | "boolean" | "date" | "
  * most 64 of them (`CapacityExceeded`, `unit: items`); a `bucket` its queries share, or
  * a core and neighbors, keeps a call within that. Under `before`, each query's nearest
  * rows are searched on the server that holds the context rather than by the shared
- * search, so calls on a large context take longer. `before` and a context by key
- * (`group_by`, `match`) are refused together; a predictor read in process refuses
- * `before`
+ * search, so calls on a large context take longer. `before` reads with a context by
+ * key: under `group_by` a query reads the core drawn from the rows before its time and
+ * up to `neighbors` of its key's rows before its time, filled with the rows before its
+ * time nearest them, one context a key and window; under `match` it reads its nearest
+ * rows among its key's rows before its time. A key with no row before a query's time
+ * reads as a key the context does not hold, as `unkeyed` says: the whole context's rows
+ * before its time nearest it, or no prediction. A query no context row comes before, as
+ * one at or before the context's earliest time, has no rows to read, and no model
+ * predicts from none: `empty` says what it gets. `skip`, the default, answers it with
+ * no prediction, its row holding its id and `skipped: no_earlier_rows`, answers every
+ * other query as though it were not asked, and counts it in `context.window.skipped`
+ * and the answer's warnings; `refuse` refuses the whole call (`EmptyContext`, `param:
+ * selection.empty`). `empty` goes with `before` alone. A predictor read in process
+ * refuses `before`
  */
 export interface Selection {
   strategy?: "exact";
@@ -231,6 +249,8 @@ export interface Selection {
   match?: string[];
   before?: "time";
   bucket?: string | number;
+  empty?: "skip" | "refuse";
+  unkeyed?: "nearest" | "skip";
 }
 
 /**
@@ -415,23 +435,30 @@ export type AsOf = string | null;
  * (`selection.group_by`, or `selection.match`), how a key's rows were `read`, as the
  * key's own rows filled to `neighbors` (`rows`) or as each query's nearest rows among
  * them (`nearest`), and how many queries named no key the context holds (`unkeyed`),
- * which read their nearest rows of the whole context instead
+ * which read their nearest rows of the whole context instead, and how many were
+ * answered with no prediction for it (`skipped`), as `selection.unkeyed` says;
+ * `skipped` is left out where none was
  */
 export interface ReadKey {
   columns: string[];
   read: "rows" | "nearest";
   unkeyed?: number;
+  skipped?: number;
 }
 
 /**
- * where each query read only the rows before its own time, `before` and its `bucket`,
- * as the selection gave them, and how many distinct windows the call's queries read,
- * each a context of its own
+ * where each query read only the rows before its own time: `before`, its `bucket` and
+ * `empty`, as the selection gave them (`empty` only where it is `refuse`), how many
+ * distinct windows the call's queries read, each a context of its own (absent where no
+ * query read one), and how many queries no context row came before, which were answered
+ * with no prediction (`skipped`, absent where none was)
  */
 export interface ReadWindow {
   before: "time";
   bucket?: string | number;
+  empty?: "refuse";
   windows?: number;
+  skipped?: number;
 }
 
 /** the rows each query read, `rows` where it read every one */
@@ -499,14 +526,18 @@ export interface Reading {
 /**
  * the query's id under the predictor's id column name when it names one (omitted when
  * it does not); `label` and `probabilities` for classification, `value` for regression,
- * `value` and `quantiles` for forecasts
+ * `value` and `quantiles` for forecasts. A query its selection left nothing to read, no
+ * context row coming before its time (`selection.before`) or none holding its key
+ * (`selection.unkeyed: skip`), has its id and `skipped` in place of a prediction; an
+ * Arrow answer's row for it holds nulls and `skipped`
  */
 export interface Prediction {
   label?: string | number | boolean;
   value?: number;
   probabilities?: Record<string, number>;
   quantiles?: Record<string, number>;
-  [key: string]: string | number | boolean | Record<string, number> | undefined;
+  skipped?: "no_earlier_rows" | "no_key_rows";
+  [key: string]: string | number | boolean | Record<string, number> | "no_earlier_rows" | "no_key_rows" | undefined;
 }
 
 export interface Result {

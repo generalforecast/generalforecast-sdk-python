@@ -213,7 +213,7 @@ read only the rows before its time), with `cells`, `read_cells`, `width` and
 
 `gf.Selection` is the spec's `Selection`, field for field: `core`,
 `neighbors`, `kind`, `recent`, `seed`, `strategy`, `group_by`, `match`, `by`,
-`weights`, `before` and `bucket`. Each field is checked against the spec's
+`weights`, `before`, `bucket`, `empty` and `unkeyed`. Each field is checked against the spec's
 schema for it when the selection is made, so a value the service would
 refuse for its shape is refused before anything is sent. A predictor's spec
 takes one, and so does a single call or a batch, in place of the
@@ -242,6 +242,14 @@ stored = gf.predictors.get("demand").spec.selection
 gf.predictors.predict("demand", queries,
                       selection=dataclasses.replace(stored, before="time"))
 ```
+
+Under `before`, a query no context row comes before is skipped
+(`empty="skip"`, the default) or refuses the call (`empty="refuse"`). A
+query whose key no row holds reads the whole context's nearest rows or is
+skipped, as `unkeyed` says: `nearest` by default under `group_by`, `skip`
+under `match`. A skipped query is not predicted and not billed: its row of
+`out.table` holds its id, nulls and why in the `skipped` column
+(`no_earlier_rows` or `no_key_rows`), and `out.skipped` counts them.
 
 A count is a whole number of rows, or a float from 0 to 1, a share of the
 labeled rows: `1` is one row and `1.0` every row, and a float past 1, such
