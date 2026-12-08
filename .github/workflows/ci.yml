@@ -34,6 +34,10 @@ jobs:
 
   spec:
     runs-on: ubuntu-24.04
+    # GFI_READ_TOKEN lives in the gfi-spec environment, which only main and v* tags can use, so a
+    # workflow on any other branch of this public repo can't read it. Pull requests run without it
+    # and skip the comparison; it runs once the change is on main.
+    environment: ${{ github.event_name != 'pull_request' && 'gfi-spec' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: The pinned spec is gfi's
@@ -42,7 +46,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GFI_READ_TOKEN }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::GFI_READ_TOKEN is not set, so api/openapi.yaml was not compared with gfi's spec"
+            echo "::notice::api/openapi.yaml is compared with gfi's spec on main, not on pull requests: GFI_READ_TOKEN is kept from branches"
             exit 0
           fi
           python3 api/sync.py --check --upstream
