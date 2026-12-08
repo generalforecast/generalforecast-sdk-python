@@ -289,3 +289,29 @@ def test_an_unknown_precision_is_refused_before_the_context_is_sent(fake):
     assert refused.value.param == "precision"
     assert not fake.calls_to("PUT", r".*/snapshots")
     assert not fake.calls_to("POST", r".*/predict")
+
+
+def test_a_task_names_each_member_of_an_ensemble_and_a_blend(fake):
+    # 2026-12-08: the model route read a blend or an ensemble whole, so
+    # `task=` refused every one.
+    context, queries = frame(50), frame(5).drop(columns="y")
+    owner = "general-forecast"
+    tabicl = f"{owner}/tabicl-v2-classifier"
+    for asked, sent in (
+        ("kumo-medium*4", f"{owner}/kumo-tabular-medium-classifier*4"),
+        ("tabicl-v2+kumo-large*2", f"{tabicl}+{owner}/kumo-tabular-large-classifier*2"),
+        (f"{tabicl}+kumo-small", f"{tabicl}+{owner}/kumo-tabular-small-classifier"),
+    ):
+        gf.models.predict(
+            asked, context=context, queries=queries, target="y", task="classification"
+        )
+        assert fake.last_prediction["model"] == sent
+    # One model reads as before.
+    gf.models.predict(
+        "kumo-medium",
+        context=context,
+        queries=queries,
+        target="y",
+        task="classification",
+    )
+    assert fake.last_prediction["model"] == f"{owner}/kumo-tabular-medium-classifier"
