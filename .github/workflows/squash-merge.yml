@@ -1,0 +1,167 @@
+# Synced from generalforecast/.github (.github/workflows/squash-merge.yml) by its sync workflow: edit it there.
+# This repo is public, and a public repo can't call a private repo's workflows, so it keeps a copy.
+# Squash-merges a pull request as gf-merge-bot, with its title and description (assistant footers and
+# credits removed) as the commit message. GitHub's merge box, and its API when given no message, add a
+# Co-authored-by line for each other author or committer on the branch, assistants' bots included; a
+# message given explicitly has none.
+#
+# Each repo's .github/workflows/merge.yml calls this when a pull request is labeled "merge" or a
+# member comments /merge. MERGE_APP_ID + MERGE_APP_PRIVATE_KEY, the org-owned gf-merge-bot GitHub App
+# (contents, pull requests and workflows, read and write), come from the caller's `merge` environment,
+# which only main can use.
+# A merge made with the workflow's own token doesn't start the workflows that run on pushes to main.
+# The caller's own token reads the checks, which the merge token doesn't need to. The caller runs on
+# pull_request_target, so this file comes from this repo's main, never from the pull request.
+name: squash-merge
+
+on:
+  workflow_call:
+    # The App's key is read from the caller's `merge` environment, never passed in: the environment
+    # lets only main use it, so a workflow on any other branch, as one an agent pushed, can't read it.
+    # These stay declared only so callers that still pass them keep working; the environment's
+    # values win over them.
+    secrets:
+      MERGE_APP_ID:
+        required: false
+      MERGE_APP_PRIVATE_KEY:
+        required: false
+
+# Every job names the token scopes it needs.
+permissions: {}
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    # Holds MERGE_APP_ID and MERGE_APP_PRIVATE_KEY, and lets only main deploy to it.
+    environment: merge
+    permissions:
+      # Reading checks: gh pr checks also looks up each check's workflow run.
+      actions: read
+      contents: read
+      checks: read
+      statuses: read
+      pull-requests: read
+    # Every check on the pull request has to finish first, CI included.
+    timeout-minutes: 60
+    concurrency: merge-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+    steps:
+      - id: cleaner
+        uses: generalforecast/generalforecast-sdk-python/.github/actions/clean-pr-body@main
+      - name: Squash-merge with a clean message
+        env:
+          MERGE_APP_ID: ${{ secrets.MERGE_APP_ID }}
+          MERGE_APP_PRIVATE_KEY: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
+          CHECKS_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number || github.event.issue.number }}
+          CLEANER: ${{ steps.cleaner.outputs.script }}
+          # The caller's workflow, whose own runs on the pull request checks_pass leaves out.
+          SELF: ${{ github.workflow }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MERGE_APP_ID" ] || [ -z "$MERGE_APP_PRIVATE_KEY" ]; then
+            echo "::error::Add MERGE_APP_ID and MERGE_APP_PRIVATE_KEY secrets so this workflow can merge."
+            exit 1
+          fi
+          mint_merge_token() {
+            python3 - <<'PY'
+          import base64, json, os, subprocess, tempfile, time, urllib.request
+          def b64(b): return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+          now = int(time.time())
+          hdr = b64(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+          pay = b64(json.dumps({"iat": now - 60, "exp": now + 300, "iss": os.environ["MERGE_APP_ID"]}, separators=(",", ":")).encode())
+          inp = f"{hdr}.{pay}".encode()
+          fd, path = tempfile.mkstemp(prefix="merge-app-", suffix=".pem")
+          try:
+              os.chmod(path, 0o600)
+              with os.fdopen(fd, "w") as f:
+                  f.write(os.environ["MERGE_APP_PRIVATE_KEY"])
+              sig = subprocess.check_output(["openssl", "dgst", "-sha256", "-sign", path], input=inp)
+          finally:
+              os.unlink(path)
+          jwt = f"{hdr}.{pay}.{b64(sig)}"
+          repo = os.environ["REPO"]
+          req_hdrs = {
+              "Authorization": f"Bearer {jwt}",
+              "Accept": "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          with urllib.request.urlopen(urllib.request.Request(f"https://api.github.com/repos/{repo}/installation", headers=req_hdrs)) as r:
+              inst_id = json.loads(r.read())["id"]
+          body = json.dumps({"repositories": [repo.split("/", 1)[1]]}).encode()
+          req = urllib.request.Request(
+              f"https://api.github.com/app/installations/{inst_id}/access_tokens",
+              data=body,
+              headers={**req_hdrs, "Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req) as r:
+              print(json.loads(r.read())["token"], end="")
+          PY
+          }
+          # Whether every check on the pull request's head has passed, required or not: a red or
+          # unfinished CI run never merges, whatever the repo's rulesets require. The merge
+          # workflow's own runs are left out, since this run is one of them and an earlier attempt
+          # that failed is no reason to stop. Checks start a little after a push, so a head with
+          # none yet gets CHECKS_GRACE seconds for them to show up. Waits while any is pending.
+          checks_pass() {
+            local quiet=0
+            while :; do
+              GH_TOKEN=$CHECKS_TOKEN gh pr checks "$PR" -R "$REPO" --json workflow,name,event,bucket,link \
+                >/tmp/checks.json 2>/tmp/checks.err || true
+              if ! jq -e 'type == "array"' /tmp/checks.json >/dev/null 2>&1; then
+                if grep -q "no checks reported" /tmp/checks.err; then
+                  echo '[]' >/tmp/checks.json
+                else
+                  cat /tmp/checks.err
+                  return 1
+                fi
+              fi
+              jq --arg self "$SELF" '[.[] | select(.workflow != $self and .event != "issue_comment")]' \
+                /tmp/checks.json >/tmp/others.json
+              if jq -e 'any(.[]; .bucket == "fail" or .bucket == "cancel")' /tmp/others.json >/dev/null; then
+                jq -r '.[] | select(.bucket == "fail" or .bucket == "cancel") | "\(.workflow) / \(.name): \(.bucket) \(.link)"' /tmp/others.json
+                return 1
+              fi
+              if jq -e 'length > 0 and all(.[]; .bucket == "pass" or .bucket == "skipping")' /tmp/others.json >/dev/null; then
+                return 0
+              fi
+              if jq -e 'length == 0' /tmp/others.json >/dev/null; then
+                [ "$quiet" -ge "${CHECKS_GRACE:-120}" ] && return 0
+                quiet=$((quiet + ${CHECKS_POLL:-20}))
+              fi
+              sleep "${CHECKS_POLL:-20}"
+            done
+          }
+          # Until it merges: note the head, wait until every check on it passes and stop if one fails,
+          # then merge that head and only that head. A push in the meantime goes round again, so a
+          # commit nothing checked never lands. GitHub refuses the merge while a check it requires
+          # hasn't reported yet; that refusal waits and goes round.
+          for _ in $(seq 1 40); do
+            head=$(GH_TOKEN=$CHECKS_TOKEN gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+            if ! checks_pass; then
+              echo "::error::A check on the pull request didn't pass, so it wasn't merged."
+              exit 1
+            fi
+            GH_TOKEN=$CHECKS_TOKEN gh api "repos/$REPO/pulls/$PR" >/tmp/pr.json
+            if [ "$(jq -r .head.sha /tmp/pr.json)" != "$head" ]; then
+              echo "The head moved from ${head:0:12} while its checks ran; checking the new head."
+              continue
+            fi
+            jq -r '.body // ""' /tmp/pr.json | python3 "$CLEANER" >/tmp/body
+            # --admin: main's org ruleset lets only this App update main, so GitHub reports every
+            # pull request as blocked, and gh refuses one it sees blocked without asking GitHub.
+            # Required checks still hold: no ruleset that requires them lets this App bypass it.
+            merge_token=$(mint_merge_token)
+            echo "::add-mask::$merge_token"
+            if GH_TOKEN=$merge_token gh pr merge "$PR" -R "$REPO" --squash --admin               --subject "$(jq -r .title /tmp/pr.json) (#$PR)" --body-file /tmp/body               --match-head-commit "$head" 2>/tmp/refused; then
+              exit 0
+            fi
+            cat /tmp/refused
+            # GitHub sometimes merges and still answers with an error, such as a 502.
+            [ "$(GH_TOKEN=$CHECKS_TOKEN gh api "repos/$REPO/pulls/$PR" --jq .merged)" = true ] && exit 0
+            grep -qE "base branch policy prohibits the merge|status code: 50[234]" /tmp/refused || exit 1
+            sleep 20
+          done
+          echo "::error::GitHub still refuses the merge; see the reason above."
+          exit 1
