@@ -25,5 +25,10 @@ jobs:
       checks: read
       statuses: read
       pull-requests: read
-    # The App's key comes from this repo's `merge` environment, which only main can use.
+    # The App's key comes from this repo's `merge` environment, which only main can use. These
+    # repo-wide names are empty, and stay passed only because without them GitHub hands the called
+    # job empty values even inside the environment.
     uses: ./.github/workflows/squash-merge.yml
+    secrets:
+      MERGE_APP_ID: ${{ secrets.MERGE_APP_ID }}
+      MERGE_APP_PRIVATE_KEY: ${{ secrets.MERGE_APP_PRIVATE_KEY }}
