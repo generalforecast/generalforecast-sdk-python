@@ -203,7 +203,38 @@ why fewer. When a call read fewer rows than it was given, `out.warnings` says
 so and each warning is raised as `gf.ContextWarning`; `gf predictors
 predict` prints them as `warning:` lines. A deploy's `warnings` say the same
 of its revision's calls. `gf.Selection(strategy="exact")` refuses a call
-rather than read fewer rows than the context holds.
+rather than read fewer rows than the context holds. Where a selection read a
+core and neighbors, `out.context` says so too: `core`, `kind`, `neighbors`,
+`key` (the columns queries read their contexts by) and `window` (where each
+read only the rows before its time), with `cells`, `read_cells`, `width` and
+`unread_targets`.
+
+## Selections: which context rows each query reads
+
+`gf.Selection` is the spec's `Selection`, field for field: `core`,
+`neighbors`, `kind`, `recent`, `seed`, `strategy`, `group_by`, `match`, `by`,
+`weights`, `before` and `bucket`. Each field is checked against the spec's
+schema for it when the selection is made, so a value the service would
+refuse for its shape is refused before anything is sent. A predictor's spec
+takes one, and so does a single call or a batch, in place of the
+predictor's own:
+
+```python
+nearby = gf.Selection(core=0.1, neighbors=512, match=["store"], by=["price", "week"],
+                      weights={"price": 2})
+gf.predictors.predict("demand", queries, selection=nearby)
+gf.predictors.predict("demand", queries, selection={"before": "time", "bucket": "7d"})
+gf.predictors.batch("demand", "items.parquet", key="item_id", selection=nearby)
+gf.models.predict("tabicl-v2", context=rows, queries=queries, target="sold",
+                  selection={"core": 1024, "kind": "diverse"})
+```
+
+A call's selection replaces the predictor's whole: a field it leaves out
+takes the service's default, not the predictor's value, and
+`gf.Selection()` reads with every default. In `gf`, `--selection` takes
+`core=0.1,neighbors=512,match=store+dept,weights=price:2` or the same as a
+JSON object, on `predictors predict`, `predictors batch` and `models
+predict`.
 
 Every part of a prediction carries a request id made from the call's. A part
 whose final answer is a 503 or 504 is sent again under its id, which the

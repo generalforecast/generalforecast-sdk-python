@@ -128,6 +128,13 @@ SPEC = (
 )  # fmt: skip
 
 
+CALL_SELECTION = Flag(
+    "selection",
+    "Read the context this way instead of the predictor's selection",
+    SELECTION,
+)
+
+
 def _ask(noun: str, verb: str = "Delete") -> Any:
     return lambda call: f"{verb} {noun} {call.name}?"
 
@@ -435,7 +442,7 @@ COMMANDS_LIST = [
              _views.predictors_revisions, NAME, before=_get("predictors.get"), key="revisions"),
     _command("predictors predict", "Score rows with a predictor", _views.predicted, NAME, flags=(
         Flag("queries", "The rows to score", metavar="F"), ENV,
-        _flag("as-of", "Read a live context as it was then", metavar="T"), PRECISION, OUTPUT)),
+        _flag("as-of", "Read a live context as it was then", metavar="T"), PRECISION, CALL_SELECTION, OUTPUT)),
     _command("predictors promote", "Point an environment at what another serves", _views.promoted, NAME,
              before=_get("predictors.get"), flags=(
                  Flag("from", "The environment to take from (default: staging)", to="from_env", metavar="E"),
@@ -454,7 +461,7 @@ COMMANDS_LIST = [
              NAME, run=batch, reached=_views.batch_job_started, needs=("queries",), flags=(
                  Flag("queries", "The queries: a .parquet, .csv, .arrow or .jsonl file", metavar="F"),
                  _flag("key", "The queries' id column, which keys and orders the results (default: row number)"),
-                 ENV, PRECISION,
+                 ENV, PRECISION, CALL_SELECTION,
                  OUT, *WAIT)),
     _command("predictors batches", "List a predictor's batches, newest first", _views.batches_list, NAME,
              key="batches"),

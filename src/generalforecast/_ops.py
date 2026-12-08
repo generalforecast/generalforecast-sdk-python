@@ -70,6 +70,7 @@ from generalforecast.types import (
     Revision,
     Run,
     RunEvent,
+    Selection,
     Slice,
     Snapshot,
     Source,
@@ -1046,6 +1047,17 @@ def precision_json(precision: str) -> dict[str, str]:
     return {} if precision == "fast" else {"precision": precision}
 
 
+def selection_json(selection: Any) -> dict[str, Any]:
+    """A call's or a batch's `selection`, read in place of the predictor's; none when None.
+
+    A selection given replaces the predictor's whole, so `gf.Selection()`
+    is sent as `{}`, every field the service's default.
+    """
+    if selection is None:
+        return {}
+    return {"selection": Selection.of(selection).to_json()}
+
+
 def setup(values: Mapping[str, Any], *, partial: bool = False) -> dict[str, Any]:
     """An experiment's setup payload from `create`'s or `update`'s arguments.
 
@@ -1745,10 +1757,11 @@ def predictor_predict(
     as_of: Any,
     request_id: str | None = None,
     precision: str = "fast",
+    selection: Any = None,
 ) -> Op:
-    """Scores queries with a predictor, in parts by bytes and rows."""
+    """Scores queries with a predictor, in parts by bytes and rows; `selection` reads its context for this call."""
     name = name_of(predictor, "predictor")
-    payload: dict[str, Any] = precision_json(precision)
+    payload: dict[str, Any] = {**precision_json(precision), **selection_json(selection)}
     if as_of is not None:
         payload["as_of"] = (
             as_of.isoformat() if isinstance(as_of, datetime) else str(as_of)
@@ -1851,11 +1864,12 @@ def predictor_batch(
     timeout: float | None,
     poll: float | None,
     request_id: str | None,
+    selection: Any = None,
 ) -> Op:
     """Starts a batch job of a predictor's queries; with `wait`, until it ends."""
     name = name_of(predictor, "predictor")
     # Refused before anything is sent, the queries' upload included.
-    chosen = precision_json(precision)
+    chosen = {**precision_json(precision), **selection_json(selection)}
     payload: dict[str, Any] = {
         "queries": (yield from _batch_queries(state, queries, key))
     }
@@ -2064,6 +2078,8 @@ def model_predict(
                 hint=_suggest(key, PREDICTOR_FIELDS),
                 param=key,
             )
+    if fields.get("selection") is not None:
+        fields = {**fields, "selection": Selection.of(fields["selection"])}
     if isinstance(context, Context):
         if not context.digest:
             raise InvalidInput(

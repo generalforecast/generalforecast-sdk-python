@@ -222,6 +222,9 @@ class Fake:
     kept: dict[str, tuple[int, Any, dict[str, str]]] = field(default_factory=dict)
     # Fewer context rows than the context holds that each prediction reads, with a warning.
     read_rows: int | None = None
+    # More of the `context` every prediction answers with, and more `warnings`.
+    context_fields: dict[str, Any] = field(default_factory=dict)
+    answer_warnings: list[str] = field(default_factory=list)
     # Batch jobs by id; a batch is planned, runs, and ends as `batch_ends` says
     # after `polls_until_done` reads, its results in parts of `batch_part_rows`.
     jobs: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -1167,33 +1170,72 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
                        for _ in range(rows)]  # fmt: skip
     fake.last_prediction = payload  # type: ignore[attr-defined]
     held = (payload.get("context") or {}).get("snapshot")
+    context = {"source": "snapshot", "name": None, "version": None,
+               "digest": held or digest(str(predictor)), "rows": 26048, "as_of": None,
+               "read": fake.read_rows or 26048, "how": "core" if fake.read_rows else "whole",
+               "why": "whole_limit" if fake.read_rows else None}  # fmt: skip
+    if "selection" in payload:
+        context.update(_selection_read(payload["selection"], rows))
+    context.update(fake.context_fields)
     return ok({
         "model": f"{CATALOG[0]['name']}@{CATALOG[0]['artifact']['digest']}", "task": "classification",
         "predictor": predictor, "revision": 1 if predictor else None,
         "environment": call.query.get("env", "production") if predictor else None,
         "precision": "fast",
-        "context": {"source": "snapshot", "name": None, "version": None,
-                    "digest": held or digest(str(predictor)), "rows": 26048, "as_of": None,
-                    "read": fake.read_rows or 26048, "how": "core" if fake.read_rows else "whole",
-                    "why": "whole_limit" if fake.read_rows else None},
+        "context": context,
         "usage": {"calls": model_calls(rows), "rows": rows, "credits": 0.002 * rows,
                   "usd": 0.000002 * rows, "gpu_seconds": None},
         "timing": {"calls": model_calls(rows), "queued_seconds": 0.1, "cold_start_seconds": 0.0,
                    "compile_seconds": 0.0, "compute_seconds": 0.4},
         "notes": [], "predictions": predictions,
-        "warnings": [(f"mitra-2 read a stratified {fake.read_rows:,} of 26,048 context rows "
-                      f"(its whole-context limit is {fake.read_rows:,} rows)")] if fake.read_rows else [],
+        "warnings": ([(f"mitra-2 read a stratified {fake.read_rows:,} of 26,048 context rows "
+                      f"(its whole-context limit is {fake.read_rows:,} rows)")] if fake.read_rows else [])
+                    + fake.answer_warnings,
     })  # fmt: skip
 
 
+def _selection_read(selection: dict[str, Any], queries: int) -> dict[str, Any]:
+    """What a call's selection read, as gf-server's `context` says it: a core and neighbors, a key, a window."""
+    core = selection.get("core")
+    neighbors = selection.get("neighbors")
+    # A whole number is rows, and a number with a fraction a share of the labeled rows.
+    core_rows = (
+        256 if core is None else core if isinstance(core, int) else int(core * 26048)
+    )
+    neighbor_rows = (
+        768
+        if neighbors is None
+        else neighbors
+        if isinstance(neighbors, int)
+        else int(neighbors * 26048)
+    )
+    read: dict[str, Any] = {
+        "used": "retrieved", "core": core_rows, "neighbors": neighbor_rows,
+        "kind": selection.get("kind", "stratified"), "read": core_rows + neighbor_rows,
+        "how": "retrieved", "why": "selection", "contexts": queries,
+        "cells": 26048 * 14, "read_cells": (core_rows + neighbor_rows) * 14, "width": 14,
+    }  # fmt: skip
+    keyed = selection.get("group_by") or selection.get("match")
+    if keyed:
+        columns = [keyed] if isinstance(keyed, str) else keyed
+        read["key"] = {"columns": columns, "read": "rows" if "group_by" in selection else "nearest",
+                       "unkeyed": 0}  # fmt: skip
+    if "before" in selection:
+        read["window"] = {"before": selection["before"], "windows": queries}
+        if "bucket" in selection:
+            read["window"]["bucket"] = selection["bucket"]
+    return read
+
+
 def predictors_predict(fake: Fake, call: Call, name: str) -> Any:
-    # The environment rides in the query; the payload holds only `as_of` and
-    # `precision`, and gf-server refuses any other field as the engine does.
+    # The environment rides in the query; the payload holds only `as_of`,
+    # `precision` and `selection`, and gf-server refuses any other field as
+    # the engine does.
     assert set(call.query) <= {"env"}, (
         "a predictor call names its environment in the query"
     )
     payload = {} if call.envelope is None else call.envelope["payload"]
-    if not payload.keys() <= {"as_of", "precision"}:
+    if not payload.keys() <= {"as_of", "precision", "selection"}:
         raise Refusal(422, "ValidationError", "unknown fields are not supported")
     return _answer(fake, call, name)
 

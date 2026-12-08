@@ -183,9 +183,29 @@ def _data(text: str) -> list[Any]:
 
 
 def _selection(text: str) -> Any:
-    from generalforecast.types import Selection
+    """`core=0.5,neighbors=200`, with `+` between a list's columns and `C:W` for a weight, or a JSON object.
 
-    return Selection(**_pairs(text, _scalar))
+    `match=store+dept,before=time,bucket=1d` and `weights=age:2+income:0.5`
+    read as the spec's lists and mapping; `{"by": ["age"]}` is the spec's
+    `Selection` as it is.
+    """
+    import json
+
+    from generalforecast.types import SELECTION_SCHEMA, Selection
+
+    if text.lstrip().startswith("{"):
+        return Selection.of(json.loads(text))
+    values: dict[str, Any] = {}
+    for key, item in _pairs(text).items():
+        kind = SELECTION_SCHEMA.get(key, {}).get("type")
+        if kind == "array":
+            values[key] = [part for part in item.split("+") if part]
+        elif kind == "object":
+            pairs = (part.partition(":") for part in item.split("+") if part)
+            values[key] = {k: _scalar(w) if sep else w for k, sep, w in pairs}
+        else:
+            values[key] = _scalar(item)
+    return Selection.of(values)
 
 
 def _expires(text: str) -> str | None:
@@ -230,7 +250,10 @@ BUDGET = Kind(
     "500credits|2h", _budget, "a budget such as 500credits (whole credits) or 2h"
 )
 SELECTION = Kind(
-    "core=X,neighbors=Y", _selection, "a selection such as core=0.5,neighbors=0.5"
+    "core=X,neighbors=Y",
+    _selection,
+    "a selection such as core=0.5,neighbors=0.5, match=store+dept,before=time,bucket=1d, "
+    "weights=age:2 or a JSON object",
 )
 EXPIRES = Kind("90d|never", _expires)
 STDIN = Kind("", _stdin, switch=True)

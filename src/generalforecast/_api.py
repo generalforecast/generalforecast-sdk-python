@@ -487,43 +487,110 @@ _decode_ColumnType: Decoder = _literal(
 
 @dataclass(frozen=True, kw_only=True)
 class Selection(Payload):
-    """The Selection schema.
+    """Which context rows a query reads.
 
-    which context rows a query sees; fractions below 1 are of the model's row cap,
-    integers are rows; `core: null` is the whole table. `seed` draws the core.
-    `strategy: exact`, alone, reads every context row or refuses the call
-    (`CapacityExceeded`, `unit: rows`) where the context is past the rows the model
-    reads whole: never a core or retrieved rows, nor a smaller retry after the device
-    runs out of memory. `group_by` names a column whose value keys each query's
-    context: a query reads the core and up to `neighbors` rows of its key (its latest
-    where the context has times), and queries of one key share one context. A predictor
-    deployed to the hosted platform reads contexts by key; an ad hoc call and gf serve
-    refuse `group_by`
+    `core` is rows every query shares, drawn by `kind` with `seed`; `neighbors` is each
+    query's nearest rows outside the core. Each is a whole number of rows, or a number
+    with a fraction from 0 to 1, such as `0.25`, a share of the context's labeled rows:
+    a predictor's when it deploys, an ad hoc call's own. `1` is one row and `1.0` every
+    row. A predictor whose context comes with each call gives rows. Under `group_by` a
+    share is of the per-query budget instead: 8,192 rows, or the model's whole-context
+    limit where fewer. A count left out takes what the other leaves of that budget;
+    with both left out, a quarter of it is the core and the rest the neighbors. `null`
+    is the same as left out. With neither set and no `group_by`, a context within the
+    model's whole-context limit is read whole, and one past it reads a core and nearest
+    rows by those defaults, or one core every query shares where the model shares one.
+    A query reads at most the model's whole-context limit of a retrieved context's
+    rows: counts past it are refused (`CapacityExceeded`, `unit: rows`), as is a
+    selection that reads no rows. `kind`, `recent` and `seed` shape retrieved rows, so
+    a selection gives them with `core`, `neighbors` or `group_by`. `kind` is
+    `stratified` (in proportion to each class or target bin), `random`, `balanced` (an
+    equal share of each class or bin) or `diverse` (spread over the table by
+    farthest-point sampling). `recent` leans each query's nearest rows to the newest of
+    that many, by default four times `neighbors` where the context has times: a
+    predictor's time column gives its rows theirs; an ad hoc call names no time column,
+    so its rows have none. `strategy: exact`, alone, reads every context row or refuses
+    the call (`CapacityExceeded`, `unit: rows`) where the context is past the rows the
+    model reads whole: never a core or retrieved rows, nor a smaller retry after the
+    device runs out of memory. `group_by` names a column whose value keys each query's
+    context: a query reads the core and up to `neighbors` rows of its key, its latest
+    where the context has times; a key of fewer rows is filled with the rows nearest
+    them outside the key. Queries of one key share one context, the same whatever order
+    they come in. A query whose key holds no rows reads its nearest rows. A predictor
+    deployed to the hosted platform and an ad hoc call read contexts by key; gf serve
+    and a predictor read in process refuse `group_by`. Nearness is squared distance in
+    the context's standardized inputs: `by` names the inputs that count (every input
+    when left out), and `weights` multiplies an input's standardized value, 1 for the
+    rest, so its share of the squared distance scales with the weight squared; a
+    datetime input's parts each count, at its weight, and an input of weight 0 places
+    no row. They shape the nearest rows a query reads, so with no counts, `group_by` or
+    `match` they take effect only past the model's whole-context limit, where the
+    context is read by retrieval. `match` names columns whose values a row must share
+    with the query to be among its nearest rows: each query reads the core and its
+    `neighbors` nearest rows among those, a context per query, never filled from
+    elsewhere; a key of more than 4,096 rows is searched within a seeded sample of
+    4,096, and a query no row matches reads its nearest rows. `match` and `group_by`
+    both key a query's context, so a selection gives one; gf serve and a predictor read
+    in process refuse `match`. `before: time` reads, for each query, only the context
+    rows strictly before its own time, in the predictor's time column: a query without
+    one is refused, a context whose labeled rows include some without a time is
+    refused, naming how many, at deploy and again when a call binds it, as a live
+    context's rows change, and an ad hoc call, which names no time column, refuses
+    `before`. Times compare in UTC: a time with a zone is read as its UTC instant, and
+    one without a zone is read as though it were UTC, so give the context's and the
+    queries' times the same way. `bucket` rounds each query's time down to its bucket's
+    start, so every query of a bucket reads one window, encoded once: a span such as
+    `1d`, `7d`, `12h` or `30min` for a column of dates and times, or a whole number of
+    a numeric column's units. Buckets are counted from time 0, 1970-01-01 at midnight
+    UTC for dates and times: `1d` starts at each UTC midnight, and `7d` or `1w` on a
+    Thursday, the weekday of 1970-01-01. A span is at most about 292,000 years, what
+    times in microseconds hold. Without `core` or `neighbors`, each distinct window is
+    a context read whole and encoded on its own, so a call reads at most 64 of them
+    (`CapacityExceeded`, `unit: items`); a `bucket` its queries share, or a core and
+    neighbors, keeps a call within that. Under `before`, each query's nearest rows are
+    searched on the server that holds the context rather than by the shared search, so
+    calls on a large context take longer. `before` and a context by key (`group_by`,
+    `match`) are refused together; a predictor read in process refuses `before`
     """
 
     strategy: Literal["exact"] | None = None
     core: float | None = None
     neighbors: float | None = None
-    kind: Literal["stratified", "random"] | None = None
+    kind: Literal["stratified", "random", "balanced", "diverse"] | None = None
     recent: int | None = None
     seed: int | None = None
     group_by: str | None = None
+    by: tuple[str, ...] | None = None
+    weights: dict[str, float] | None = None
+    match: tuple[str, ...] | None = None
+    before: Literal["time"] | None = None
+    bucket: str | int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("strategy", "strategy", False, _literal("exact")),
         Field("core", "core", False, _union(_number, _null)),
         Field("neighbors", "neighbors", False, _number),
-        Field("kind", "kind", False, _literal("stratified", "random")),
+        Field(
+            "kind",
+            "kind",
+            False,
+            _literal("stratified", "random", "balanced", "diverse"),
+        ),
         Field("recent", "recent", False, _union(_integer, _null)),
         Field("seed", "seed", False, _integer),
         Field("group_by", "group_by", False, _text),
+        Field("by", "by", False, _items(_text)),
+        Field("weights", "weights", False, _mapping(_number)),
+        Field("match", "match", False, _items(_text)),
+        Field("before", "before", False, _literal("time")),
+        Field(
+            "bucket",
+            "bucket",
+            False,
+            _union(_pattern("^[1-9][0-9]*(s|min|h|d|w)$"), _integer),
+        ),
     )
-    DEFAULTS: ClassVar[dict[str, Any]] = {
-        "core": 0.25,
-        "neighbors": 0.75,
-        "kind": "stratified",
-        "seed": 0,
-    }
+    DEFAULTS: ClassVar[dict[str, Any]] = {"kind": "stratified", "seed": 0}
 
 
 ModelField = ModelId | ModelName
@@ -800,20 +867,29 @@ _decode_AsOfRequest: Decoder = _union(_text, _number)
 class Queries(Payload):
     """The Queries schema.
 
-    a predictor's payload: the queries, `as_of` for a live context, `precision`, and
-    `context` for a predictor whose lock takes its context with each request, which
-    only gf serve serves. The environment is the route's `?env=`.
+    a predictor's payload: the queries, `as_of` for a live context, `precision`,
+    `selection`, and `context` for a predictor whose lock takes its context with each
+    request, which only gf serve serves. `selection` reads the context for this call in
+    place of the predictor's own, by the same rules and within the same limits: a share
+    is of the context's labeled rows, and its columns are the context's. It replaces
+    the predictor's selection whole: a field it leaves out takes its default, not the
+    predictor's value. A hosted revision binds the context once for each selection its
+    calls give, keeping the few most recently used; a request's own context is bound
+    for the call. gf serve and a predictor read in process refuse it. The environment
+    is the route's `?env=`.
     """
 
     queries: tuple[Row, ...]
     as_of: AsOfRequest | None = None
     precision: Precision | None = None
+    selection: Selection | None = None
     context: tuple[Row, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("queries", "queries", True, _items(_decode_Row)),
         Field("as_of", "as_of", False, _decode_AsOfRequest),
         Field("precision", "precision", False, _decode_Precision),
+        Field("selection", "selection", False, _record(Selection)),
         Field("context", "context", False, _items(_decode_Row)),
     )
 
@@ -845,6 +921,48 @@ AsOf = str | None
 _decode_AsOf: Decoder = _union(_pattern("Z$"), _null)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ReadKey(Payload):
+    """The ReadKey schema.
+
+    where queries read their contexts by key: the `columns` whose values key each one
+    (`selection.group_by`, or `selection.match`), how a key's rows were `read`, as the
+    key's own rows filled to `neighbors` (`rows`) or as each query's nearest rows among
+    them (`nearest`), and how many queries named no key the context holds (`unkeyed`),
+    which read their nearest rows of the whole context instead
+    """
+
+    columns: tuple[str, ...]
+    read: Literal["rows", "nearest"]
+    unkeyed: int | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("columns", "columns", True, _items(_text)),
+        Field("read", "read", True, _literal("rows", "nearest")),
+        Field("unkeyed", "unkeyed", False, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReadWindow(Payload):
+    """The ReadWindow schema.
+
+    where each query read only the rows before its own time, `before` and its `bucket`,
+    as the selection gave them, and how many distinct windows the call's queries read,
+    each a context of its own
+    """
+
+    before: Literal["time"]
+    bucket: str | int | None = None
+    windows: int | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("before", "before", True, _literal("time")),
+        Field("bucket", "bucket", False, _union(_text, _integer)),
+        Field("windows", "windows", False, _integer),
+    )
+
+
 ReadRows = int
 _decode_ReadRows: Decoder = _integer
 
@@ -869,7 +987,8 @@ class ContextInfo(Payload):
     a live context's accepted sequence; `digest` is a snapshot's content digest; `rows`
     counts the context's rows; `as_of` is the instant a live context was read as of.
     Each field a source does not have is null. `rows`, `read`, `how` and `why` are the
-    call's `Reading`.
+    call's `Reading`; `core`, `kind`, `neighbors`, `key` and `window` say what its
+    selection read, where it read them.
     """
 
     source: ContextKind
@@ -880,7 +999,13 @@ class ContextInfo(Payload):
     as_of: AsOf
     used: Literal["exact", "retrieved"] | None = None
     core: int | None = None
+    kind: Literal["stratified", "random", "balanced", "diverse"] | None = None
+    neighbors: int | None = None
+    key: ReadKey | None = None
+    window: ReadWindow | None = None
     cells: int | None = None
+    read_cells: int | None = None
+    unread_targets: int | None = None
     read: ReadRows | None = None
     how: ReadHow | None = None
     why: ReadWhy | None = None
@@ -896,7 +1021,18 @@ class ContextInfo(Payload):
         Field("as_of", "as_of", True, _decode_AsOf),
         Field("used", "used", False, _literal("exact", "retrieved")),
         Field("core", "core", False, _union(_integer, _null)),
+        Field(
+            "kind",
+            "kind",
+            False,
+            _union(_literal("stratified", "random", "balanced", "diverse"), _null),
+        ),
+        Field("neighbors", "neighbors", False, _integer),
+        Field("key", "key", False, _record(ReadKey)),
+        Field("window", "window", False, _record(ReadWindow)),
         Field("cells", "cells", False, _integer),
+        Field("read_cells", "read_cells", False, _integer),
+        Field("unread_targets", "unread_targets", False, _integer),
         Field("read", "read", False, _decode_ReadRows),
         Field("how", "how", False, _decode_ReadHow),
         Field("why", "why", False, _decode_ReadWhy),
@@ -1148,6 +1284,27 @@ class Extent(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class VariantLimits(Payload):
+    """The VariantLimits schema.
+
+    what a variant of `runs` estimator runs, its `@K` codes times its `*N` estimators
+    times a fine-tune's bags, reads whole and holds in a call, up to the next entry's
+    runs. Past `whole` its stored context reads a stratified core of `whole` rows, and
+    the answer's reading says so
+    """
+
+    runs: int
+    whole: Extent
+    inline: Extent
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("runs", "runs", True, _integer),
+        Field("whole", "whole", True, _record(Extent)),
+        Field("inline", "inline", True, _record(Extent)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class TransportLimits(Payload):
     """What one request carries."""
 
@@ -1177,10 +1334,18 @@ class Limits(Payload):
     Past `whole` a stored context is read by `beyond`, a shared stratified core or
     retrieved rows per query, and is never refused; an exact selection refuses it
     instead. `steps` is the rows one step of the encode maps at each grid width, widest
-    last. `transport` is what one request carries. A forecaster has `accept` and
-    `transport` alone. A call or upload past any of it is refused with
-    `CapacityExceeded`, the limit, what was sent, what they count and what to do
-    instead
+    last. `variants` is what a variant of more estimator runs reads whole and holds in
+    a call instead: each `@K` code and `*N` estimator caches every context row once
+    more, so `*4` holds a quarter of the rows. `most_runs` is the most runs a variant
+    of a model whose step holds its whole context at once may have: each run peaks that
+    step once more, and a variant of more is refused with `UnsupportedVariant`.
+    Precision changes none of these memory bounds: the pool caches contexts in float16
+    at `fast`, `exact` and `fast_half` alike. A model whose encode rate is estimated
+    also holds a call's own context to what encodes within half of a call's time at
+    `fast`; `exact` encodes slower. `transport` is what one request carries. A
+    forecaster has `accept` and `transport` alone. A call or upload past any of it is
+    refused with `CapacityExceeded`, the limit, what was sent, what they count and what
+    to do instead
     """
 
     context_rows: int
@@ -1192,6 +1357,8 @@ class Limits(Payload):
     whole: Extent | None = None
     inline: Extent | None = None
     beyond: Literal["retrieval"] | None = None
+    variants: tuple[VariantLimits, ...] | None = None
+    most_runs: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("context_rows", "context_rows", True, _integer),
@@ -1202,6 +1369,8 @@ class Limits(Payload):
         Field("whole", "whole", False, _record(Extent)),
         Field("inline", "inline", False, _record(Extent)),
         Field("beyond", "beyond", False, _literal("retrieval")),
+        Field("variants", "variants", False, _items(_record(VariantLimits))),
+        Field("most_runs", "most_runs", False, _integer),
         Field("transport", "transport", True, _record(TransportLimits)),
     )
 
@@ -7999,13 +8168,18 @@ class BatchCreate(Payload):
 
     `key` is its column of query ids, unique and never empty, which each row of the
     results carries; left out, each query's row number, as `row`. `env` is the
-    environment whose revision scores it.
+    environment whose revision scores it. `selection` reads the context for every chunk
+    in place of the predictor's own, as `predict`'s does, replacing it whole. It is
+    resolved against the revision's context when the batch is created, so counts past
+    what the model reads or a column the context lacks are refused before any chunk
+    runs.
     """
 
     queries: BatchSnapshotQueries | BatchContextQueries
     key: str | None = None
     env: Name | None = None
     precision: Precision | None = None
+    selection: Selection | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field(
@@ -8017,6 +8191,7 @@ class BatchCreate(Payload):
         Field("key", "key", False, _text),
         Field("env", "env", False, _decode_Name),
         Field("precision", "precision", False, _decode_Precision),
+        Field("selection", "selection", False, _record(Selection)),
     )
 
 
@@ -8803,6 +8978,7 @@ class RequestSummary(Payload):
     latency_seconds: float | None
     turned_away: int
     seconds: float | None
+    message: str | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("request_id", "request_id", True, _text),
@@ -8812,6 +8988,7 @@ class RequestSummary(Payload):
         Field("received", "received", True, _number),
         Field("status", "status", True, _literal("answering", "answered", "failed")),
         Field("code", "code", True, _union(_text, _null)),
+        Field("message", "message", False, _union(_text, _null)),
         Field("rows", "rows", True, _union(_integer, _null)),
         Field("start", "start", True, _union(_text, _null)),
         Field("context_encode", "context_encode", True, _union(_text, _null)),
@@ -8896,6 +9073,7 @@ class RequestTelemetry(Payload):
     stages: tuple[TelemetrySpan, ...]
     events: tuple[TelemetryEvent, ...]
     rows_back: tuple[RowBack, ...] | None
+    message: str | None = None
     progress: PredictionProgress | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
@@ -8908,6 +9086,7 @@ class RequestTelemetry(Payload):
         Field("received", "received", True, _number),
         Field("status", "status", True, _literal("answering", "answered", "failed")),
         Field("code", "code", True, _union(_text, _null)),
+        Field("message", "message", False, _union(_text, _null)),
         Field("rows", "rows", True, _union(_integer, _null)),
         Field("rows_done", "rows_done", True, _integer),
         Field("start", "start", True, _union(_text, _null)),
@@ -9115,6 +9294,8 @@ class EstimateQuery(Payload):
     precision: Precision | None = None
     shared: bool | None = None
     keys: int | None = None
+    selection: Selection | None = None
+    windows: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
@@ -9126,6 +9307,8 @@ class EstimateQuery(Payload):
         Field("precision", "precision", False, _decode_Precision),
         Field("shared", "shared", False, _boolean),
         Field("keys", "keys", False, _integer),
+        Field("selection", "selection", False, _record(Selection)),
+        Field("windows", "windows", False, _integer),
     )
 
 

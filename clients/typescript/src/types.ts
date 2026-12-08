@@ -155,24 +155,82 @@ export interface Inputs {
 export type ColumnType = "number" | "category" | "text" | "boolean" | "date" | "timestamp";
 
 /**
- * which context rows a query sees; fractions below 1 are of the model's row cap,
- * integers are rows; `core: null` is the whole table. `seed` draws the core. `strategy:
- * exact`, alone, reads every context row or refuses the call (`CapacityExceeded`,
- * `unit: rows`) where the context is past the rows the model reads whole: never a core
- * or retrieved rows, nor a smaller retry after the device runs out of memory.
- * `group_by` names a column whose value keys each query's context: a query reads the
- * core and up to `neighbors` rows of its key (its latest where the context has times),
- * and queries of one key share one context. A predictor deployed to the hosted platform
- * reads contexts by key; an ad hoc call and gf serve refuse `group_by`
+ * which context rows a query reads. `core` is rows every query shares, drawn by `kind`
+ * with `seed`; `neighbors` is each query's nearest rows outside the core. Each is a
+ * whole number of rows, or a number with a fraction from 0 to 1, such as `0.25`, a
+ * share of the context's labeled rows: a predictor's when it deploys, an ad hoc call's
+ * own. `1` is one row and `1.0` every row. A predictor whose context comes with each
+ * call gives rows. Under `group_by` a share is of the per-query budget instead: 8,192
+ * rows, or the model's whole-context limit where fewer. A count left out takes what the
+ * other leaves of that budget; with both left out, a quarter of it is the core and the
+ * rest the neighbors. `null` is the same as left out. With neither set and no
+ * `group_by`, a context within the model's whole-context limit is read whole, and one
+ * past it reads a core and nearest rows by those defaults, or one core every query
+ * shares where the model shares one. A query reads at most the model's whole-context
+ * limit of a retrieved context's rows: counts past it are refused (`CapacityExceeded`,
+ * `unit: rows`), as is a selection that reads no rows. `kind`, `recent` and `seed`
+ * shape retrieved rows, so a selection gives them with `core`, `neighbors` or
+ * `group_by`. `kind` is `stratified` (in proportion to each class or target bin),
+ * `random`, `balanced` (an equal share of each class or bin) or `diverse` (spread over
+ * the table by farthest-point sampling). `recent` leans each query's nearest rows to
+ * the newest of that many, by default four times `neighbors` where the context has
+ * times: a predictor's time column gives its rows theirs; an ad hoc call names no time
+ * column, so its rows have none. `strategy: exact`, alone, reads every context row or
+ * refuses the call (`CapacityExceeded`, `unit: rows`) where the context is past the
+ * rows the model reads whole: never a core or retrieved rows, nor a smaller retry after
+ * the device runs out of memory. `group_by` names a column whose value keys each
+ * query's context: a query reads the core and up to `neighbors` rows of its key, its
+ * latest where the context has times; a key of fewer rows is filled with the rows
+ * nearest them outside the key. Queries of one key share one context, the same whatever
+ * order they come in. A query whose key holds no rows reads its nearest rows. A
+ * predictor deployed to the hosted platform and an ad hoc call read contexts by key; gf
+ * serve and a predictor read in process refuse `group_by`. Nearness is squared distance
+ * in the context's standardized inputs: `by` names the inputs that count (every input
+ * when left out), and `weights` multiplies an input's standardized value, 1 for the
+ * rest, so its share of the squared distance scales with the weight squared; a datetime
+ * input's parts each count, at its weight, and an input of weight 0 places no row. They
+ * shape the nearest rows a query reads, so with no counts, `group_by` or `match` they
+ * take effect only past the model's whole-context limit, where the context is read by
+ * retrieval. `match` names columns whose values a row must share with the query to be
+ * among its nearest rows: each query reads the core and its `neighbors` nearest rows
+ * among those, a context per query, never filled from elsewhere; a key of more than
+ * 4,096 rows is searched within a seeded sample of 4,096, and a query no row matches
+ * reads its nearest rows. `match` and `group_by` both key a query's context, so a
+ * selection gives one; gf serve and a predictor read in process refuse `match`.
+ * `before: time` reads, for each query, only the context rows strictly before its own
+ * time, in the predictor's time column: a query without one is refused, a context whose
+ * labeled rows include some without a time is refused, naming how many, at deploy and
+ * again when a call binds it, as a live context's rows change, and an ad hoc call,
+ * which names no time column, refuses `before`. Times compare in UTC: a time with a
+ * zone is read as its UTC instant, and one without a zone is read as though it were
+ * UTC, so give the context's and the queries' times the same way. `bucket` rounds each
+ * query's time down to its bucket's start, so every query of a bucket reads one window,
+ * encoded once: a span such as `1d`, `7d`, `12h` or `30min` for a column of dates and
+ * times, or a whole number of a numeric column's units. Buckets are counted from time
+ * 0, 1970-01-01 at midnight UTC for dates and times: `1d` starts at each UTC midnight,
+ * and `7d` or `1w` on a Thursday, the weekday of 1970-01-01. A span is at most about
+ * 292,000 years, what times in microseconds hold. Without `core` or `neighbors`, each
+ * distinct window is a context read whole and encoded on its own, so a call reads at
+ * most 64 of them (`CapacityExceeded`, `unit: items`); a `bucket` its queries share, or
+ * a core and neighbors, keeps a call within that. Under `before`, each query's nearest
+ * rows are searched on the server that holds the context rather than by the shared
+ * search, so calls on a large context take longer. `before` and a context by key
+ * (`group_by`, `match`) are refused together; a predictor read in process refuses
+ * `before`
  */
 export interface Selection {
   strategy?: "exact";
   core?: number | null;
   neighbors?: number;
-  kind?: "stratified" | "random";
+  kind?: "stratified" | "random" | "balanced" | "diverse";
   recent?: number | null;
   seed?: number;
   group_by?: string;
+  by?: string[];
+  weights?: Record<string, number>;
+  match?: string[];
+  before?: "time";
+  bucket?: string | number;
 }
 
 /**
@@ -188,7 +246,12 @@ export type ModelField = ModelId | ModelName;
  * experimental, priced as `fast` and kept for measuring alone: fast's matrix multiplies
  * with half-precision attention (float16 cuDNN on a GPU). It becomes `fast` or goes
  * once measured. A context is fit and encoded apart at each, so an answer at one never
- * reads what another computed. A result says the precision it ran at.
+ * reads what another computed. A result says the precision it ran at. The hosted
+ * service attends and caches contexts in float16 at `fast` already, so there
+ * `fast_half` answers as `fast` does. `exact` attends in float32 too, over the same
+ * float16 caches, so its limits are fast's. On the hosted service a context's every
+ * call reads it through the same kernels, its first included, so the same call answers
+ * the same, whatever else shares its step.
  */
 export type Precision = "fast" | "exact" | "fast_half";
 
@@ -316,14 +379,22 @@ export interface ManifestRequest extends Envelope {
 export type AsOfRequest = string | number;
 
 /**
- * a predictor's payload: the queries, `as_of` for a live context, `precision`, and
- * `context` for a predictor whose lock takes its context with each request, which only
- * gf serve serves. The environment is the route's `?env=`.
+ * a predictor's payload: the queries, `as_of` for a live context, `precision`,
+ * `selection`, and `context` for a predictor whose lock takes its context with each
+ * request, which only gf serve serves. `selection` reads the context for this call in
+ * place of the predictor's own, by the same rules and within the same limits: a share
+ * is of the context's labeled rows, and its columns are the context's. It replaces the
+ * predictor's selection whole: a field it leaves out takes its default, not the
+ * predictor's value. A hosted revision binds the context once for each selection its
+ * calls give, keeping the few most recently used; a request's own context is bound for
+ * the call. gf serve and a predictor read in process refuse it. The environment is the
+ * route's `?env=`.
  */
 export interface Queries {
   queries: Row[];
   as_of?: AsOfRequest;
   precision?: Precision;
+  selection?: Selection;
   context?: Row[];
 }
 
@@ -338,6 +409,30 @@ export type ContextKind = "snapshot" | "request" | "live";
  * `2026-10-27T08:00:00Z`, or null
  */
 export type AsOf = string | null;
+
+/**
+ * where queries read their contexts by key: the `columns` whose values key each one
+ * (`selection.group_by`, or `selection.match`), how a key's rows were `read`, as the
+ * key's own rows filled to `neighbors` (`rows`) or as each query's nearest rows among
+ * them (`nearest`), and how many queries named no key the context holds (`unkeyed`),
+ * which read their nearest rows of the whole context instead
+ */
+export interface ReadKey {
+  columns: string[];
+  read: "rows" | "nearest";
+  unkeyed?: number;
+}
+
+/**
+ * where each query read only the rows before its own time, `before` and its `bucket`,
+ * as the selection gave them, and how many distinct windows the call's queries read,
+ * each a context of its own
+ */
+export interface ReadWindow {
+  before: "time";
+  bucket?: string | number;
+  windows?: number;
+}
 
 /** the rows each query read, `rows` where it read every one */
 export type ReadRows = number;
@@ -362,7 +457,8 @@ export type ReadWhy = "whole_limit" | "device_fallback" | "selection" | null;
  * live context's accepted sequence; `digest` is a snapshot's content digest; `rows`
  * counts the context's rows; `as_of` is the instant a live context was read as of. Each
  * field a source does not have is null. `rows`, `read`, `how` and `why` are the call's
- * `Reading`.
+ * `Reading`; `core`, `kind`, `neighbors`, `key` and `window` say what its selection
+ * read, where it read them.
  */
 export interface ContextInfo {
   source: ContextKind;
@@ -373,7 +469,13 @@ export interface ContextInfo {
   as_of: AsOf;
   used?: "exact" | "retrieved";
   core?: number | null;
+  kind?: "stratified" | "random" | "balanced" | "diverse" | null;
+  neighbors?: number;
+  key?: ReadKey;
+  window?: ReadWindow;
   cells?: number;
+  read_cells?: number;
+  unread_targets?: number;
   read?: ReadRows;
   how?: ReadHow;
   why?: ReadWhy;
@@ -491,6 +593,18 @@ export interface Extent {
   cells: number;
 }
 
+/**
+ * what a variant of `runs` estimator runs, its `@K` codes times its `*N` estimators
+ * times a fine-tune's bags, reads whole and holds in a call, up to the next entry's
+ * runs. Past `whole` its stored context reads a stratified core of `whole` rows, and
+ * the answer's reading says so
+ */
+export interface VariantLimits {
+  runs: number;
+  whole: Extent;
+  inline: Extent;
+}
+
 /** what one request carries */
 export interface TransportLimits {
   bytes: number;
@@ -508,7 +622,15 @@ export interface TransportLimits {
  * `context_rows`); `inline` what a call's own context holds, encoded in the call. Past
  * `whole` a stored context is read by `beyond`, a shared stratified core or retrieved
  * rows per query, and is never refused; an exact selection refuses it instead. `steps`
- * is the rows one step of the encode maps at each grid width, widest last. `transport`
+ * is the rows one step of the encode maps at each grid width, widest last. `variants`
+ * is what a variant of more estimator runs reads whole and holds in a call instead:
+ * each `@K` code and `*N` estimator caches every context row once more, so `*4` holds a
+ * quarter of the rows. `most_runs` is the most runs a variant of a model whose step
+ * holds its whole context at once may have: each run peaks that step once more, and a
+ * variant of more is refused with `UnsupportedVariant`. Precision changes none of these
+ * memory bounds: the pool caches contexts in float16 at `fast`, `exact` and `fast_half`
+ * alike. A model whose encode rate is estimated also holds a call's own context to what
+ * encodes within half of a call's time at `fast`; `exact` encodes slower. `transport`
  * is what one request carries. A forecaster has `accept` and `transport` alone. A call
  * or upload past any of it is refused with `CapacityExceeded`, the limit, what was
  * sent, what they count and what to do instead
@@ -522,6 +644,8 @@ export interface Limits {
   whole?: Extent;
   inline?: Extent;
   beyond?: "retrieval";
+  variants?: VariantLimits[];
+  most_runs?: number;
   transport: TransportLimits;
 }
 
@@ -3103,13 +3227,17 @@ export interface BatchContextQueries {
  * `queries` is the table of queries, as `predict` takes them, one a row. `key` is its
  * column of query ids, unique and never empty, which each row of the results carries;
  * left out, each query's row number, as `row`. `env` is the environment whose revision
- * scores it.
+ * scores it. `selection` reads the context for every chunk in place of the predictor's
+ * own, as `predict`'s does, replacing it whole. It is resolved against the revision's
+ * context when the batch is created, so counts past what the model reads or a column
+ * the context lacks are refused before any chunk runs.
  */
 export interface BatchCreate {
   queries: BatchSnapshotQueries | BatchContextQueries;
   key?: string;
   env?: Name;
   precision?: Precision;
+  selection?: Selection;
 }
 
 export interface BatchCreateRequest extends Envelope {
@@ -3448,6 +3576,7 @@ export interface RequestSummary {
   received: number;
   status: "answering" | "answered" | "failed";
   code: string | null;
+  message?: string | null;
   rows: number | null;
   start: string | null;
   context_encode: string | null;
@@ -3490,6 +3619,7 @@ export interface RequestTelemetry {
   received: number;
   status: "answering" | "answered" | "failed";
   code: string | null;
+  message?: string | null;
   rows: number | null;
   rows_done: number;
   start: string | null;
@@ -3594,6 +3724,8 @@ export interface EstimateQuery {
   precision?: Precision;
   shared?: boolean;
   keys?: number;
+  selection?: Selection;
+  windows?: number;
 }
 
 export interface FineTuneEstimateQuery {
