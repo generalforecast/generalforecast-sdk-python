@@ -1719,30 +1719,62 @@ def _scored(
 ) -> Op:
     """Sends the queries in parts; the progress line says `Predicting N rows {what}`.
 
-    A part that fails after its retries raises with the parts answered
-    before it as the error's `partial`; the same call sent again with the
-    error's `request_id` is answered from them.
+    A part whose queries' contexts the GPU cannot hold at once is sent
+    again as parts of the queries its refusal says fit a call
+    (`queries_that_fit`), and so is every part after it, as a batch splits
+    its chunks. A part that fails after its retries raises with the parts
+    answered before it as the error's `partial`; the same call sent again
+    with the error's `request_id` is answered from them.
     """
     call = call_id(request_id)
     rows = _data.table(queries, what="queries")
     parts = _data.split(rows, series=series)
     label = f"Predicting {rows.num_rows:,} rows {what}"
     answers: list[Predictions] = []
-    for index, part in enumerate(parts):
-        shown = (
-            label if len(parts) == 1 else f"{label}  part {index + 1} of {len(parts)}"
-        )
+    fit: int | None = None
+    index = 0
+    while parts:
+        part = parts.pop(0)
+        if fit is not None and part.num_rows > fit:
+            parts[:0] = _data.split(part, max_rows=fit, series=series)
+            continue
+        total = index + 1 + len(parts)
+        shown = label if total == 1 else f"{label}  part {index + 1} of {total}"
         yield Say(shown, log=label)
         sent = request(part)
         sent = replace(sent, request_id=_part_id(call, index, sent))
         try:
             reply = yield from _answered(sent, shown, label)
         except Error as error:
-            raise _unanswered(error, call, answers, len(parts)) from None
+            fits = queries_that_fit(error)
+            if fits is not None and fits < part.num_rows:
+                fit = fits
+                parts.insert(0, part)
+                continue
+            raise _unanswered(error, call, answers, total) from None
         answers.append(predictions_of(reply))
+        index += 1
     found = combined(answers)
     warn(found.warnings)
     return found
+
+
+def queries_that_fit(error: Error) -> int | None:
+    """Of a refusal of a call whose queries' contexts the GPU cannot hold at once, how many of them a call may send; None for any other error.
+
+    The service says it as `context_too_large` whose `limit` counts the
+    query `rows` (`param: queries`) a call may send; a `limit` of 0, where
+    not even one query's context fits, no split mends.
+    """
+    if (
+        error.reason != "context_too_large"
+        or error.param != "queries"
+        or error.unit != "rows"
+        or not isinstance(error.limit, int)
+        or error.limit <= 0
+    ):
+        return None
+    return error.limit
 
 
 def _unanswered(

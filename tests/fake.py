@@ -239,6 +239,9 @@ class Fake:
     # 504 fault, as a pool that stopped answering does.
     predictions_before_faults: int | None = None
     answered: int = 0
+    # The most queries a prediction part may send before the GPU cannot
+    # hold their contexts at once, which gf-server refuses saying so.
+    queries_that_fit: int | None = None
     # False answers `available: false` to `sources.list`, as a plane that connects no sources.
     sources_available: bool = True
     # The sizes `auth.status` says the service takes data in, which it refuses past.
@@ -1142,6 +1145,22 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
             "Unavailable",
             "hosted inference did not answer in time",
             reason="timeout",
+        )
+    fit = fake.queries_that_fit
+    if fit is not None and call.table.num_rows > fit:
+        queries = call.table.num_rows
+        raise Refusal(
+            422,
+            "ValidationError",
+            f"this call's {queries:,} queries read {queries:,} contexts of their own, "
+            f"of up to 1,536 rows each, which take 30.0 GiB of the GPU's context "
+            f"pool at once, and it holds 23.4 GiB; send at most {fit:,} queries a "
+            "call, or a selection that reads fewer rows per query",
+            reason="context_too_large",
+            param="queries",
+            limit=fit,
+            actual=queries,
+            unit="rows",
         )
     fake.answered += 1
     if fake.accept_predictions > 0:
