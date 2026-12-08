@@ -157,6 +157,39 @@ def test_a_failed_part_keeps_the_answered_ones_and_a_resend_reuses_them(
     assert adult.answered - answered == parts - 2
 
 
+def test_a_part_whose_contexts_the_gpu_cannot_hold_is_sent_again_in_parts_that_fit(
+    adult, monkeypatch
+):
+    # 1,000 queries of 1,536-row contexts, of which a call holds 780: the
+    # refused part goes again in parts of at most 780, and so does every
+    # part after it, without a refusal of its own.
+    monkeypatch.setattr(_data, "QUERY_PART_ROWS", 1_000)
+    adult.queries_that_fit = 780
+    rows = queries(2_000)
+    out = gf.predictors.predict("adult-income", rows, request_id="fit-1")
+    posts = adult.calls_to("POST", r".*/predictors/adult-income/predict")
+    assert [c.table.num_rows for c in posts] == [1_000, 780, 220, 780, 220]
+    assert out.rows == 2_000
+    # The parts answered hold every query once, in order.
+    sent = [i for c in posts[1:] for i in c.table.column("id").to_pylist()]
+    assert sent == list(range(2_000))
+    # Every part answered has an id of its own.
+    answered = [c.headers["x-gf-request-id"] for c in posts[1:]]
+    assert len(set(answered)) == 4
+    # The same call again is answered from the parts already answered.
+    before = adult.answered
+    again = gf.predictors.predict("adult-income", rows, request_id="fit-1")
+    assert again.rows == 2_000 and adult.answered == before
+
+
+def test_a_part_of_which_not_one_querys_context_fits_raises(adult):
+    adult.queries_that_fit = 0
+    with pytest.raises(gf.InvalidInput) as error:
+        gf.predictors.predict("adult-income", queries(3))
+    assert error.value.reason == "context_too_large"
+    assert error.value.limit == 0 and error.value.actual == 3
+
+
 def test_query_parts_stay_under_the_query_rows_a_call_takes(adult):
     out = gf.predictors.predict("adult-income", pd.DataFrame({"age": [1] * 100_001}))
     posts = adult.calls_to("POST", r".*/predictors/adult-income/predict")
