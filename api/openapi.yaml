@@ -67,7 +67,11 @@ paths:
         request. `target`, `inputs`, `model` and `task` are refused with
         `param` naming the field and the message `declared by the
         predictor`, and any other field the payload does not take with
-        `param` naming it and a `hint` listing the ones it takes.
+        `param` naming it and a `hint` listing the ones it takes. A
+        predictor, or an environment of it, that is not there is refused
+        with `NotFound` naming it: an environment's refusal lists the ones
+        the predictor has. A request id is answered again as the ad hoc
+        route's is.
       parameters:
         - $ref: "#/components/parameters/project"
         - $ref: "#/components/parameters/predictor"
@@ -247,10 +251,18 @@ paths:
         it and by retrieval past that, as the result's `context.used` says.
 
         The rows bind as a request context's do, so text and category
-        inputs are read as the model reads them in process. No row, query,
-        series or input count is refused, and a context past what the model
-        was trained on carries a note. Every limit error carries `limit`
+        inputs are read as the model reads them in process. A call is
+        refused only past the model's `limits`: a call's own context past
+        `inline` (in rows or in cells), more inputs than `inputs`, more
+        queries than `transport.query_rows`, and a forecast's covariates
+        past the policy's; a context past what the model was trained on
+        carries a note and is not refused. Every limit error carries `limit`
         and `actual` and names the model in `message`.
+        A context past `inline` sent as rows is told to upload it
+        (`upload_route`); one named as a stored snapshot, or read with
+        `strategy: exact`, is told what the model's limits take instead: a
+        predictor on it, which reads a core or retrieved rows, or reads every
+        row exactly up to `whole`; a selection; or another model.
 
         A request body, JSON or Arrow, is at most 32 MiB (`arrow_bytes` in
         a model's `limits`), Cloud Run's request limit. Within it, a
@@ -259,8 +271,33 @@ paths:
         its digest, as `{"snapshot": "<digest>"}` would be. A larger
         context is uploaded in resumable chunks (`POST
         /v1/projects/{project}/contexts`) and named by its version's digest,
-        or deployed as a predictor's; a body past 32 MiB is refused with
-        `upload_route` saying where.
+        or deployed as a predictor's. A body past 32 MiB never reaches the
+        hosted plane: Cloud Run answers it `413` with a page of its own, not
+        an error object, so a client sends a table that large as an upload
+        before it sends the call, as the SDK does.
+
+        The same request id and body sent again within the hour a
+        prediction is kept is answered with the first answer, run and
+        billed once, whether the first was answered at once or accepted,
+        and before anything of it is stored or metered again. One rule
+        keeps both: every final answer the model servers gave, an error
+        included, except one a client sends again (429, 502, 503 or 504,
+        such as a resting context's 503 with its `Retry-After`), for which
+        the request runs again. An error the hosted plane makes itself is
+        never replayed: a refusal before it relays a call, such as a body
+        too large or a project out of credit, or an unexpected failure of
+        its own. A poll of an accepted prediction that ended so still reads
+        its error by the prediction's id; the same request id sent again
+        runs. An answer answered at once is kept off its call's path: up to
+        1 MiB in the plane's database, past it in storage, and at most 512
+        MiB of such answers a project an hour, counted by the plane's
+        process (one writer, so a restart counts afresh). A retry past that
+        bound, or one that comes after the plane's process stopped before
+        the answer was kept, runs again and is billed again. The same
+        request id with another body, a JSON body
+        compared as canonical JSON, is refused with `Conflict` 409 (reason
+        `request_id_reused`), and never answered with the first body's
+        predictions.
       parameters:
         - $ref: "#/components/parameters/project"
         - $ref: "#/components/parameters/prefer"
@@ -3688,10 +3725,10 @@ paths:
                   api_version: gf/v1
                   project: acme
                   request_id: r-1b7c2e9a2b4d6f8031a5c7e9b2d4f6a8
-                  resource: {kind: predictor, name: card-pricing}
+                  resource: {kind: predictor, name: demand}
                   payload:
-                    queries: {snapshot: cards-2026-12}
-                    key: card_id
+                    queries: {snapshot: sales-2026-12}
+                    key: item_id
       responses:
         "202":
           description: the batch, still to be planned; poll its `Location`
@@ -3705,14 +3742,14 @@ paths:
                     api_version: gf/v1
                     project: acme
                     request_id: r-1b7c2e9a2b4d6f8031a5c7e9b2d4f6a8
-                    resource: {kind: predictor, name: card-pricing}
+                    resource: {kind: predictor, name: demand}
                     result:
                       id: batch-5d0c4a1e9b7f3a2c8e6d4b1a
-                      predictor: card-pricing
+                      predictor: demand
                       environment: production
                       state: planning
-                      queries: {snapshot: cards-2026-12, rows: 250000}
-                      key: card_id
+                      queries: {snapshot: sales-2026-12, rows: 250000}
+                      key: item_id
                       precision: fast
                       progress:
                         chunks: {done: 0, running: 0, total: null}
@@ -3789,14 +3826,14 @@ paths:
                     api_version: gf/v1
                     project: acme
                     request_id: r-2c8d3f0b3c5e7a9142b6d8f0c3e5a7b9
-                    resource: {kind: predictor, name: card-pricing}
+                    resource: {kind: predictor, name: demand}
                     result:
                       id: batch-5d0c4a1e9b7f3a2c8e6d4b1a
-                      predictor: card-pricing
+                      predictor: demand
                       environment: production
                       state: done
-                      queries: {snapshot: cards-2026-12, rows: 250000}
-                      key: card_id
+                      queries: {snapshot: sales-2026-12, rows: 250000}
+                      key: item_id
                       precision: fast
                       progress:
                         chunks: {done: 31, running: 0, total: 31}
@@ -3806,7 +3843,7 @@ paths:
                       - {chunk: 12, rows: 8192, attempts: 1, code: Internal, message: "the worker crashed", reason: internal_error}
                       error: null
                       results:
-                      - {part: 0, rows: 250000, bytes: 6815744, url: /v1/projects/acme/predictors/card-pricing/batches/batch-5d0c4a1e9b7f3a2c8e6d4b1a/results/0}
+                      - {part: 0, rows: 250000, bytes: 6815744, url: /v1/projects/acme/predictors/demand/batches/batch-5d0c4a1e9b7f3a2c8e6d4b1a/results/0}
                       created: 1796375640
                       finished: 1796376660
                       expires: 1796981460
@@ -3842,7 +3879,7 @@ paths:
                   api_version: gf/v1
                   project: acme
                   request_id: r-3d9e4a1c4d6f8b0253c7e9a1d4f6b8c0
-                  resource: {kind: predictor, name: card-pricing}
+                  resource: {kind: predictor, name: demand}
                   payload: {}
       responses:
         "200":
@@ -3857,13 +3894,13 @@ paths:
                     api_version: gf/v1
                     project: acme
                     request_id: r-3d9e4a1c4d6f8b0253c7e9a1d4f6b8c0
-                    resource: {kind: predictor, name: card-pricing}
+                    resource: {kind: predictor, name: demand}
                     result:
                       id: batch-5d0c4a1e9b7f3a2c8e6d4b1a
-                      predictor: card-pricing
+                      predictor: demand
                       environment: production
                       state: cancelled
-                      queries: {context: cards, version: 4, rows: 250000}
+                      queries: {context: sales, version: 4, rows: 250000}
                       key: row
                       precision: fast
                       progress:
@@ -4622,7 +4659,10 @@ paths:
                     resource: {kind: model, name: nothing}
                     error:
                       code: NotFound
-                      message: model is not served here
+                      message: model nothing is not served here
+                      class: caller
+                      param: model
+                      hint: "`gf models list` shows the models served here; a `@K` or `*N` variant runs on the model it varies"
 
   /readyz:
     get:
@@ -5724,7 +5764,7 @@ paths:
         is then `ready` or `rejected`.
       parameters:
       - $ref: '#/components/parameters/project'
-      - $ref: '#/components/parameters/batch'
+      - $ref: '#/components/parameters/syntheticBatch'
       responses:
         '200':
           description: ok
@@ -8563,7 +8603,7 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/Name'
-    batch:
+    syntheticBatch:
       name: name
       in: path
       required: true
@@ -8876,6 +8916,7 @@ components:
         HistoryCompacted: {code: ValidationError, status: 422, class: caller, meaning: "the context's history before that time is compacted"}
         InvalidContext: {code: ValidationError, status: 422, class: caller, meaning: "the context cannot be read as the predictor needs"}
         InvalidPredictor: {code: ValidationError, status: 422, class: caller, meaning: "the predictor's spec or lock is invalid"}
+        AmbiguousFrequency: {code: ValidationError, status: 422, class: caller, meaning: "a forecast's times follow no single step"}
         InvalidLock: {code: ValidationError, status: 422, class: caller, meaning: "the lock is invalid"}
         InvalidResult: {code: ValidationError, status: 422, class: caller, meaning: "a result is malformed"}
         InvalidTable: {code: ValidationError, status: 422, class: caller, meaning: "a table is malformed"}
@@ -8934,6 +8975,7 @@ components:
         QueueWaitExceedsDeadline: {code: ModelNotReady, status: 503, class: capacity, meaning: "the work queued ahead would outlast the call"}
         Busy: {code: Unavailable, status: 503, class: capacity, meaning: "the plane is answering as many requests as it may"}
         UpstreamUnavailable: {code: Unavailable, status: 503, class: capacity, meaning: "the control plane could not be reached"}
+        ProgramsUnserved: {code: Unavailable, status: 503, class: capacity, meaning: "the server the call reached cannot serve its model now"}
         ArtifactIntegrityError: {code: Unavailable, status: 503, class: capacity, meaning: "a stored artifact did not verify"}
         ArtifactUnavailable: {code: Unavailable, status: 503, class: capacity, meaning: "artifact storage is down for now"}
         AuditUnavailable: {code: Unavailable, status: 503, class: capacity, meaning: "the audit log is down for now"}
@@ -8957,6 +8999,7 @@ components:
         TransportError: {code: Unavailable, status: 503, class: capacity, meaning: "the service could not be reached"}
         InternalError: {code: Internal, status: 500, class: fault, meaning: "the service failed"}
         InferenceFailed: {code: Internal, status: 500, class: fault, meaning: "a model step failed on the server"}
+        TableQuarantined: {code: Unavailable, status: 503, class: capacity, meaning: "the context failed model steps running on one server process, the service's fault, and that process takes no queries of it until its Retry-After"}
         ConfigurationError: {code: Internal, status: 500, class: fault, meaning: "the service is misconfigured"}
         DependencyMissing: {code: Internal, status: 500, class: fault, meaning: "a package the service needs is not installed"}
         ModelOutputError: {code: Internal, status: 500, class: fault, meaning: "the model answered something malformed"}
@@ -9067,26 +9110,138 @@ components:
     Selection:
       type: object
       description: |
-        which context rows a query sees; fractions below 1 are of the model's
-        row cap, integers are rows; `core: null` is the whole table. `seed`
-        draws the core. `strategy: exact`, alone, reads every context row or
-        refuses the call (`CapacityExceeded`, `unit: rows`) where the context
-        is past the rows the model reads whole: never a core or retrieved
-        rows, nor a smaller retry after the device runs out of memory.
-        `group_by` names a column whose value keys each query's context: a
-        query reads the core and up to `neighbors` rows of its key (its
-        latest where the context has times), and queries of one key share
-        one context. A predictor deployed to the hosted platform reads
-        contexts by key; an ad hoc call and gf serve refuse `group_by`
+        which context rows a query reads. `core` is rows every query shares,
+        drawn by `kind` with `seed`; `neighbors` is each query's nearest rows
+        outside the core. Each is a whole number of rows, or a number with a
+        fraction from 0 to 1, such as `0.25`, a share of the context's labeled
+        rows: a predictor's when it deploys, an ad hoc call's own. `1` is one
+        row and `1.0` every row. A predictor whose context comes with each
+        call gives rows. Under `group_by` a share is of the per-query budget
+        instead: 8,192 rows, or the model's whole-context limit where fewer.
+        A count left out takes what the other leaves of that budget; with
+        both left out, a quarter of it is the core and the rest the
+        neighbors. `null` is the same as left out. With neither set and no
+        `group_by`, a context within the model's whole-context limit is read
+        whole, and one past it reads a core and nearest rows by those
+        defaults, or one core every query shares where the model shares one.
+        A query reads at most the model's whole-context limit of a
+        retrieved context's rows: counts past it are refused
+        (`CapacityExceeded`, `unit: rows`), as is a selection that reads no
+        rows. `kind`, `recent` and `seed` shape retrieved rows, so a
+        selection gives them with `core`, `neighbors` or `group_by`. `kind`
+        is `stratified` (in
+        proportion to each class or target bin), `random`, `balanced` (an
+        equal share of each class or bin) or `diverse` (spread over the table
+        by farthest-point sampling). `recent` leans each query's nearest rows
+        to the newest of that many, by default four times `neighbors` where
+        the context has times: a predictor's time column gives its rows
+        theirs; an ad hoc call names no time column, so its rows have none.
+        `strategy: exact`, alone, reads every context
+        row or refuses the call (`CapacityExceeded`, `unit: rows`) where the
+        context is past the rows the model reads whole: never a core or
+        retrieved rows, nor a smaller retry after the device runs out of
+        memory. `group_by` names a column whose value keys each query's
+        context: a query reads the core and up to `neighbors` rows of its key,
+        its latest where the context has times; a key of fewer rows is filled
+        with the rows nearest them outside the key. Queries of one key share
+        one context, the same whatever order they come in. A query whose key
+        holds no rows reads its nearest rows, unless `unkeyed` is `skip`. A
+        predictor deployed to the
+        hosted platform and an ad hoc call read contexts by key; gf serve and
+        a predictor read in process refuse `group_by`. Nearness is squared
+        distance in the context's standardized inputs: `by` names the inputs
+        that count (every input when left out), and `weights` multiplies an
+        input's standardized value, 1 for the rest, so its share of the
+        squared distance scales with the weight squared; a datetime input's
+        parts each count, at its weight, and an input of weight 0 places no
+        row. They shape the nearest rows a query reads, so with no counts,
+        `group_by` or `match` they take effect only past the model's
+        whole-context limit, where the context is read by retrieval.
+        `match` names columns whose values a row must share with the query
+        to be among its nearest rows: each query reads the core and its
+        `neighbors` nearest rows among those, a context per query, never
+        filled from elsewhere; a key of more than 4,096 rows is searched
+        within a seeded sample of 4,096, and a query no row matches is
+        skipped, unless `unkeyed` is `nearest`. `unkeyed` says what a query
+        reads whose key no context row holds, before its time under
+        `before`: `nearest`, the default under `group_by`, reads the whole
+        context's nearest rows, counted in `context.key.unkeyed` and the
+        answer's warnings; `skip`, the default under `match`, whose rows are
+        its key's alone, answers it with no prediction, its row holding its
+        id and `skipped: no_key_rows`, answers every other query as though
+        it were not asked, and counts it in `context.key.skipped` and the
+        warnings. `unkeyed` goes with `group_by` or `match`. `match` and
+        `group_by` both key a query's context, so a selection gives one;
+        gf serve and a predictor read in process refuse `match`.
+        `before: time` reads, for each query, only the context rows strictly
+        before its own time, in the predictor's time column: a query without
+        one is refused, a context whose labeled rows include some without a
+        time is refused, naming how many, at deploy and again when a call
+        binds it, as a live context's rows change, and an ad hoc call,
+        which names no time column, refuses `before`. Times compare in UTC: a time with a zone is read
+        as its UTC instant, and one without a zone is read as though it
+        were UTC, so give the context's and the queries' times the same way.
+        `bucket` rounds each query's time down to its bucket's start, so
+        every query of a bucket reads one window, encoded once: a span such
+        as `1d`, `7d`, `12h` or `30min` for a column of dates and times, or a
+        whole number of a numeric column's units. Buckets are counted from
+        time 0, 1970-01-01 at midnight UTC for dates and times: `1d` starts
+        at each UTC midnight, and `7d` or `1w` on a Thursday, the weekday of
+        1970-01-01. A span is at most about 292,000 years, what times in
+        microseconds hold. Without `core` or `neighbors`, each distinct
+        window is a context read whole and encoded on its own, so a call
+        reads at most 64 of them (`CapacityExceeded`, `unit: items`); a
+        `bucket` its queries share, or a core and neighbors, keeps a call
+        within that. Under `before`, each query's nearest rows are searched
+        on the server that holds the context rather than by the shared
+        search, so calls on a large context take longer. `before` reads
+        with a context by key: under `group_by` a query reads the core drawn
+        from the rows before its time and up to `neighbors` of its key's
+        rows before its time, filled with the rows before its time nearest
+        them, one context a key and window; under `match` it reads its
+        nearest rows among its key's rows before its time. A key with no row
+        before a query's time reads as a key the context does not hold, as
+        `unkeyed` says: the whole context's rows before its time nearest it,
+        or no prediction. A query no context row
+        comes before, as one at or before the context's earliest time, has
+        no rows to read, and no model predicts from none: `empty` says what
+        it gets. `skip`, the default, answers it with no prediction, its row
+        holding its id and `skipped: no_earlier_rows`, answers every other
+        query as though it were not asked, and counts it in
+        `context.window.skipped` and the answer's warnings; `refuse` refuses
+        the whole call (`EmptyContext`, `param: selection.empty`). `empty`
+        goes with `before` alone. A predictor read in process refuses
+        `before`
       additionalProperties: false
       properties:
         strategy: {type: string, enum: [exact]}
-        core: {type: [number, "null"], default: 0.25}
-        neighbors: {type: number, default: 0.75}
-        kind: {type: string, enum: [stratified, random], default: stratified}
-        recent: {type: [integer, "null"]}
+        core: {type: [number, "null"], minimum: 0}
+        neighbors: {type: number, minimum: 0}
+        kind: {type: string, enum: [stratified, random, balanced, diverse], default: stratified}
+        recent: {type: [integer, "null"], minimum: 0}
         seed: {type: integer, minimum: 0, maximum: 4294967295, default: 0}
         group_by: {type: string, minLength: 1}
+        by:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          uniqueItems: true
+        weights:
+          type: object
+          additionalProperties: {type: number, minimum: 0}
+          minProperties: 1
+        match:
+          type: array
+          items: {type: string, minLength: 1}
+          minItems: 1
+          uniqueItems: true
+        before: {type: string, enum: [time]}
+        bucket:
+          oneOf:
+            - {type: string, pattern: "^[1-9][0-9]*(s|min|h|d|w)$"}
+            - {type: integer, minimum: 1}
+        empty: {type: string, enum: [skip, refuse], default: skip}
+        unkeyed: {type: string, enum: [nearest, skip]}
 
     Manifest:
       type: object
@@ -9137,7 +9292,10 @@ components:
         quantiles:
           type: array
           items: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+          minItems: 1
+          maxItems: 999
           default: [0.1, 0.5, 0.9]
+          description: "the levels a regressor or forecaster answers, each strictly between 0 and 1. The limit is the model's, at most as many levels as it outputs: 999 for a regressor (each k/1000), and a forecaster's own levels, far fewer; `maxItems` is only the most any model in the catalog outputs, so a forecaster refuses a list it allows. A regressor's answer holds at most 9,900,000 quantile cells, its query rows times its levels, so a call past that is refused (`CapacityExceeded`, `unit: cells`, `param: quantiles`): at 999 levels, 9,909 query rows a call"
         outputs:
           type: array
           items: {type: string, enum: [label, value, probabilities, quantiles]}
@@ -9281,6 +9439,13 @@ components:
         each, so an answer at one never reads what another computed. A
         result says the precision it ran at.
 
+        The hosted service attends and caches contexts in float16 at
+        `fast` already, so there `fast_half` answers as `fast` does. `exact`
+        attends in float32 too, over the same float16 caches, so its limits
+        are fast's. On the hosted service a context's every call reads it
+        through the same kernels, its first included, so the same call
+        answers the same, whatever else shares its step.
+
     ManifestRequest:
       allOf:
         - $ref: "#/components/schemas/Envelope"
@@ -9293,9 +9458,17 @@ components:
       type: object
       description: |
         a predictor's payload: the queries, `as_of` for a live context,
-        `precision`, and `context` for a predictor whose lock takes its
-        context with each request, which only gf serve serves. The
-        environment is the route's `?env=`.
+        `precision`, `selection`, and `context` for a predictor whose lock
+        takes its context with each request, which only gf serve serves.
+        `selection` reads the context for this call in place of the
+        predictor's own, by the same rules and within the same limits: a
+        share is of the context's labeled rows, and its columns are the
+        context's. It replaces the predictor's selection whole: a field it
+        leaves out takes its default, not the predictor's value. A hosted
+        revision binds the context once for each selection its calls give,
+        keeping the few most recently used; a request's own context is
+        bound for the call. gf serve and a predictor read in process refuse
+        it. The environment is the route's `?env=`.
       required: [queries]
       additionalProperties: false
       properties:
@@ -9305,6 +9478,7 @@ components:
           minItems: 1
         as_of: {$ref: "#/components/schemas/AsOfRequest"}
         precision: {$ref: "#/components/schemas/Precision"}
+        selection: {$ref: "#/components/schemas/Selection"}
         context:
           type: array
           items: {$ref: "#/components/schemas/Row"}
@@ -9353,7 +9527,8 @@ components:
         `digest` is a snapshot's content digest; `rows` counts the context's
         rows; `as_of` is the instant a live context was read as of. Each
         field a source does not have is null. `rows`, `read`, `how` and
-        `why` are the call's `Reading`.
+        `why` are the call's `Reading`; `core`, `kind`, `neighbors`, `key`
+        and `window` say what its selection read, where it read them.
       required: [source, name, version, digest, rows, as_of]
       additionalProperties: false
       properties:
@@ -9376,7 +9551,20 @@ components:
             `exact` when every row fit beside the queries, `retrieved` when the
             call read a core of `core` rows and each query's neighbors
         core: {type: [integer, "null"], minimum: 0}
-        cells: {type: integer, minimum: 0, description: the rows read times their input columns}
+        kind:
+          description: how the core was drawn, where the call read one
+          oneOf:
+            - {type: string, enum: [stratified, random, balanced, diverse]}
+            - {type: "null"}
+        neighbors:
+          type: integer
+          minimum: 0
+          description: each query's nearest rows beside the core, or its key's, where the call read retrieved rows
+        key: {$ref: "#/components/schemas/ReadKey"}
+        window: {$ref: "#/components/schemas/ReadWindow"}
+        cells: {type: integer, minimum: 0, description: "the context's rows times their input columns, which the hosted plane's large-context line is drawn in"}
+        read_cells: {type: integer, minimum: 0, description: "the rows each query read times their input columns: `cells` where the call read every row"}
+        unread_targets: {type: integer, minimum: 1, description: "a regression's labeled rows left out of its context because their target gives no finite number, as text such as `N/A` or a value that is infinite or past float32's range, at most 5% of them together (past that the context is refused); the answer's `warnings` name each cause and its count; absent where none were"}
         read: {$ref: "#/components/schemas/ReadRows"}
         how: {$ref: "#/components/schemas/ReadHow"}
         why: {$ref: "#/components/schemas/ReadWhy"}
@@ -9405,6 +9593,46 @@ components:
         read: {$ref: "#/components/schemas/ReadRows"}
         how: {$ref: "#/components/schemas/ReadHow"}
         why: {$ref: "#/components/schemas/ReadWhy"}
+
+    ReadKey:
+      type: object
+      description: |
+        where queries read their contexts by key: the `columns` whose values
+        key each one (`selection.group_by`, or `selection.match`), how a
+        key's rows were `read`, as the key's own rows filled to `neighbors`
+        (`rows`) or as each query's nearest rows among them (`nearest`), and
+        how many queries named no key the context holds (`unkeyed`), which
+        read their nearest rows of the whole context instead, and how many
+        were answered with no prediction for it (`skipped`), as
+        `selection.unkeyed` says; `skipped` is left out where none was
+      required: [columns, read]
+      additionalProperties: false
+      properties:
+        columns: {type: array, items: {type: string}}
+        read: {type: string, enum: [rows, nearest]}
+        unkeyed: {type: integer, minimum: 0}
+        skipped: {type: integer, minimum: 1}
+
+    ReadWindow:
+      type: object
+      description: |
+        where each query read only the rows before its own time: `before`,
+        its `bucket` and `empty`, as the selection gave them (`empty` only
+        where it is `refuse`), how many distinct windows the call's queries
+        read, each a context of its own (absent where no query read one),
+        and how many queries no context row came before, which were
+        answered with no prediction (`skipped`, absent where none was)
+      required: [before]
+      additionalProperties: false
+      properties:
+        before: {type: string, enum: [time]}
+        bucket:
+          oneOf:
+            - {type: string}
+            - {type: integer, minimum: 1}
+        empty: {type: string, enum: [refuse]}
+        windows: {type: integer, minimum: 1}
+        skipped: {type: integer, minimum: 1}
 
     ReadRows:
       type: integer
@@ -9435,7 +9663,11 @@ components:
         the query's id under the predictor's id column name when it names
         one (omitted when it does not); `label` and `probabilities` for
         classification, `value` for regression, `value` and `quantiles` for
-        forecasts
+        forecasts. A query its selection left nothing to read, no context
+        row coming before its time (`selection.before`) or none holding its
+        key (`selection.unkeyed: skip`), has its id and `skipped` in place of
+        a prediction; an Arrow answer's row for it holds nulls and
+        `skipped`
       additionalProperties: {type: [string, integer]}
       properties:
         label: {type: [string, integer, boolean]}
@@ -9446,6 +9678,10 @@ components:
         quantiles:
           type: object
           additionalProperties: {type: number}
+        skipped:
+          type: string
+          enum: [no_earlier_rows, no_key_rows]
+          description: why the query has no prediction, `no_earlier_rows` where no context row came before its time, `no_key_rows` where none held its key
 
     Result:
       type: object
@@ -9486,7 +9722,23 @@ components:
             read a stratified 1,024 of 26,048 context rows (its whole-context
             limit is 1,024 rows)"); empty where it read every row, or read
             what its selection declared. A selection of `strategy: exact`
-            refuses the call instead
+            refuses the call instead. Also where a regression's target holds
+            extreme values, as its standard deviation, which the model scales
+            every target by, stands far past the spread of its middle values
+            ("the target `price` holds extreme values, from 0.2 to 1.000e12,
+            ...; 1 row is more than 20 times that spread from the median;
+            remove or cap them, or predict its logarithm"): the answer
+            stands, with most targets squeezed together and predicted
+            coarsely. It counts the rows far out, advises removing them only
+            where they are few and stand apart from the rest, and a logarithm
+            only where no target is negative. Also where a regression's
+            context left out rows whose target gives no finite number
+            (`context.unread_targets`), one warning for each cause, text or
+            a value infinite or past float32's range, with its count. Also
+            where queries read before their time (`selection.before`): how
+            many had no context row before it, so no prediction
+            (`skipped`), and, by key, how many held a key no row before
+            their time has, so read the whole context's nearest rows
 
     ResultReply:
       allOf:
@@ -9575,7 +9827,18 @@ components:
         `beyond`, a shared stratified core or retrieved rows per query, and
         is never refused; an exact selection refuses it instead. `steps` is
         the rows one step of the encode maps at each grid width, widest
-        last. `transport` is what one request carries. A forecaster has
+        last. `variants` is what a variant of more estimator runs reads
+        whole and holds in a call instead: each `@K` code and `*N`
+        estimator caches every context row once more, so `*4` holds a
+        quarter of the rows. `most_runs` is the most runs a variant of a
+        model whose step holds its whole context at once may have: each
+        run peaks that step once more, and a variant of more is refused
+        with `UnsupportedVariant`. Precision changes none of these memory
+        bounds: the pool caches contexts in float16 at `fast`, `exact` and
+        `fast_half` alike. A model whose encode rate is estimated also
+        holds a call's own context to what encodes within half of a call's
+        time at `fast`; `exact` encodes slower.
+        `transport` is what one request carries. A forecaster has
         `accept` and `transport` alone. A call or upload past any of it is
         refused with `CapacityExceeded`, the limit, what was sent, what they
         count and what to do instead
@@ -9595,7 +9858,26 @@ components:
           type: string
           enum: [retrieval]
           description: how a predictor's context past `whole` is read
+        variants:
+          type: array
+          items: {$ref: "#/components/schemas/VariantLimits"}
+        most_runs: {type: integer, minimum: 1}
         transport: {$ref: "#/components/schemas/TransportLimits"}
+
+    VariantLimits:
+      type: object
+      description: |
+        what a variant of `runs` estimator runs, its `@K` codes times its
+        `*N` estimators times a fine-tune's bags, reads whole and holds in
+        a call, up to the next entry's runs. Past `whole` its stored
+        context reads a stratified core of `whole` rows, and the answer's
+        reading says so
+      required: [runs, whole, inline]
+      additionalProperties: false
+      properties:
+        runs: {type: integer, minimum: 2}
+        whole: {$ref: "#/components/schemas/Extent"}
+        inline: {$ref: "#/components/schemas/Extent"}
 
     AcceptLimits:
       type: object
@@ -10910,7 +11192,7 @@ components:
           type: integer
           minimum: 1
           maximum: 10000000
-          description: the steps of a phase between checkpoints
+          description: the steps of a phase between checkpoints, after every chunk when left out
         save_total_limit:
           type: integer
           minimum: 0
@@ -11059,7 +11341,7 @@ components:
           type: integer
           minimum: 1
           maximum: 10000000
-          description: the steps between checkpoints
+          description: the steps between checkpoints, after every chunk when left out
         save_total_limit:
           type: integer
           minimum: 0
@@ -11074,11 +11356,11 @@ components:
       additionalProperties: false
       properties:
         rows:
-          description: an episode's rows, or `auto` for 640 (fewer when the table has fewer)
+          description: an episode's rows, or `auto` for 16,384 (fewer when the table has fewer, or the base reads fewer)
           oneOf:
           - type: integer
             minimum: 16
-            maximum: 16384
+            maximum: 100000
           - type: string
             enum: [auto]
         context_fraction:
@@ -14637,6 +14919,11 @@ components:
         `key` is its column of query ids, unique and never empty, which each
         row of the results carries; left out, each query's row number, as
         `row`. `env` is the environment whose revision scores it.
+        `selection` reads the context for every chunk in place of the
+        predictor's own, as `predict`'s does, replacing it whole. It is
+        resolved against the revision's context when the batch is created,
+        so counts past what the model reads or a column the context lacks
+        are refused before any chunk runs.
       required: [queries]
       additionalProperties: false
       properties:
@@ -14647,6 +14934,7 @@ components:
         key: {type: string, minLength: 1}
         env: {$ref: "#/components/schemas/Name"}
         precision: {$ref: "#/components/schemas/Precision"}
+        selection: {$ref: "#/components/schemas/Selection"}
 
     BatchCreateRequest:
       allOf:
@@ -15176,6 +15464,7 @@ components:
         received: {type: number}
         status: {type: string, enum: [answering, answered, failed]}
         code: {type: [string, "null"]}
+        message: {type: [string, "null"], description: "a failed request's error message, as its caller was told it; null otherwise"}
         rows: {type: [integer, "null"]}
         start: {type: [string, "null"], description: "cold or warm"}
         context_encode: {type: [string, "null"], description: "hit, adopted or encoded: how its context's encode came"}
@@ -15215,6 +15504,7 @@ components:
         received: {type: number}
         status: {type: string, enum: [answering, answered, failed]}
         code: {type: [string, "null"]}
+        message: {type: [string, "null"], description: "a failed request's error message, as its caller was told it; null otherwise"}
         rows: {type: [integer, "null"]}
         rows_done: {type: integer}
         start: {type: [string, "null"], description: "cold or warm"}
@@ -15284,11 +15574,13 @@ components:
         task:
           $ref: "#/components/schemas/Task"
         id: {type: string}
-        time: {type: string}
+        time:
+          type: string
+          description: "the column of each row's time, which `selection.before` and `recent` read; not an input unless `inputs` lists it too"
         inputs:
           type: array
           items: {type: string}
-          description: "the inputs; left out, every column without a role"
+          description: "the inputs; left out, every column without a role. A tabular model's may list the `time` column too, which then also orders the rows and is read as its date parts, as any date input is"
         exclude:
           type: array
           items: {type: string}
@@ -15307,6 +15599,9 @@ components:
         quantiles:
           type: array
           items: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+          minItems: 1
+          maxItems: 999
+          description: "the levels a regressor or forecaster answers, each strictly between 0 and 1. The limit is the model's, at most as many levels as it outputs: 999 for a regressor (each k/1000), and a forecaster's own levels, far fewer; `maxItems` is only the most any model in the catalog outputs, so a forecaster refuses a list it allows. A regressor's answer holds at most 9,900,000 quantile cells, its query rows times its levels, so a call past that is refused (`CapacityExceeded`, `unit: cells`, `param: quantiles`): at 999 levels, 9,909 query rows a call"
         past:
           type: array
           items: {type: string}
@@ -15351,7 +15646,7 @@ components:
           oneOf:
           - type: array
             items: {type: string}
-            description: "the inputs; left out, every column without a role"
+            description: "the inputs; left out, every column without a role. A tabular model's may list the `time` column too"
           - type: "null"
         exclude:
           oneOf:
@@ -15383,6 +15678,8 @@ components:
           oneOf:
           - type: array
             items: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+            minItems: 1
+            maxItems: 999
           - type: "null"
         past:
           oneOf:
@@ -15574,6 +15871,13 @@ components:
           type: integer
           minimum: 1
           description: "how many distinct `selection.group_by` keys the queries name: where each query reads a context of its own, each key's queries share one"
+        selection:
+          $ref: "#/components/schemas/Selection"
+          description: "the selection the call declares: its queries read the core and neighbors it resolves to, each a context of their own where it has neighbors, not the context the model reads by default"
+        windows:
+          type: integer
+          minimum: 1
+          description: "how many distinct windows the queries read before their times (`selection.before`, rounded to its `bucket`): where they share a context, each window is one context, encoded once. Left out under `before`, each query is taken to read a window of its own, at most 64 where the selection gives no `core` or `neighbors`, the most such a call costs"
 
     FineTuneEstimateQuery:
       type: object

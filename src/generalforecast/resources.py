@@ -40,6 +40,7 @@ from generalforecast.types import (
     PredictorInfo,
     Revision,
     RunEvent,
+    Selection,
     Slice,
     Snapshot,
     Source,
@@ -487,6 +488,7 @@ class Predictors(_Sync):
         as_of: datetime | str | None = None,
         request_id: str | None = None,
         precision: Precision = "fast",
+        selection: Selection | Mapping[str, Any] | None = None,
     ) -> Predictions:
         """Scores queries; they go as Arrow, in parts of at most 8 MiB and 100,000 rows.
 
@@ -495,9 +497,17 @@ class Predictors(_Sync):
         as a failed call's error suggests, are answered from the parts the
         service already answered. The result's `warnings`, also raised as
         `gf.ContextWarning`, say where the call read fewer context rows than
-        the predictor holds. `precision` is what the call's matrix
-        multiplies run at: `fast`, or `exact` for float32, priced higher.
-        The predictor's context holds as many rows at either.
+        the predictor holds, and its `context` what it read. `precision` is
+        what the call's matrix multiplies run at: `fast`, or `exact` for
+        float32, priced higher. The predictor's context holds as many rows
+        at either.
+
+        `selection`, a `gf.Selection` or a mapping of its fields, reads the
+        predictor's context for this call in place of its own selection, by
+        the same rules and within the same limits. It replaces the
+        predictor's selection whole: a field it leaves out takes the
+        service's default, not the predictor's value. It is checked before
+        anything is sent.
         """
         return self._run(
             _ops.predictor_predict(
@@ -507,6 +517,7 @@ class Predictors(_Sync):
                 as_of=as_of,
                 request_id=request_id,
                 precision=precision,
+                selection=selection,
             )
         )
 
@@ -582,6 +593,7 @@ class Predictors(_Sync):
         timeout: float | None = None,
         poll: float | None = None,
         request_id: str | None = None,
+        selection: Selection | Mapping[str, Any] | None = None,
     ) -> Batch:
         """Starts a batch job of many queries, scored in chunks behind calls; returns the `Batch`.
 
@@ -595,6 +607,10 @@ class Predictors(_Sync):
         otherwise call `wait()` on it. The same `request_id` again answers
         the batch it started. `precision` is `fast`, or `exact` for float32
         matrix multiplies, priced higher, checked before anything is sent.
+        `selection` reads the predictor's context for every chunk in place
+        of its own selection, as `predict`'s does, replacing it whole; it is
+        checked before anything is sent, and the service resolves it against
+        the revision's context when the batch is created.
         """
         return self._run(
             _ops.predictor_batch(
@@ -608,6 +624,7 @@ class Predictors(_Sync):
                 timeout=timeout,
                 poll=poll,
                 request_id=request_id,
+                selection=selection,
             )
         )
 
@@ -750,6 +767,7 @@ class Models(_Sync):
         task: Task | None = None,
         request_id: str | None = None,
         precision: Precision = "fast",
+        selection: Selection | Mapping[str, Any] | None = None,
         **predictor_fields: Any,
     ) -> Predictions:
         """Scores queries with a model and a context sent once by digest.
@@ -762,8 +780,15 @@ class Models(_Sync):
         `fast`, or `exact` for float32 matrix multiplies, priced higher; the
         context holds as many rows at either.
 
+        `selection`, a `gf.Selection` or a mapping of its fields, says which
+        of the context's rows each query reads; a share is of the call's own
+        context's labeled rows. An ad hoc call names no time column, so it
+        refuses `before`. Other `predictor_fields` (`id`, `inputs`,
+        `exclude`, `types`, `series`, ...) are a predictor spec's.
+
         Raises:
             CapacityExceeded: At once, before any request, for a context past what an upload holds.
+            InvalidInput: At once, for a selection the service would refuse for its shape.
         """
         return self._run(
             _ops.model_predict(
@@ -773,7 +798,7 @@ class Models(_Sync):
                 queries=queries,
                 target=target,
                 task=task,
-                fields=predictor_fields,
+                fields={**predictor_fields, "selection": selection},
                 request_id=request_id,
                 precision=precision,
             )
@@ -1350,6 +1375,7 @@ class AsyncPredictors(_Async):
         as_of: datetime | str | None = None,
         request_id: str | None = None,
         precision: Precision = "fast",
+        selection: Selection | Mapping[str, Any] | None = None,
     ) -> Predictions:
         """See `Predictors.predict`."""
         return await self._run(
@@ -1360,6 +1386,7 @@ class AsyncPredictors(_Async):
                 as_of=as_of,
                 request_id=request_id,
                 precision=precision,
+                selection=selection,
             )
         )
 
@@ -1435,6 +1462,7 @@ class AsyncPredictors(_Async):
         timeout: float | None = None,
         poll: float | None = None,
         request_id: str | None = None,
+        selection: Selection | Mapping[str, Any] | None = None,
     ) -> Batch:
         """See `Predictors.batch`."""
         return await self._run(
@@ -1449,6 +1477,7 @@ class AsyncPredictors(_Async):
                 timeout=timeout,
                 poll=poll,
                 request_id=request_id,
+                selection=selection,
             )
         )
 
@@ -1583,6 +1612,7 @@ class AsyncModels(_Async):
         task: Task | None = None,
         request_id: str | None = None,
         precision: Precision = "fast",
+        selection: Selection | Mapping[str, Any] | None = None,
         **predictor_fields: Any,
     ) -> Predictions:
         """See `Models.predict`."""
@@ -1594,7 +1624,7 @@ class AsyncModels(_Async):
                 queries=queries,
                 target=target,
                 task=task,
-                fields=predictor_fields,
+                fields={**predictor_fields, "selection": selection},
                 request_id=request_id,
                 precision=precision,
             )

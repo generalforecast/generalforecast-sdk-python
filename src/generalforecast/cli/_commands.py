@@ -124,8 +124,17 @@ SPEC = (
     _flag("quantiles", "The quantiles to predict, as 0.1,0.5,0.9", NUMBERS),
     _flag("past", "Covariates known only in the past", NAMES, metavar="C,..."),
     _flag("future", "Covariates known in the future too", NAMES, metavar="C,..."),
-    Flag("selection", "How each query's context is drawn from a large one", SELECTION),
+    Flag("selection", "How each query's context is drawn from a large one; a column named with + or , "
+         "needs the JSON form", SELECTION),
 )  # fmt: skip
+
+
+CALL_SELECTION = Flag(
+    "selection",
+    "Read the context this way instead of the predictor's selection: core=X,neighbors=Y,"
+    "match=A+B,weights=A:2, or a JSON object, which a column named with + or , needs",
+    SELECTION,
+)
 
 
 def _ask(noun: str, verb: str = "Delete") -> Any:
@@ -435,7 +444,7 @@ COMMANDS_LIST = [
              _views.predictors_revisions, NAME, before=_get("predictors.get"), key="revisions"),
     _command("predictors predict", "Score rows with a predictor", _views.predicted, NAME, flags=(
         Flag("queries", "The rows to score", metavar="F"), ENV,
-        _flag("as-of", "Read a live context as it was then", metavar="T"), PRECISION, OUTPUT)),
+        _flag("as-of", "Read a live context as it was then", metavar="T"), PRECISION, CALL_SELECTION, OUTPUT)),
     _command("predictors promote", "Point an environment at what another serves", _views.promoted, NAME,
              before=_get("predictors.get"), flags=(
                  Flag("from", "The environment to take from (default: staging)", to="from_env", metavar="E"),
@@ -454,7 +463,7 @@ COMMANDS_LIST = [
              NAME, run=batch, reached=_views.batch_job_started, needs=("queries",), flags=(
                  Flag("queries", "The queries: a .parquet, .csv, .arrow or .jsonl file", metavar="F"),
                  _flag("key", "The queries' id column, which keys and orders the results (default: row number)"),
-                 ENV, PRECISION,
+                 ENV, PRECISION, CALL_SELECTION,
                  OUT, *WAIT)),
     _command("predictors batches", "List a predictor's batches, newest first", _views.batches_list, NAME,
              key="batches"),

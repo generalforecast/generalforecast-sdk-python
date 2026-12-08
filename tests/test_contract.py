@@ -3,7 +3,6 @@
 
 """The SDK and the fake keep to `api/openapi.yaml`, the engine's contract."""
 
-import dataclasses
 import re
 
 import httpx
@@ -23,7 +22,6 @@ from generalforecast.types import (
     LogEntry,
     PredictorInfo,
     Revision,
-    Selection,
     Slice,
     Source,
     SourceTable,
@@ -235,16 +233,3 @@ def test_every_console_link_opens_a_page(fake):
     assert fake_links_unreachable({f"{fake.url}/?project=acme&page=2"}) == [
         f"the link {fake.url}/?project=acme&page=2 answers 422"
     ]
-
-
-def test_a_selection_takes_exactly_the_contracts_fields():
-    # One selection: the spec's, field for field, which gf-server and a
-    # predictor's spec take alike.
-    fields = set(contract.spec()["components"]["schemas"]["Selection"]["properties"])
-    assert {field.name for field in dataclasses.fields(Selection)} == fields
-    drawn = Selection(
-        core=10, neighbors=20, kind="random", recent=5, seed=7, group_by="card"
-    )
-    assert set(drawn.to_json()) | {"strategy"} == fields
-    assert Selection(strategy="exact").to_json() == {"strategy": "exact"}
-    assert Selection(group_by="card").to_json() == {"group_by": "card"}

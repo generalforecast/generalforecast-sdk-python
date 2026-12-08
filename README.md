@@ -203,7 +203,60 @@ why fewer. When a call read fewer rows than it was given, `out.warnings` says
 so and each warning is raised as `gf.ContextWarning`; `gf predictors
 predict` prints them as `warning:` lines. A deploy's `warnings` say the same
 of its revision's calls. `gf.Selection(strategy="exact")` refuses a call
-rather than read fewer rows than the context holds.
+rather than read fewer rows than the context holds. Where a selection read a
+core and neighbors, `out.context` says so too: `core`, `kind`, `neighbors`,
+`key` (the columns queries read their contexts by) and `window` (where each
+read only the rows before its time), with `cells`, `read_cells`, `width` and
+`unread_targets`.
+
+## Selections: which context rows each query reads
+
+`gf.Selection` is the spec's `Selection`, field for field: `core`,
+`neighbors`, `kind`, `recent`, `seed`, `strategy`, `group_by`, `match`, `by`,
+`weights`, `before`, `bucket`, `empty` and `unkeyed`. Each field is checked against the spec's
+schema for it when the selection is made, so a value the service would
+refuse for its shape is refused before anything is sent. A predictor's spec
+takes one, and so does a single call or a batch, in place of the
+predictor's own:
+
+```python
+nearby = gf.Selection(core=0.1, neighbors=512, match=["store"], by=["price", "week"],
+                      weights={"price": 2})
+gf.predictors.predict("demand", queries, selection=nearby)
+gf.predictors.predict("demand", queries, selection={"before": "time", "bucket": "7d"})
+gf.predictors.batch("demand", "items.parquet", key="item_id", selection=nearby)
+gf.models.predict("tabicl-v2", context=rows, queries=queries, target="sold",
+                  selection={"core": 1024, "kind": "diverse"})
+```
+
+A call's selection replaces the predictor's whole: a field it leaves out
+takes the service's default, not the predictor's value. `selection=None`
+(the default) keeps the predictor's own, and `gf.Selection()`, sent as
+`{}`, reads with every default instead. To change one field of the stored
+selection, replace it in a copy:
+
+```python
+import dataclasses
+
+stored = gf.predictors.get("demand").spec.selection
+gf.predictors.predict("demand", queries,
+                      selection=dataclasses.replace(stored, before="time"))
+```
+
+Under `before`, a query no context row comes before is skipped
+(`empty="skip"`, the default) or refuses the call (`empty="refuse"`). A
+query whose key no row holds reads the whole context's nearest rows or is
+skipped, as `unkeyed` says: `nearest` by default under `group_by`, `skip`
+under `match`. A skipped query is not predicted and not billed: its row of
+`out.table` holds its id, nulls and why in the `skipped` column
+(`no_earlier_rows` or `no_key_rows`), and `out.skipped` counts them.
+
+A count is a whole number of rows, or a float from 0 to 1, a share of the
+labeled rows: `1` is one row and `1.0` every row, and a float past 1, such
+as `len(df) * 0.1`, is refused; pass `int(len(df) * 0.1)`. In `gf`,
+`--selection` takes `core=0.1,neighbors=512,match=store+dept,weights=price:2`
+or the same as a JSON object, which a column whose name holds `+` or `,`
+needs, on `predictors predict`, `predictors batch` and `models predict`.
 
 Every part of a prediction carries a request id made from the call's. A part
 whose final answer is a 503 or 504 is sent again under its id, which the
