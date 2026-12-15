@@ -2101,9 +2101,10 @@ def model_predict(
     else:
         digest, rows = yield from snapshot(state, context)
     # The route takes no task: the service picks a short name's task from the
-    # target column. A task the caller names picks the catalog model instead.
+    # target column. A task the caller names picks the catalog model instead,
+    # each member's of a blend or an ensemble (`tasked`).
     if task:
-        model = (yield from model_get(model, task)).id
+        model = yield from tasked(model, task)
     payload = {
         "model": model,
         "target": target,
@@ -2121,6 +2122,38 @@ def model_predict(
             request_id,
         )
     )
+
+
+# One member of a blend: the name the model route reads, a fine-tune's
+# `@ftN` with it, then the pins and the count of an ensemble, which the
+# route does not read and the member keeps as given.
+_MEMBER = re.compile(
+    r"(?P<name>[^@*+]+(?:@ft[1-9][0-9]*)?)"
+    r"(?P<pins>(?:@sha256:[0-9a-f]{64})?(?:@[0-9]+)?(?:\*[0-9]+)?)"
+)
+
+
+def tasked(model: str, task: str) -> Op:
+    """`model` with each member named as the catalog model for `task`: a blend's members (`a+b`) and an ensemble's (`a*4`) one at a time.
+
+    The model route reads one model's name, so a blend or an ensemble sent
+    to it whole was refused (`kumo-medium*4` as no model's name, a blend of
+    full ids as an escaped `/`), and `models.predict(..., task=...)` failed
+    on every one (2026-12-08). A member of another owner's (`acme/x`) is
+    sent as given: the route takes the catalog's owner alone.
+    """
+    if "+" not in model and "*" not in model:
+        return (yield from model_get(model, task)).id
+    members = []
+    for member in model.split("+"):
+        found = _MEMBER.fullmatch(member)
+        name = found["name"] if found else ""
+        if not found or ("/" in name and not name.startswith("general-forecast/")):
+            members.append(member)
+            continue
+        resolved = (yield from model_get(name, task)).id
+        members.append(resolved + found["pins"])
+    return "+".join(members)
 
 
 def model_of(data: Mapping[str, Any]) -> Model:

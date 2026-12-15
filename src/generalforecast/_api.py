@@ -620,8 +620,18 @@ class Selection(Payload):
     }
 
 
-ModelField = ModelId | ModelName
-_decode_ModelField: Decoder = _union(_decode_ModelId, _decode_ModelName)
+ModelBlend = str
+_decode_ModelBlend: Decoder = _pattern(
+    "^(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?(?:\\+(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?)*$",
+)
+
+
+ModelField = ModelId | ModelName | ModelBlend
+_decode_ModelField: Decoder = _union(
+    _decode_ModelId,
+    _decode_ModelName,
+    _decode_ModelBlend,
+)
 
 
 Precision = Literal["fast", "exact", "fast_half"]

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+The spec is pinned to gfi's main again, blends of models (`ModelBlend`) included.
+
+- `gf.models.predict(model, ..., task=...)` now takes an ensemble (`kumo-medium*4`)
+  and a blend (`tabicl-v2+kumo-large*2`): each member is named as the catalog
+  model for the task, where the call was refused before, an ensemble as no
+  model's name and a blend of full ids as an invalid request target.
+
 ## 0.2.12
 
 The spec is pinned to gfi's main, gfi#973 included, and selections need no
