@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A prediction part whose queries' contexts the GPU cannot hold at once is
+  sent again as parts of the queries the refusal says fit a call (its
+  `limit`, `param: queries`), and so is every part after it, rather than
+  failing the call. With gfi's batch fix, batches split their chunks the
+  same way.
+
 ## 0.2.12
 
 The spec is pinned to gfi's main, gfi#973 included, and selections need no
