@@ -20,7 +20,7 @@ from tests import samples
 
 # Section 2.2 of the surface spec, one row per command.
 SPEC_COMMANDS = """
-login; logout; whoami; deploy
+login; logout; whoami; plan; deploy
 contexts create; contexts upload; contexts refresh; contexts append; contexts label; contexts get;
 contexts list; contexts rows; contexts delete
 experiments create; experiments estimate; experiments run; experiments update; experiments get;
@@ -132,7 +132,10 @@ def test_help_and_version(monkeypatch, env):
             "error: `gf runs create NAME` needs --method",
         ),
         (["runs", "create", "x", "--data", "table:x"], "for --data"),
-        (["runs", "create", "x", "--budget", "2.5credits"], "for --budget"),
+        (["runs", "create", "x", "--budget", "500credits"], "for --budget"),
+        (["runs", "create", "x", "--budget", "2h"], "for --budget"),
+        (["runs", "create", "x", "--budget", "50"], "for --budget"),
+        (["runs", "create", "x", "--budget", "$0"], "for --budget"),
         (
             ["snapshots", "update", "x"],
             "error: `gf snapshots update NAME` needs --tags",
@@ -200,7 +203,7 @@ def test_flags_become_the_sdk_keywords(monkeypatch, fake):
                           "--data", "credit-2026-01,tag:nightly,context:adult,context:adult@1",
                           "--target", "income", "--steps", "300", "--learning-rate", "0.0001",
                           "--episode-rows", "1024", "--holdout", "10%", "--method", "lora:8+adapter",
-                          "--budget", "2h")  # fmt: skip
+                          "--budget", "$2")  # fmt: skip
     assert code == 0, err
     run = fake.calls_to("POST", r".*/runs")[0].payload
     assert run["plan"] == {
@@ -208,7 +211,7 @@ def test_flags_become_the_sdk_keywords(monkeypatch, fake):
         "learning_rate": 0.0001,
         "episode_sampling": {"rows": 1024},
     }
-    assert run["evaluation"] == {"holdout": 0.1} and run["budget"] == {"gpu_hours": 2.0}
+    assert run["evaluation"] == {"holdout": 0.1} and run["budget"] == {"usd": "2"}
     assert run["method"] == {"type": "lora", "rank": 8, "input_adapter": True}
     assert run["data"] == [
         "credit-2026-01",
@@ -255,18 +258,16 @@ def test_snapshots_and_runs_mirror_their_sdk_methods(monkeypatch, fake, tmp_path
     )
     assert code == 2 and "--from takes every setting from its file, not --base" in err
     for budget, sent in (
-        ("500credits", {"credits": 500}),
-        ("1.5h", {"gpu_hours": 1.5}),
+        ("$50", {"usd": "50"}),
+        ("12.50usd", {"usd": "12.5"}),
+        ("$ 7.25", {"usd": "7.25"}),
+        ("3 USD", {"usd": "3"}),
     ):
         code, _, err = gf_cli(monkeypatch, "runs", "create", "a", "--base", "tabicl-v2",
                               "--method", "adapter", "--data", "t", "--steps", "10",
                               "--budget", budget)  # fmt: skip
         assert code == 0, err
-        payload = fake.calls_to("POST", r".*/runs")[-1].payload
-        assert (
-            payload["budget"] == sent
-            and type(payload["budget"].get("credits", 0)) is int
-        )
+        assert fake.calls_to("POST", r".*/runs")[-1].payload["budget"] == sent
 
 
 def test_json_prints_one_object_lists_under_their_noun_and_errors_too(
@@ -440,6 +441,59 @@ def test_whoami_shows_a_key_that_never_expires_without_a_date(monkeypatch, fake)
     fake.trains = False
     out = gf_cli(monkeypatch, "whoami")[1]
     assert re.search(r"Fine-tuning\s+not offered by this service$", out, re.MULTILINE)
+
+
+def test_whoami_shows_the_plan_and_reads_without_it_from_a_service_that_has_none(
+    monkeypatch, fake
+):
+    fake.plan, fake.spent_usd = "starter", 30.0
+    out = gf_cli(monkeypatch, "whoami")[1]
+    assert re.search(r"Plan\s+Starter$", out, re.MULTILINE), out
+    assert re.search(r"This month\s+\$30\.00 of \$30\.00 included$", out, re.MULTILINE)
+    fake.plans = False
+    code, out, err = gf_cli(monkeypatch, "whoami")
+    assert code == 0 and "Plan" not in out and "This month" not in out, err
+    assert re.search(r"Key\s+notebook-maya-mbp$", out, re.MULTILINE)
+
+
+def test_plan_shows_an_enterprise_plan_with_no_cap_and_unlimited_seats(
+    monkeypatch, fake
+):
+    fake.plan = "enterprise"
+    code, out, err = gf_cli(monkeypatch, "plan")
+    assert code == 0
+    assert re.search(r"Plan\s+Enterprise$", out, re.MULTILINE), out
+    assert re.search(r"Available\s+no cap$", out, re.MULTILINE)
+    assert re.search(r"Includes\s+fine-tuning, retrieval, licensed models, audit logs, HIPAA$",
+                     out, re.MULTILINE)  # fmt: skip
+    assert re.search(r"Seats\s+2\s+unlimited$", out, re.MULTILINE)
+    assert err.split() == [
+        "Billing",
+        "https://app.generalforecast.com/#/settings/billing",
+    ]
+    code, out, _ = gf_cli(monkeypatch, "plan", "--json")
+    shown = json.loads(out)
+    assert (
+        code == 0 and shown["plan"] == "enterprise" and shown["available_usd"] is None
+    )
+    assert shown["entitlements"]["limits"]["seats"] is None
+    fake.plans = False
+    code, _, err = gf_cli(monkeypatch, "plan")
+    assert code == 1 and err.startswith("error:"), err
+
+
+def test_a_refusal_a_larger_plan_lifts_says_where_to_upgrade(monkeypatch, fake):
+    fake.plan = "starter"
+    code, _, err = gf_cli(monkeypatch, "runs", "create", "a", "--base", "tabicl-v2",
+                          "--method", "adapter", "--data", "t", "--steps", "10")  # fmt: skip
+    assert code == 1
+    assert err.splitlines()[0] == (
+        "error: the Starter plan does not include fine-tuning; upgrade to Premium to fine-tune "
+        "models"
+    )
+    assert err.splitlines()[-1] == (
+        f"help: upgrade at {fake.url}/#/settings/billing"
+    ), err
 
 
 def test_sources_list_and_tables_print_what_the_service_says_of_them(monkeypatch, fake):

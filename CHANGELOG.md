@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.3.0
+
+The hosted service bills in dollars, and its plans are Starter, Premium and
+Enterprise. Credits (one credit was $0.001) are gone from every result, and
+a run's budget is in dollars.
+
+- Every priced result reads in dollars and the cells it is priced by.
+  `gf.types.Estimate` is `calls`, `rows`, `cells` (`gf.types.Cells`:
+  `fresh`, `cached` and `queries`), `usd` and its parts `fresh_usd`,
+  `cached_usd` and `query_usd`, the `models` priced (`gf.types.PricedModel`)
+  and `warnings`; its repr is `Estimate(calls=6, rows=19539, usd=0.0391)`.
+  `credits` and `large_context` are gone, and so is
+  `gf.types.LargeContext`.
+- `Predictions` drops `credits` and `gpu_seconds` and gains `cells`,
+  `fresh_usd`, `cached_usd` and `query_usd` beside `usd`. A predict's line
+  reads `1 call, 1,230 cells, $0.00056`.
+- An experiment run and each leaderboard entry carry `usd` and `cells`;
+  the fallback that took `usd` from `credits / 1000` is gone. A batch's
+  cost is `usd` and `cells`.
+- A fine-tuning run is priced by its training cells: `cells`,
+  `charged_cells`, `pending_cells`, `voided_cells` and `usd` replace the
+  GPU seconds and `credits`, and `estimate` (`gf.types.FineTuneEstimate`)
+  is what its plan's steps are estimated to cost. `gf runs get` shows both.
+- `gf.runs.create(..., budget=)` takes dollars: `{"usd": "50"}`, `50` or
+  `"$50"`, sent as `{"usd": "50"}`. A budget in credits or GPU hours is
+  refused before anything is sent. `gf runs create --budget` takes `$50` or
+  `50usd`.
+- `gf.plan()` (and `Client.plan()`, `AsyncClient.plan()`) reads `GET
+  /v1/organization/plan` as `gf.types.Plan`: the plan, the month, the
+  included, spent and available dollars, its limits and features, what is
+  used of them and where to upgrade. `gf plan` shows them, and `gf whoami`
+  shows the plan and the month's spend, and still reads from a service
+  that has no plan route.
+- `gf.PlanLimitReached`, a `PaymentRequired`, is a 402
+  `plan_limit_reached`: a counted limit of the plan, which `param` names,
+  with its `limit` and `actual`. `PaymentRequired` also stands for
+  `plan_required` (a feature the plan lacks, named by `param`) and
+  `spend_limit_reached`, which replaces `credits_exhausted`. A 429
+  `concurrency_limit_reached` is a `CapacityExceeded` and, carrying
+  `Retry-After`, is waited out and sent again. `gf` ends each of these
+  with where to upgrade, https://app.generalforecast.com/#/settings/billing.
+
 ## 0.2.12
 
 The spec is pinned to gfi's main, gfi#973 included, and selections need no

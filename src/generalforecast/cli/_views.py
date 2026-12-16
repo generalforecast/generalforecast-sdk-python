@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         LogEntry,
         Model,
         NewKey,
+        Plan,
         Predictions,
         PredictorInfo,
         Resolved,
@@ -106,10 +107,10 @@ def listed(items: Sequence[Any]) -> str:
     return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
 
 
-def usage(credits: float, usd: float, calls: int = 0) -> str:
-    """`2 calls, 0.4 credits ($0.0004)`."""
+def usage(usd: float, cells: Any = None, calls: int = 0) -> str:
+    """`2 calls, 390,790 cells, $0.39`: what calls cost in dollars, and the cells they were priced by."""
     head = f"{plural(calls, 'call')}, " if calls else ""
-    return f"{head}{_render.credits(credits)} ({money(usd)})"
+    return head + _render.cost(usd, cells)
 
 
 def full_model(resolved: Resolved) -> str:
@@ -381,11 +382,11 @@ def run_ended(call: Call, experiment: Experiment) -> None:
 
 
 def experiment_estimate(call: Call, estimate: Any) -> None:
-    """`Estimated 6 calls on 19,539 rows  39.1 credits ($0.039)`, then any warnings."""
+    """`Estimated 6 calls on 19,539 rows  67,000 cells, $0.039`, then any warnings."""
     call.out.status(
         "Estimated",
         f"{plural(estimate.calls, 'call')} on {plural(estimate.rows, 'row')}  "
-        + usage(estimate.credits, estimate.usd),
+        + usage(estimate.usd, estimate.cells),
     )
     for warning in estimate.warnings:
         call.out.warning(warning)
@@ -652,11 +653,11 @@ def predictors_revisions(call: Call, revisions: list[Revision]) -> None:
 
 
 def predicted(call: Call, result: Predictions) -> None:
-    """`Predicted 1,000 rows in 2.1s  10 calls, 2.0 credits ($0.002)`, then the rows or the file."""
+    """`Predicted 1,000 rows in 2.1s  10 calls, 390,790 cells, $0.39`, then the rows or the file."""
     call.out.status(
         "Predicted",
         f"{plural(result.rows, 'row')} in {duration(call.seconds())}  "
-        + usage(result.credits, result.usd, result.calls),
+        + usage(result.usd, result.cells, result.calls),
     )
     for text in (*result.warnings, *result.notes):
         call.out.warning(text)
@@ -664,10 +665,10 @@ def predicted(call: Call, result: Predictions) -> None:
 
 
 def _batch_line(batch: Batch) -> str:
-    """`batch-5d0c... of card-pricing  74,000 of 250,000 rows, 148 credits ($0.148)`."""
+    """`batch-5d0c... of card-pricing  74,000 of 250,000 rows, 1,036,000 cells, $0.10`."""
     return (
         f"{batch.id} of {batch.predictor}  {count(batch.rows_done)} of "
-        f"{plural(batch.rows, 'row')}, {usage(batch.credits, batch.usd)}"
+        f"{plural(batch.rows, 'row')}, {usage(batch.usd, batch.cells)}"
     )
 
 
@@ -715,7 +716,7 @@ def batches_list(call: Call, batches: list[Batch]) -> None:
     """Id, state, rows answered, cost, created and finished, newest first."""
     rows = [
         [b.id, b.state, f"{count(b.rows_done)} of {count(b.rows)}",
-         usage(b.credits, b.usd), when(b.created), when(b.finished)]
+         money(b.usd), when(b.created), when(b.finished)]
         for b in batches
     ]  # fmt: skip
     header = ["Batch", "State", "Rows", "Cost", "Created", "Finished"]
@@ -1041,9 +1042,12 @@ def run_ended_line(call: Call, run: FineTuneRun) -> None:
             detail = f"val {loss}, {detail}"
     else:
         detail = "nothing beat the base, so nothing was published"
-    call.out.status(
-        verb, f"run {_render.run_name(run)} in {duration(run.seconds)}  {detail}"
+    taken = (
+        (run.finished - run.started).total_seconds()
+        if run.finished and run.started
+        else call.seconds()
     )
+    call.out.status(verb, f"run {_render.run_name(run)} in {duration(taken)}  {detail}")
 
 
 def steps(run: FineTuneRun) -> str:
@@ -1100,10 +1104,104 @@ def runs_get(call: Call, run: FineTuneRun) -> None:
             if published
             else "",
         ),
-        ("Cost", usage(run.credits, run.usd) if run.credits else ""),
+        ("Cost", usage(run.usd, run.cells) if run.usd or run.cells else ""),
+        ("Estimate", estimated(run.estimate) if run.estimate else ""),
         ("Created", when(run.created)),
     ]
     fields(call, rows)
+
+
+def estimated(estimate: Any) -> str:
+    """`$0.26 for 1,000 steps, 13,000,000 cells`: a run's estimate."""
+    return (
+        f"{money(estimate.usd)} for {plural(estimate.steps, 'step')}, "
+        f"{plural(estimate.cells, 'cell')}"
+    )
+
+
+# A plan's limits in the order the console lists them, as people say them.
+LIMITS = {
+    "seats": "Seats",
+    "deployed_predictors": "Deployed predictors",
+    "concurrent_requests": "Concurrent requests",
+    "open_uploads": "Open uploads",
+    "storage_bytes": "Storage",
+    "context_cells": "Context cells",
+    "experiments": "Experiments",
+    "experiment_runs": "Experiment runs",
+    "fine_tuning_runs": "Fine-tuning runs",
+}
+FEATURES = {
+    "training": "fine-tuning",
+    "retrieval": "retrieval",
+    "licensed_models": "licensed models",
+    "audit_logs": "audit logs",
+    "hipaa": "HIPAA",
+}
+
+
+def month(period: str) -> str:
+    """`Dec 2026`, the month a plan's spend is of (`2026-12`)."""
+    try:
+        return datetime.strptime(period + " +0000", "%Y-%m %z").strftime("%b %Y")
+    except ValueError:
+        return period
+
+
+def spent(plan: Plan) -> str:
+    """`$12.50 of $30.00 included`: what the month has used of the plan's included usage."""
+    return f"{money(plan.spent_usd)} of {money(plan.included_usd)} included"
+
+
+def storage(size: int) -> str:
+    """`1.29 GB`, `1 TB`: storage in the decimal units a plan's storage is priced in."""
+    for unit, scale in (("TB", 10**12), ("GB", 10**9), ("MB", 10**6), ("kB", 10**3)):
+        if size >= scale:
+            return f"{size / scale:.3g} {unit}"
+    return f"{size:,} B"
+
+
+def _limit(key: str, value: Any) -> str:
+    if value is None:
+        return "unlimited"
+    return storage(int(value)) if key == "storage_bytes" else count(int(value))
+
+
+def plan_shown(call: Call, plan: Plan) -> None:
+    """The plan, this month's spend, each limit with what is used of it, its features, and where to upgrade."""
+    features = plan.features
+    included = [name for key, name in FEATURES.items() if features.get(key) is True]
+    fields(
+        call,
+        [
+            ("Plan", plan.plan_name or plan.plan),
+            ("Month", month(plan.period)),
+            ("Spent", spent(plan)),
+            (
+                "Available",
+                "no cap" if plan.available_usd is None else money(plan.available_usd),
+            ),
+            ("Includes", ", ".join(included) if features else ""),
+            ("Priority", str(features.get("priority") or "")),
+            ("Support", str(features.get("support") or "")),
+        ],
+    )
+    keys = [*LIMITS, *(k for k in plan.limits if k not in LIMITS)]
+    rows = [
+        [
+            LIMITS.get(key, key.replace("_", " ").capitalize()),
+            _limit(key, plan.used[key]) if key in plan.used else "",
+            _limit(key, plan.limits[key]),
+        ]
+        for key in keys
+        if key in plan.limits
+    ]
+    if rows:
+        call.out.line()
+        call.out.table(["", "Used", "Limit"], rows, align="<>>")
+    if plan.upgrade_url:
+        verb = "Billing" if plan.plan == "enterprise" else "Upgrade"
+        call.out.status(verb, call.out.link(plan.upgrade_url))
 
 
 def event_line(event: RunEvent) -> str:

@@ -35,7 +35,7 @@ ctx        # Context adult  snapshot v1  32,561 rows  15 columns
 
 gf.experiments.estimate(context="adult", target="income",
                         models=["kumo-medium", "tabicl-v2", "mitra-2"])
-# Estimate(calls=6, rows=19539, credits=39.1, usd=0.0391)
+# Estimate(calls=6, rows=19539, usd=0.0391)
 
 exp = gf.experiments.create(context="adult", target="income", holdout="20%",
                             models=["kumo-medium", "tabicl-v2", "mitra-2"])
@@ -57,7 +57,8 @@ p.environments["production"].state                        # 'ready'
 
 out = gf.predictors.predict("adult-income", adult.drop(columns="income").head(5))
 out.to_pandas()            # label, p_<=50K, p_>50K
-out.credits                # 0.01
+out.usd                    # 0.024428, priced by out.cells
+out.cells                  # Cells(fresh=0, cached=488415, queries=70)
 
 clf = gf.Classifier("tabicl-v2").fit(adult.drop(columns="income")[:26048],
                                      adult.income[:26048])
@@ -184,11 +185,18 @@ with `CapacityExceeded`.
 ```python
 clf = gf.Classifier("tabicl-v2").fit(X_train, y_train)
 clf        # Classifier(model='tabicl-v2')  # 26,048 context rows uploaded; nothing trained
-clf.estimate(X_test)      # Estimate(calls=2, rows=6513, credits=13, usd=0.013)
+clf.estimate(X_test)      # Estimate(calls=2, rows=6513, usd=0.399838)
 clf.predict(X_test)
-# Predicted 6,513 rows with tabicl-v2-classifier from 26,048 context rows: 2 calls, 13.0 credits ($0.013) in 9.4s
+# Predicted 6,513 rows with tabicl-v2-classifier from 26,048 context rows: 2 calls, 481,902 cells, $0.40 in 9.4s
 clf.usage_                # every call since fit; clf.last_usage_ is the last one's
 ```
+
+Calls are priced in dollars by the cells they read, at each model's rate:
+a context's rows times its input columns and target, `fresh` the first time
+the context is encoded and `cached` on every call after, and the queries'
+rows times their inputs. A prediction's or an estimate's `usd` is the total,
+`fresh_usd`, `cached_usd` and `query_usd` its parts, and `cells` the cells
+of each kind.
 
 Rows go up once, named by their digest, so `cross_val_score` and
 `GridSearchCV` send each fold's rows only the first time; `verbose=False`
@@ -272,7 +280,7 @@ job scores them in chunks behind calls and keeps its results 7 days:
 
 ```python
 batch = gf.predictors.batch("churn", "accounts.parquet", key="account_id")
-batch = batch.wait()          # Batch batch-5d0c... done  250,000 of 250,000 rows  500 credits ($0.5)
+batch = batch.wait()          # Batch batch-5d0c... done  250,000 of 250,000 rows  2,433,890 cells, $0.63
 batch.results("scores.parquet")
 gf.predictors.batches("churn")       # newest first
 batch.cancel()
@@ -314,8 +322,12 @@ run        # credit-default@ft1  finished  step 1,000/1,000  loss 0.410  ...
 as one Arrow stream. A run's `data` names snapshots, `{"tag": T}` for every
 snapshot carrying a tag, and `{"context": NAME, "version": N}` for a context's
 version, which needs `target=`. `phases=[{"name", "data", "plan"}, ...]`
-trains a curriculum, and `architecture`, `evaluation` and `budget` take the
-service's settings. `runs.watch` yields a run's events as they happen,
+trains a curriculum, and `architecture` and `evaluation` take the service's
+settings. `budget={"usd": "50"}` (or `budget=50`) stops a run once its
+training has cost that and publishes its best kept step; budgets in credits or
+GPU hours are gone. A run is priced by its training cells: `run.usd` and
+`run.cells` are what it has cost, and `run.estimate` what its plan's steps
+are estimated to cost. `runs.watch` yields a run's events as they happen,
 `runs.lineage` lists them all, and `runs.cancel(run, save=True)` publishes
 what a training run has kept.
 
@@ -332,6 +344,23 @@ what a training run has kept.
 `retries` times, if and only if it carries `Retry-After`, which the service
 sends on its capacity answers; a lost connection is tried again only for a
 request that may run twice.
+
+## Plans and billing
+
+The hosted service bills in dollars on the Starter, Premium and Enterprise
+plans, each with its month's included usage and its limits. `gf.plan()`
+reads the workspace's plan, its limits and what is used of them, and this
+month's spend; `gf plan` shows them, and `gf whoami` the plan and the month's
+spend. A 402 is `gf.PaymentRequired`: `reason` is `plan_required` for a
+feature the plan lacks (`param` names it: `training`, `retrieval` or
+`licensed_models`) and `spend_limit_reached` once the month's included usage
+and its overage cap are used up. `gf.PlanLimitReached`, a `PaymentRequired`,
+is a counted limit: `param` names it (`seats`, `deployed_predictors`,
+`context_cells`, `fine_tuning_runs` and so on), with its `limit` and
+`actual`. Past the requests a plan runs at once, a 429
+`concurrency_limit_reached` is a `CapacityExceeded` with `Retry-After`, sent
+again like any capacity answer. `gf` ends each of these with where to
+upgrade: https://app.generalforecast.com/#/settings/billing.
 
 ## The API spec
 

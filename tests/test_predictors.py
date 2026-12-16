@@ -146,8 +146,18 @@ def test_predict_sends_arrow_in_parts_and_adds_usage(adult, monkeypatch):
     assert out.model.startswith("general-forecast/") and out.predictor == "adult-income"
     assert (out.environment, out.revision) == ("production", 1)
     assert out.request_id == calls[0].headers["x-gf-request-id"]
-    assert out.rows == 100 and out.credits == pytest.approx(0.2)
     assert out.calls == out.timing.calls == len(calls)
+    # The predictor's context, 26,048 rows by an input and the target, is
+    # fresh on the first part and cached on every part after; the queries
+    # are 100 rows by one input.
+    context = 26048 * 2
+    assert out.rows == 100 and out.cells == gf.types.Cells(
+        fresh=context, cached=context * (len(calls) - 1), queries=100
+    )
+    assert out.usd == pytest.approx(
+        context * 1e-6 + context * (len(calls) - 1) * 0.05e-6 + 100 * 0.1e-6, abs=1e-5
+    )
+    assert out.usd == pytest.approx(out.fresh_usd + out.cached_usd + out.query_usd)
     assert list(out.to_pandas().columns) == ["id", "label", "p_<=50K", "p_>50K"]
     assert out.timing.compute_seconds == pytest.approx(0.4 * len(calls))
     assert out.context.used == "exact"
@@ -210,3 +220,36 @@ def test_predict_sends_its_precision_and_refuses_an_unknown_one(adult):
     with pytest.raises(gf.InvalidInput) as error:
         gf.predictors.predict("adult-income", queries, precision="float32")
     assert error.value.param == "precision"
+
+
+def test_a_deploy_past_the_plans_predictors_is_plan_limit_reached(adult):
+    gf.predictors.create(
+        "adult-income", context="adult", model="tabicl-v2", target="income"
+    )
+    adult.plan, adult.plan_limits["deployed_predictors"] = "starter", 1
+    with pytest.raises(gf.PlanLimitReached) as error:
+        gf.predictors.create(
+            "adult-income-2", context="adult", model="tabicl-v2", target="income"
+        )
+    refused = error.value
+    assert isinstance(refused, gf.PaymentRequired) and refused.status == 402
+    assert refused.reason == "plan_limit_reached"
+    assert (refused.param, refused.limit, refused.actual, refused.unit) == (
+        "deployed_predictors",
+        1,
+        2,
+        "items",
+    )
+    assert refused.bound == "limit 1 deployed predictor, actual 2 deployed predictors"
+    assert "adult-income-2" not in adult.predictors
+
+
+def test_a_month_past_its_spend_is_payment_required_and_not_a_plan_limit(adult):
+    gf.predictors.create(
+        "adult-income", context="adult", model="tabicl-v2", target="income"
+    )
+    adult.spend_exhausted = True
+    with pytest.raises(gf.PaymentRequired) as error:
+        gf.predictors.predict("adult-income", pd.DataFrame({"age": [30]}))
+    assert type(error.value) is gf.PaymentRequired
+    assert error.value.reason == "spend_limit_reached"

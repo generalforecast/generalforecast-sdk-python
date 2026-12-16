@@ -148,6 +148,11 @@ def auth_status() -> Request:
     return Request("GET", AUTH_STATUS, "workspace", "auth", scoped=False)
 
 
+def organization_plan() -> Request:
+    """The workspace's plan, its limits and usage, and this month's spend in dollars."""
+    return Request("GET", "/v1/organization/plan", "workspace", "plan", scoped=False)
+
+
 def auth_logout() -> Request:
     """Revokes the key making the call."""
     return Request(

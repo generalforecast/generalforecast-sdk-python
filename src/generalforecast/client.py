@@ -22,9 +22,9 @@ from typing import Any, Protocol, Self
 
 from generalforecast import _auth, _http, _ops, _origin
 from generalforecast.errors import Error, InvalidInput, Timeout, Unauthorized
-from generalforecast.types import Me
+from generalforecast.types import Me, Plan
 
-__all__ = ["AsyncClient", "Client", "login", "logout", "whoami"]
+__all__ = ["AsyncClient", "Client", "login", "logout", "plan", "whoami"]
 
 
 class Progress(Protocol):
@@ -247,6 +247,14 @@ class Client(_Base):
         """The server and project."""
         return f"Client(url={self.url!r}, project={self.project!r})"
 
+    def plan(self) -> Plan:
+        """The workspace's plan, its limits with what is used of them, and this month's spend in dollars.
+
+        Raises:
+            NotFound: From a server from before plans.
+        """
+        return self._run(_ops.organization_plan())
+
     def _send(self, request: _http.Request) -> _http.Reply:
         if self._check(request):
             self._scoped(self._transport.send(_http.auth_status()))
@@ -386,6 +394,10 @@ class AsyncClient(_Base):
     def __repr__(self) -> str:
         """The server and project."""
         return f"AsyncClient(url={self.url!r}, project={self.project!r})"
+
+    async def plan(self) -> Plan:
+        """See `Client.plan`."""
+        return await self._run(_ops.organization_plan())
 
     async def _send(self, request: _http.Request) -> _http.Reply:
         if self._check(request):
@@ -633,3 +645,8 @@ def whoami() -> Me:
     """Who the module's client acts for."""
     client = default()
     return client._run(_ops.whoami(client.url))
+
+
+def plan() -> Plan:
+    """The module's client's workspace plan and this month's spend; see `Client.plan`."""
+    return default().plan()

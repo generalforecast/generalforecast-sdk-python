@@ -120,13 +120,13 @@ def test_a_snapshot_upload_keeps_to_the_services_limits_and_plan(fake):
         )
     assert (error.value.limit, error.value.actual) == (39, 40)
     assert "bigger" not in fake.training
-    fake.plan = "free"
+    fake.plan = "starter"
     with pytest.raises(gf.PaymentRequired) as error:
         snapshot("biggest")
     assert error.value.reason == "plan_required"
     with pytest.raises(gf.PaymentRequired):
         gf.snapshots.create_synthetic("warmup", rows=100)
-    # A small table still streams on the Free plan.
+    # A small table still streams on the Starter plan.
     assert gf.snapshots.stream("small", credit(10)).rows == 10
 
 
@@ -187,7 +187,7 @@ def test_a_run_takes_snapshots_tags_and_contexts(fake):
         target="defaulted",
         plan={"steps": 1000, "learning_rate": 5e-5, "episode_sampling": {"rows": 1024}},
         evaluation={"holdout": 0.1},
-        budget={"credits": 500},
+        budget={"usd": "50"},
         tags=["nightly"],
     )
     assert run.model == "acme/credit-default@ft1" and run.version == 1
@@ -209,7 +209,7 @@ def test_a_run_takes_snapshots_tags_and_contexts(fake):
             "episode_sampling": {"rows": 1024},
         },
         "evaluation": {"holdout": 0.1},
-        "budget": {"credits": 500},
+        "budget": {"usd": "50"},
         "tags": ["nightly"],
         "target": "defaulted",
     }
@@ -259,16 +259,18 @@ def test_wait_passes_each_event_once_and_returns_the_published_version(fake):
     assert run.published.report.delta == pytest.approx(0.023)
     assert [e.kind for e in seen] == [e.kind for e in gf.runs.lineage(run).events]
     assert fake.slept[-1] == 5.0
-    # Once the attempt ends its seconds are charged.
-    assert (run.charged_seconds, run.pending_seconds, run.voided_seconds) == (
-        130.0,
-        0.0,
-        0.0,
+    # Once the attempt ends its cells are charged: 1,000 steps of 1,000 rows by 13 columns.
+    assert (run.cells, run.charged_cells, run.pending_cells, run.voided_cells) == (
+        13_000_000,
+        13_000_000,
+        0,
+        0,
     )
+    assert run.usd == 0.26 and run.estimate is not None and run.estimate.usd == 0.26
     assert run.curve == ((500, 0.45, 0.43), (1000, 0.41, 0.398))
     assert repr(run) == (
         "credit-default@ft1  finished  step 1,000/1,000  loss 0.410  "
-        "val 0.398 (base 0.421)  2m 10s  260.0 credits"
+        "val 0.398 (base 0.421)  $0.26"
     )
     assert "<polyline" in run._repr_html_()
     second = gf.runs.create(
@@ -581,3 +583,44 @@ def test_a_weighted_runs_plain_losses_and_curve_load():
     assert curved.unweighted_curve == ((20, 0.5),)
     plain = FineTuneRun._load({"model": "acme/cards@ft1"})
     assert not plain.weighted and plain.unweighted_validation_loss is None
+
+
+def test_a_budget_is_dollars_and_one_in_credits_or_gpu_hours_fails_locally(fake):
+    snapshot()
+
+    def create(budget):
+        return gf.runs.create(
+            "credit-default",
+            base="tabicl-v2",
+            method=LORA,
+            data=["t"],
+            plan={"steps": 10},
+            budget=budget,
+        )
+
+    for budget, sent in (
+        ({"usd": "50"}, {"usd": "50"}),
+        ({"usd": 12.5}, {"usd": "12.5"}),
+        (50, {"usd": "50"}),
+        ("$7.25", {"usd": "7.25"}),
+        ({"usd": "20.00"}, {"usd": "20"}),
+    ):
+        create(budget)
+        assert fake.calls_to("POST", r".*/runs")[-1].payload["budget"] == sent
+    made = len(fake.calls_to("POST", r".*/runs"))
+    for budget in (
+        {"credits": 500},
+        {"gpu_hours": 2},
+        {"usd": "50", "credits": 500},
+        0,
+        -5,
+        "lots",
+        {"usd": "nan"},
+        True,
+    ):
+        with pytest.raises(gf.InvalidInput) as error:
+            create(budget)
+        assert (
+            error.value.param == "budget" and "credits or GPU hours" in error.value.hint
+        )
+    assert len(fake.calls_to("POST", r".*/runs")) == made

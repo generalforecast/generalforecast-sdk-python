@@ -20,6 +20,7 @@ from generalforecast.types import (
     Extent,
     Key,
     LogEntry,
+    Plan,
     PredictorInfo,
     Revision,
     Slice,
@@ -71,6 +72,7 @@ def test_every_route_the_fake_serves_is_a_route_of_the_contract():
         ("keys.list", lambda r: loads(Key, r["keys"])),
         ("models.list", lambda r: [_ops.model_of(m) for m in r["models"]]),
         ("estimate", _ops.estimate_of),
+        ("organization.plan", lambda r: load(Plan, r)),
     ],
 )
 def test_the_sdk_reads_the_contracts_examples(operation, read):
@@ -114,6 +116,17 @@ def test_the_sdk_reads_the_services_limits_and_what_each_environment_serves():
     environment = load(Environment, contract.example("environments.get"))
     assert environment.resolved.short == "kumo-medium"
     assert environment.resolved.context_version == 8
+
+
+def test_the_sdk_reads_a_plan_and_its_months_spend_as_the_contract_writes_them():
+    plan = load(Plan, contract.example("organization.plan"))
+    assert (plan.plan, plan.plan_name, plan.period) == ("starter", "Starter", "2026-12")
+    assert (plan.included_usd, plan.spent_usd, plan.available_usd) == (30.0, 12.5, 17.5)
+    assert (
+        plan.limits["deployed_predictors"] == 1 and plan.features["training"] is False
+    )
+    assert plan.used["deployed_predictors"] == 1
+    assert plan.upgrade_url.endswith("/#/settings/billing")
 
 
 # Request examples the contract gives as what a route refuses.

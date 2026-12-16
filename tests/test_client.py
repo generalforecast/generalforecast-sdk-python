@@ -123,6 +123,61 @@ def test_a_429_is_retried_only_when_it_carries_retry_after(fake):
     assert len(fake.calls_to("GET", r".*/runs")) == 5
 
 
+def test_past_the_plans_concurrent_requests_a_call_waits_its_retry_after_and_is_sent_again(
+    fake,
+):
+    fake.throttle["runs_list"] = ["concurrency_limit_reached"]
+    assert gf.runs.list() == []
+    assert len(fake.calls_to("GET", r".*/runs")) == 2
+    fake.throttle["runs_list"] = ["concurrency_limit_reached"] * 2
+    with gf.Client(retries=1) as client, pytest.raises(gf.CapacityExceeded) as error:
+        client.runs.list()
+    busy = error.value
+    assert busy.reason == "concurrency_limit_reached" and busy.error_class == "capacity"
+    assert (
+        busy.recoverable
+        and busy.retry_after == 0
+        and busy.param == "concurrent_requests"
+    )
+    assert busy.bound == "limit 8 concurrent requests, actual 9 concurrent requests"
+
+
+def test_plan_reads_the_workspaces_plan_its_limits_and_this_months_spend(fake):
+    plan = gf.plan()
+    assert (plan.plan, plan.plan_name, plan.period) == ("premium", "Premium", "2026-11")
+    assert (plan.included_usd, plan.spent_usd, plan.available_usd) == (
+        200.0,
+        12.5,
+        187.5,
+    )
+    assert plan.limits["deployed_predictors"] == 5 and plan.features["training"] is True
+    assert repr(plan) == (
+        "Plan Premium  2026-11  $12.50 of $200.00 included spent, $187.50 available"
+    )
+    assert fake.calls_to("GET", "/v1/organization/plan")
+    fake.plans = False
+    with pytest.raises(gf.NotFound):
+        gf.plan()
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "reason", "cls"),
+    [
+        (402, "PaymentRequired", "plan_limit_reached", gf.PlanLimitReached),
+        (402, "PaymentRequired", "plan_required", gf.PaymentRequired),
+        (402, "PaymentRequired", "spend_limit_reached", gf.PaymentRequired),
+        (429, "CapacityExceeded", "concurrency_limit_reached", gf.CapacityExceeded),
+        # A plan limit is one whatever code it comes with.
+        (402, None, "plan_limit_reached", gf.PlanLimitReached),
+    ],
+)
+def test_a_plans_refusals_are_read_by_their_reason(status, code, reason, cls):
+    body = {"message": "refused", "reason": reason, "param": "seats", "limit": 3}
+    error = errors.from_wire({**body, "code": code} if code else body, status)
+    assert type(error) is cls and error.reason == reason
+    assert error.param == "seats" and error.limit == 3
+
+
 def test_proxies_from_the_environment_are_honoured_unless_trust_env_is_false(fake, env):
     env.setenv("GF_PROJECT", "acme")
     env.setenv("HTTP_PROXY", "http://127.0.0.1:9")

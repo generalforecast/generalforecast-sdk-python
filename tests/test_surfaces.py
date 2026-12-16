@@ -231,7 +231,9 @@ def test_a_batch_uploads_its_queries_once_waits_and_writes_its_results(adult, tm
     assert sent["queries"]["version"] == 1
     done = batch.wait()
     assert done.state == "done" and done.rows_done == 2500
-    assert done.credits == pytest.approx(5.0)
+    # The predictor's context once, fresh, then 2,500 queries by their 2 columns.
+    assert done.cells == gf.types.Cells(fresh=26048 * 3, queries=5000)
+    assert done.usd == pytest.approx(0.078644)
     table = done.results()
     assert table.num_rows == 2500 and table.column("id").to_pylist()[:3] == [0, 1, 2]
     assert len(adult.calls_to("GET", r".*/batches/batch-.*/results/\d+")) == 3

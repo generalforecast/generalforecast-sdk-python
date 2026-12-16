@@ -16,4 +16,4 @@ out = gf.models.predict(
     "tabicl-v2", context=context, queries=queries, target="churned", id="customer_id"
 )
 print(out.to_pandas().head())
-print(f"{out.rows} rows, {out.credits} credits (${out.usd})")
+print(f"{out.rows} rows, {out.cells.total:,} cells, ${out.usd:.4f}")

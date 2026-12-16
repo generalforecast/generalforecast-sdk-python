@@ -124,6 +124,69 @@ def model_calls(queries: int) -> int:
     return max(1, -(-queries // CALL_QUERIES))
 
 
+# The contract's price book's rates for tabicl-v2, USD per million cells,
+# which the fake prices every model at: a context's cells fresh and cached,
+# the queries' cells, and a fine-tune's training cells.
+RATES = {"fresh": 1.00, "cached": 0.05, "queries": 0.10, "train": 0.020}
+
+
+def priced(
+    rows: int,
+    *,
+    fresh: int = 0,
+    cached: int = 0,
+    queries: int = 0,
+    calls: int | None = None,
+) -> dict[str, Any]:
+    """A usage or an estimate in dollars, as pricing v2 writes one: the cells, then what each kind cost."""
+    parts = {
+        kind: round(cells * RATES[kind] / 1e6, 6)
+        for kind, cells in (("fresh", fresh), ("cached", cached), ("queries", queries))
+    }
+    return {
+        "calls": model_calls(rows) if calls is None else calls, "rows": rows, "precision": "fast",
+        "cells": {"fresh": fresh, "cached": cached, "queries": queries},
+        "models": [{"model": "tabicl-v2", "members": 1}],
+        "usd": round(sum(parts.values()), 6), "fresh_usd": parts["fresh"],
+        "cached_usd": parts["cached"], "query_usd": parts["queries"], "price_book": 0,
+    }  # fmt: skip
+
+
+def plan_of(fake: Fake) -> dict[str, Any]:
+    """The workspace's plan as `GET /v1/organization/plan` answers it: the contract's terms for `fake.plan`."""
+    terms = {
+        "starter": ("Starter", 30.0, {"seats": 3, "deployed_predictors": 1, "context_cells": 50000,
+                                      "concurrent_requests": 8, "fine_tuning_runs": 0,
+                                      "experiment_runs": 40, "experiments": 2000, "open_uploads": 2,
+                                      "storage_bytes": 10000000000}),
+        "premium": ("Premium", 200.0, {"seats": 25, "deployed_predictors": 5,
+                                       "context_cells": 1000000, "concurrent_requests": 32,
+                                       "fine_tuning_runs": 10, "experiment_runs": 40,
+                                       "experiments": 2000, "open_uploads": 8,
+                                       "storage_bytes": 1000000000000}),
+        "enterprise": ("Enterprise", 400.0, {"seats": None, "deployed_predictors": 100,
+                                             "context_cells": 128000000, "concurrent_requests": 1024,
+                                             "fine_tuning_runs": 40, "experiment_runs": 160,
+                                             "experiments": 2000, "open_uploads": 32,
+                                             "storage_bytes": 2199023255552}),
+    }  # fmt: skip
+    name, included, limits = terms[fake.plan]
+    paid = fake.plan != "starter"
+    return {
+        "plan": fake.plan, "plan_name": name, "period": "2026-11",
+        "included_usd": included, "spent_usd": fake.spent_usd,
+        "available_usd": None if fake.plan == "enterprise" else round(included - fake.spent_usd, 6),
+        "entitlements": {"limits": limits, "features": {
+            "training": paid, "retrieval": paid, "licensed_models": fake.plan == "enterprise",
+            "audit_logs": fake.plan == "enterprise", "hipaa": fake.plan == "enterprise",
+            "priority": {"starter": "standard", "premium": "prioritized"}.get(fake.plan, "dedicated"),
+            "support": "private" if fake.plan == "enterprise" else "community"}},
+        "used": {"seats": 2, "deployed_predictors": len(fake.predictors), "concurrent_requests": 0,
+                 "storage_bytes": 1288490188, "open_uploads": 0},
+        "upgrade_url": f"{CONSOLE}/#/settings/billing",
+    }  # fmt: skip
+
+
 # The permissions an API key may not hold, as `auth.status` marks them, and
 # `operators:read`, which only a signed-in browser session uses.
 NOT_KEY_GRANTABLE = {
@@ -140,7 +203,7 @@ def entry(full: str) -> dict[str, Any]:
 
 def error_class(status: int, code: str, reason: str | None) -> str:
     """Who acts on an error, as the contract's `x-reasons` table says: capacity, fault or caller."""
-    if status == 503 or reason == "rate_limited":
+    if status == 503 or reason in ("rate_limited", "concurrency_limit_reached"):
         return "capacity"
     if status >= 500 and status != 501:
         return "fault"
@@ -247,8 +310,19 @@ class Fake:
     )
     # Whether the service fine-tunes, as `auth.status` says.
     trains: bool = True
-    # The workspace's plan: on `free`, resumable uploads and synthetic batches are refused with 402.
-    plan: str = "pro"
+    # The workspace's plan: on `starter`, fine-tuning's resumable uploads,
+    # synthetic batches and runs are refused with 402 `plan_required`.
+    plan: str = "premium"
+    # What the month has spent, as the plan says it.
+    spent_usd: float = 12.5
+    # False answers the plan route 404, as a server from before plans does.
+    plans: bool = True
+    # True refuses predictions with 402 `spend_limit_reached`, the month's usage used up.
+    spend_exhausted: bool = False
+    # The plan's limits the fake counts, by key, past which it answers 402 `plan_limit_reached`.
+    plan_limits: dict[str, int] = field(default_factory=dict)
+    # The predictor revisions whose context a call has encoded, so later calls read it cached.
+    encoded: set[str] = field(default_factory=set)
     # How many times a handler answers 503, a capacity answer, before it answers.
     fail: dict[str, int] = field(default_factory=dict)
     # How many times a handler answers 504, a fault, before it answers.
@@ -316,9 +390,15 @@ class Fake:
                     )
                 if self.throttle.get(key):
                     reason = self.throttle[key].pop(0)
-                    standing = (
-                        {"limit": 1, "actual": 1} if reason != "rate_limited" else {}
-                    )
+                    standing = {
+                        "rate_limited": {},
+                        "concurrency_limit_reached": {
+                            "param": "concurrent_requests",
+                            "limit": 8,
+                            "actual": 9,
+                            "unit": "items",
+                        },
+                    }.get(reason, {"limit": 1, "actual": 1})
                     raise Refusal(429, "CapacityExceeded", f"refused: {reason}", reason=reason,
                                   **standing)  # fmt: skip
                 return handler(self, call, *found.groups())
@@ -326,33 +406,16 @@ class Fake:
 
 
 def budget_of(budget: Any) -> None:
-    """Refuses a budget the plane refuses: whole credits, or GPU-hours from 0.01."""
+    """Refuses a budget the plane refuses: anything but `{"usd": "50"}`, a positive decimal string."""
     if budget is None:
         return
-    if not isinstance(budget, dict) or len(budget) != 1:
-        raise Refusal(
-            422,
-            "ValidationError",
-            "budget is either credits or gpu_hours",
-            param="budget",
-        )
-    if "credits" in budget:
-        credits = budget["credits"]
-        if type(credits) is not int or not 1 <= credits <= 10**12:
-            raise Refusal(422, "ValidationError", "budget credits must be a whole number "
-                          "from 1 to 1000000000000", param="budget")  # fmt: skip
-    elif "gpu_hours" not in budget:
-        raise Refusal(
-            422,
-            "ValidationError",
-            "budget is either credits or gpu_hours",
-            param="budget",
-        )
-    elif (
-        type(budget["gpu_hours"]) not in (int, float)
-        or not 0.01 <= budget["gpu_hours"] <= 10_000
+    usd = budget.get("usd") if isinstance(budget, dict) and len(budget) == 1 else None
+    if (
+        not isinstance(usd, str)
+        or not re.fullmatch(r"[0-9]+(\.[0-9]+)?", usd)
+        or float(usd) <= 0
     ):
-        raise Refusal(422, "ValidationError", "budget gpu_hours must be from 0.01 to 10000",
+        raise Refusal(422, "ValidationError", 'budget is {"usd": "50"}, a positive number of dollars',
                       param="budget")  # fmt: skip
 
 
@@ -396,6 +459,12 @@ def auth_status(fake: Fake, call: Call) -> Any:
 
 def auth_logout(fake: Fake, call: Call) -> Any:
     return ok({"revoked": fake.key["id"]})
+
+
+def organization_plan(fake: Fake, call: Call) -> Any:
+    if not fake.plans:
+        raise Refusal(404, "NotFound", f"no route {call.method} {call.path}")
+    return ok(plan_of(fake))
 
 
 def device_start(fake: Fake, call: Call) -> Any:
@@ -741,10 +810,27 @@ def _streamed(fake: Fake, call: Call) -> pa.Table:
 
 
 def _plan_required(fake: Fake) -> None:
-    """Refuses a resumable upload or a synthetic batch on the Free plan, as the plane does."""
-    if fake.plan == "free":
-        refused = contract.example("snapshots.create", status="402")["error"]
-        raise Refusal(402, refused.pop("code"), refused.pop("message"), **refused)
+    """Refuses fine-tuning, its resumable uploads and synthetic batches on the Starter plan, as the plane does."""
+    if fake.plan == "starter":
+        raise Refusal(
+            402,
+            "PaymentRequired",
+            "the Starter plan does not include fine-tuning; upgrade to Premium to fine-tune models",
+            reason="plan_required",
+            param="training",
+        )
+
+
+def _plan_limit(fake: Fake, param: str, actual: int, hint: str) -> None:
+    """Refuses what would take a counted plan limit past `fake.plan_limits`, as the plane does."""
+    limit = fake.plan_limits.get(param)
+    if limit is not None and actual > limit:
+        words = param.replace("_", " ")
+        words = words[:-1] if limit == 1 and words.endswith("s") else words
+        unit = {"context_cells": "cells", "storage_bytes": "bytes"}.get(param, "items")
+        raise Refusal(402, "PaymentRequired", f"the {fake.plan.capitalize()} plan allows "
+                      f"{limit} {words}", reason="plan_limit_reached", param=param,
+                      limit=limit, actual=actual, unit=unit, hint=hint)  # fmt: skip
 
 
 def snapshots_put(fake: Fake, call: Call) -> Any:
@@ -765,6 +851,11 @@ def snapshots_put(fake: Fake, call: Call) -> Any:
     return ok({"digest": digest, "rows": table.num_rows}, 201)
 
 
+# What each finished entry's calls read and cost: $0.013, the contract's example's.
+ENTRY_CELLS = {"fresh": 12000, "cached": 0, "queries": 10000}
+NO_CELLS = {"fresh": 0, "cached": 0, "queries": 0}
+
+
 def _entries(models: list[str]) -> list[dict[str, Any]]:
     """Finished leaderboard entries for these models, the contract's example where it has one."""
     known = {e["short"]: e for e in LEADERBOARD}
@@ -772,8 +863,15 @@ def _entries(models: list[str]) -> list[dict[str, Any]]:
     for name in models:
         found = entry(name)
         base = known.get(found["short"]) or dict(LEADERBOARD[-1], score=0.9)
-        out.append(dict(base, model=found["name"], short=found["short"]))
+        out.append(dict(base, model=found["name"], short=found["short"],
+                        usd=priced(0, **ENTRY_CELLS)["usd"], cells=dict(ENTRY_CELLS)))  # fmt: skip
     return out
+
+
+def finished(count: int) -> dict[str, Any]:
+    """What a finished run of `count` models read and cost, its entries added up."""
+    cells = {kind: n * count for kind, n in ENTRY_CELLS.items()}
+    return {"rows": 6513 * count, "usd": priced(0, **cells)["usd"], "cells": cells}
 
 
 def _run(
@@ -788,8 +886,9 @@ def _run(
         "experiment": experiment, "number": number, "state": state, "stale": False,
         "models": [entry(m)["name"] for m in models], "metric": "auroc", "lower_is_better": False,
         "held_rows": 6513, "context_rows": 26048, "repeats": 1, "precision": precision,
-        "leaderboard": [dict(e, state="queued", score=None, interval=None) for e in _entries(models)],
-        "rows": 0, "credits": 0.0, "usd": 0.0, "created": NOW, "started": None, "finished": None,
+        "leaderboard": [dict(e, state="queued", score=None, interval=None, usd=0.0, cells=NO_CELLS)
+                        for e in _entries(models)],
+        "rows": 0, "usd": 0.0, "cells": NO_CELLS, "created": NOW, "started": None, "finished": None,
         "origin": origin(), "error": None, "url": fake.link(f"experiments/{experiment}?run={number}"),
         "_polls": fake.polls_until_done,
     }  # fmt: skip
@@ -804,9 +903,8 @@ def _experiment_json(fake: Fake, name: str, number: int | None) -> dict[str, Any
         run["_polls"] -= 1
         if run["_polls"] <= 0:
             count = len(run["leaderboard"])
-            run.update(state="finished", leaderboard=_entries(run["models"]), rows=6513 * count,
-                       credits=13.0 * count, usd=0.013 * count, started="2026-11-21T09:10:52Z",
-                       finished=NOW)  # fmt: skip
+            run.update(state="finished", leaderboard=_entries(run["models"]), **finished(count),
+                       started="2026-11-21T09:10:52Z", finished=NOW)  # fmt: skip
         else:
             run["state"] = "running"
             if len(run["leaderboard"]) > 1:
@@ -834,8 +932,10 @@ def experiments_create(fake: Fake, call: Call) -> Any:
     # A run's, not the setup's: the setup a dry run answers holds none.
     precision = payload.pop("precision", "fast")
     if payload.pop("dry_run", False):
-        return ok({"setup": payload, "estimate": {"calls": 6, "rows": 19539, "credits": 39.1, "usd": 0.0391},
-                   "warnings": []})  # fmt: skip
+        estimate = priced(19539, fresh=36000, queries=31000, calls=6)
+        return ok(
+            {"setup": payload, "estimate": {**estimate, "warnings": []}, "warnings": []}
+        )
     name = payload.get("name") or f"{context}-{payload['target']}"
     fake.experiments[name] = {
         "name": name, "title": payload.get("title") or "", "context": context,
@@ -899,7 +999,8 @@ def experiments_run(fake: Fake, call: Call, name: str) -> Any:
 
 def experiments_cancel(fake: Fake, call: Call, name: str, number: str) -> Any:
     run = fake.experiments[name]["_runs"][int(number) - 1]
-    run.update(state="cancelled", _polls=0, credits=4.0, usd=0.004)
+    cells = {"fresh": 4000, "cached": 0, "queries": 0}
+    run.update(state="cancelled", _polls=0, usd=priced(0, **cells)["usd"], cells=cells)
     run["leaderboard"] = [e if e["state"] == "finished" else dict(e, state="cancelled")
                           for e in run["leaderboard"]]  # fmt: skip
     return ok({k: v for k, v in run.items() if not k.startswith("_")})
@@ -1026,6 +1127,8 @@ def predictors_create(fake: Fake, call: Call) -> Any:
         raise Refusal(
             409, "Conflict", f"a predictor named {name} exists", reason="already_exists"
         )
+    _plan_limit(fake, "deployed_predictors", len(fake.predictors) + 1,
+                "delete a predictor to deploy another, or move to a larger plan")  # fmt: skip
     return _deploy(fake, name, call.payload["spec"], call.payload["env"], False, True)
 
 
@@ -1144,6 +1247,9 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
             reason="timeout",
         )
     fake.answered += 1
+    if fake.spend_exhausted:
+        raise Refusal(402, "PaymentRequired", "this month's included usage and its overage are used up",
+                      reason="spend_limit_reached")  # fmt: skip
     if fake.accept_predictions > 0:
         fake.accept_predictions -= 1
         return ok({"id": "pred-0123456789abcdef01234567", "state": "starting", "created": 1795252324.0,
@@ -1196,8 +1302,7 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
         "environment": call.query.get("env", "production") if predictor else None,
         "precision": "fast",
         "context": context,
-        "usage": {"calls": model_calls(rows), "rows": rows, "credits": 0.002 * rows,
-                  "usd": 0.000002 * rows, "gpu_seconds": None},
+        "usage": _usage_of(fake, call, predictor, snapshot, rows),
         "timing": {"calls": model_calls(rows), "queued_seconds": 0.1, "cold_start_seconds": 0.0,
                    "compile_seconds": 0.0, "compute_seconds": 0.4},
         "notes": [], "predictions": predictions,
@@ -1205,6 +1310,26 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
                       f"(its whole-context limit is {fake.read_rows:,} rows)")] if fake.read_rows else [])
                     + fake.answer_warnings,
     })  # fmt: skip
+
+
+def _usage_of(
+    fake: Fake, call: Call, predictor: str | None, snapshot: pa.Table | None, rows: int
+) -> dict[str, Any]:
+    """A call's usage in dollars: its context's cells, then its queries', unskipped rows by their inputs.
+
+    A context is fresh the first time it is encoded, and cached on every call after.
+    """
+    assert call.table is not None
+    inputs = call.table.num_columns
+    if snapshot is not None:
+        context = snapshot.num_rows * snapshot.num_columns
+        held = _data.table_digest(snapshot)
+    else:
+        context, held = 26048 * (inputs + 1), f"{predictor}@1"
+    skipped = sum(1 for i in fake.skip_rows if i < rows)
+    kind = "cached" if held in fake.encoded else "fresh"
+    fake.encoded.add(held)
+    return priced(rows, queries=(rows - skipped) * inputs, **{kind: context})
 
 
 def _selection_read(selection: dict[str, Any], queries: int) -> dict[str, Any]:
@@ -1269,9 +1394,6 @@ def predictions_get(fake: Fake, call: Call, prediction: str) -> Any:
     raise AssertionError("handled by the server, which replays the original")
 
 
-LARGE_CONTEXT_ROWS = 31250  # a million cells at 32 inputs
-
-
 def _batch_table(
     fake: Fake, queries: dict[str, Any]
 ) -> tuple[pa.Table | None, int, dict[str, Any]]:
@@ -1328,7 +1450,7 @@ def predictors_batch(fake: Fake, call: Call, name: str) -> Any:
         "precision": payload.get("precision", "fast"),
         "progress": {"chunks": {"done": 0, "running": 0, "total": None},
                      "rows": {"done": 0, "total": rows}},
-        "cost": {"credits": 0.0, "usd": 0.0}, "errors": [], "error": None, "results": [],
+        "cost": {"usd": 0.0, "cells": NO_CELLS}, "errors": [], "error": None, "results": [],
         "created": EPOCH, "finished": None, "expires": None, "origin": origin("cli"),
         "_rid": rid, "_polls": fake.polls_until_done, "_table": table, "_parts": [],
     }  # fmt: skip
@@ -1375,7 +1497,18 @@ def _end_job(fake: Fake, job: dict[str, Any]) -> None:
     job.update(state="done", results=parts,
                progress={"chunks": {"done": chunks, "running": 0, "total": chunks},
                          "rows": {"done": rows, "total": rows}},
-               cost={"credits": 0.002 * rows, "usd": 0.000002 * rows})  # fmt: skip
+               cost=_batch_cost(job))  # fmt: skip
+
+
+def _batch_cost(job: dict[str, Any]) -> dict[str, Any]:
+    """What a done batch's chunks cost: the predictor's context, fresh once, and every query's cells."""
+    rows = job["progress"]["rows"]["total"]
+    inputs = job["_table"].num_columns if job["_table"] is not None else 14
+    cost = priced(rows, fresh=26048 * (inputs + 1), queries=rows * inputs)
+    return {
+        key: cost[key]
+        for key in ("usd", "cells", "fresh_usd", "cached_usd", "query_usd")
+    }
 
 
 def _job(fake: Fake, name: str, batch: str) -> dict[str, Any]:
@@ -1436,21 +1569,13 @@ class Download:
 
 
 def estimate(fake: Fake, call: Call) -> Any:
+    """A call priced in dollars: its context's rows by its inputs and target, fresh, and its queries' cells."""
     queries = call.payload["queries"]
-    calls = model_calls(queries)
-    out = {
-        "calls": calls,
-        "rows": queries,
-        "credits": 0.002 * queries,
-        "usd": 0.000002 * queries,
-    }
-    if call.payload["context_rows"] > LARGE_CONTEXT_ROWS:
-        out["large_context"] = {
-            "gpu_seconds": 1.5 * calls,
-            "credits": 3.0 * calls,
-            "usd": 0.003 * calls,
-        }
-    return ok(out)
+    inputs = call.payload.get("inputs", 32)
+    context = call.payload["context_rows"] * (inputs + 1)
+    return ok(
+        {**priced(queries, fresh=context, queries=queries * inputs), "warnings": []}
+    )
 
 
 def models_list(fake: Fake, call: Call) -> Any:
@@ -1720,6 +1845,7 @@ def _run_json(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def runs_post(fake: Fake, call: Call) -> Any:
+    _plan_required(fake)
     p = call.payload
     versions = fake.runs.setdefault(p["name"], [])
     if versions and versions[0]["base"] != entry(p["base"])["name"]:
@@ -1767,6 +1893,7 @@ def runs_post(fake: Fake, call: Call) -> Any:
         "budget": p.get("budget"), "seed": p.get("seed", 0), "tags": p.get("tags", []),
         "plan": p.get("plan", {"steps": sum(ph["plan"]["steps"] for ph in p.get("phases", []))}),
         "created": 1761200000.0, "updated": 1761200000.0, "usage": None, "published": None,
+        "estimate": _estimate(p["plan"]["steps"]) if p.get("plan", {}).get("steps") else None,
         "origin": origin(), "url": fake.link(f"fine-tunes/{p['name']}"),
         "_polls": fake.polls_until_done, "_events": [
             {"at": 1761200000.0, "kind": "created", "body": {"name": p["name"], "base": p["base"]}},
@@ -1800,9 +1927,9 @@ def _advance(fake: Fake, run: dict[str, Any]) -> None:
             {"at": 1761200030.0, "kind": "calibration", "body": {"base_loss": 0.47, "start_loss": 0.47}},
         ]  # fmt: skip
     if run["_polls"] > 0:
-        # The attempt is still running, so its seconds are pending, not yet charged.
+        # The attempt is still running, so its cells are pending, not yet charged.
         run.update(state="training", progress={"step": steps // 2, "loss": 0.45},
-                   usage=_usage(60.0, charged=0.0))  # fmt: skip
+                   usage=_usage(steps // 2 * TRAIN_CELLS, charged=0))  # fmt: skip
         run["_events"].append({"at": 1761200060.0, "kind": "metrics",
                                "body": {"steps": steps // 2, "loss": 0.45, "validation_loss": 0.43}})  # fmt: skip
         return
@@ -1814,7 +1941,7 @@ def _advance(fake: Fake, run: dict[str, Any]) -> None:
         ]  # fmt: skip
         return
     run.update(state="finished", progress={"step": steps, "loss": 0.41},
-               usage=_usage(130.0),
+               usage=_usage(steps * TRAIN_CELLS),
                published={"model": run["model"], "digest": digest(run["model"]), "kept_step": steps,
                           "validation_loss": 0.398, "base_validation_loss": 0.421,
                           "report": {"data": {"rows": 900, "base": 0.421, "kept": 0.398,
@@ -1827,10 +1954,31 @@ def _advance(fake: Fake, run: dict[str, Any]) -> None:
     ]  # fmt: skip
 
 
-def _usage(seconds: float, charged: float | None = None) -> dict[str, float]:
-    charged = seconds if charged is None else charged
-    return {"gpu_seconds": seconds, "charged_gpu_seconds": charged, "voided_gpu_seconds": 0.0,
-            "credits": 2.0 * seconds}  # fmt: skip
+# The training cells of one step: 1,000 rows of 13 columns.
+TRAIN_ROWS, TRAIN_COLUMNS = 1000, 13
+TRAIN_CELLS = TRAIN_ROWS * TRAIN_COLUMNS
+
+
+def _train_usd(cells: int) -> float:
+    return round(cells * RATES["train"] / 1e6, 6)
+
+
+def _usage(cells: int, charged: int | None = None) -> dict[str, Any]:
+    """A run's usage in dollars: the training cells it metered, charged or pending."""
+    charged = cells if charged is None else charged
+    return {
+        "cells": cells,
+        "usd": _train_usd(cells),
+        "charged_cells": charged,
+        "voided_cells": 0,
+    }
+
+
+def _estimate(steps: int) -> dict[str, Any]:
+    """What a run's steps are estimated to cost, in dollars."""
+    cells = steps * TRAIN_CELLS
+    return {"cells": cells, "usd": _train_usd(cells), "steps": steps, "rows_per_step": TRAIN_ROWS,
+            "columns": TRAIN_COLUMNS, "price_book": 0}  # fmt: skip
 
 
 def runs_get(fake: Fake, call: Call, segment: str) -> Any:
@@ -1864,6 +2012,7 @@ N = r"([^/]+)"
 ROUTES: list[tuple[str, str, Callable[..., Any]]] = [
     ("GET", "/v1/auth/status", auth_status),
     ("POST", "/v1/auth/logout", auth_logout),
+    ("GET", "/v1/organization/plan", organization_plan),
     ("POST", "/v1/device-logins", device_start),
     ("POST", "/v1/device-logins/token", device_token),
     ("POST", f"{P}/contexts", contexts_create),

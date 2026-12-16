@@ -54,10 +54,14 @@ def test_fit_uploads_once_and_each_predict_prints_and_adds_its_usage(fake, capsy
     line = capsys.readouterr().err.strip().splitlines()[-1]
     assert re.fullmatch(
         r"Predicted 250 rows with tabicl-v2-classifier from 120 context rows: "
-        r"1 call, 0\.5 credits \(\$0\.0005\) in [\d.]+s",
+        r"1 call, 1,230 cells, \$0\.00056 in [\d.]+s",
         line,
     ), line
-    assert clf.last_usage_ == gf.types.Estimate(1, 250, 0.5, 0.0005)
+    # 120 context rows by 3 inputs and the target, fresh, then 250 queries by 3 inputs.
+    assert clf.last_usage_ == gf.types.Estimate(
+        calls=1, rows=250, cells=gf.types.Cells(fresh=480, queries=750), usd=0.000555,
+        fresh_usd=0.00048, query_usd=0.000075,
+    )  # fmt: skip
     clf.predict_proba(adult(10))
     assert clf.usage_.calls == 2 and clf.usage_.rows == 260
     assert clf.last_usage_.rows == 10
@@ -73,12 +77,17 @@ def test_fit_uploads_once_and_each_predict_prints_and_adds_its_usage(fake, capsy
     ]
 
 
-def test_estimate_prices_a_predict_and_names_the_large_context_line(fake):
+def test_estimate_prices_a_predict_by_its_cells(fake):
     clf = gf.Classifier(verbose=False).fit(adult(), income())
-    assert clf.estimate(adult(250)) == gf.types.Estimate(1, 250, 0.5, 0.0005)
+    assert clf.estimate(adult(250)) == gf.types.Estimate(
+        calls=1, rows=250, cells=gf.types.Cells(fresh=480, queries=750), usd=0.000555,
+        fresh_usd=0.00048, query_usd=0.000075, models=(gf.types.PricedModel("tabicl-v2"),),
+    )  # fmt: skip
     big = gf.Regressor(verbose=False).fit(adult(40000), np.arange(40000.0))
     priced = big.estimate(adult(100))
-    assert priced.large_context == gf.types.LargeContext(1.5, 3.0, 0.003)
+    assert priced.cells == gf.types.Cells(fresh=160000, queries=300)
+    assert (priced.usd, priced.fresh_usd, priced.query_usd) == (0.16003, 0.16, 0.00003)
+    assert repr(priced) == "Estimate(calls=1, rows=100, usd=0.16003)"
     assert fake.calls_to("POST", r".*/estimate")[-1].payload == {
         "model": "tabicl-v2", "task": "regression", "context_rows": 40000, "queries": 100,
         "inputs": 3,

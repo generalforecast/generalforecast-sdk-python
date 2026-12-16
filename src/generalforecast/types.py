@@ -5,9 +5,10 @@
 
 They hold data only; no method makes a network call, except a `Batch`'s,
 which acts through the client that returned it. Times are
-timezone-aware `datetime`s and money is `credits` (1 credit = $0.001) beside
-`usd`. Every reference a method takes is a name or the object itself, whose
-`name` is used.
+timezone-aware `datetime`s and money is US dollars (`usd`); what a call is
+priced by is cells (`Cells`), a context's rows times its columns and the
+queries' rows times their inputs. Every reference a method takes is a name
+or the object itself, whose `name` is used.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ __all__ = [
     "BatchChunkError",
     "BatchPart",
     "BatchTable",
+    "Cells",
     "Change",
     "Column",
     "ColumnType",
@@ -43,18 +45,19 @@ __all__ = [
     "ContextUse",
     "DataPin",
     "Deploy",
+    "Entitlements",
     "Entry",
     "Environment",
     "EnvironmentFailure",
     "Estimate",
     "Experiment",
     "Extent",
+    "FineTuneEstimate",
     "FineTuneRun",
     "FrozenMapping",
     "Holdout",
     "Key",
     "KeyOwner",
-    "LargeContext",
     "Limits",
     "Lineage",
     "LogEntry",
@@ -63,10 +66,12 @@ __all__ = [
     "Model",
     "NewKey",
     "Origin",
+    "Plan",
     "Precision",
     "Predictions",
     "Predictor",
     "PredictorInfo",
+    "PricedModel",
     "Published",
     "ReadKey",
     "ReadWindow",
@@ -455,8 +460,46 @@ class Holdout:
 
 
 @dataclass(frozen=True)
+class Cells:
+    """The cells a call is priced by, each kind at its model's own rate per million.
+
+    `fresh` are context cells encoded for the call and `cached` context
+    cells read from an encoding the service kept: a predictor revision's
+    context is fresh on its first answered call and cached on every call
+    after. A context's cells are its rows times its input columns and its
+    target; `queries` are the queries' rows times their input columns. An
+    ensemble's cells count once for each of its members.
+    """
+
+    fresh: int = 0
+    cached: int = 0
+    queries: int = 0
+
+    @property
+    def total(self) -> int:
+        """Every cell, of each kind."""
+        return self.fresh + self.cached + self.queries
+
+    def __add__(self, other: Cells) -> Cells:
+        """Two counts together."""
+        return Cells(
+            self.fresh + other.fresh,
+            self.cached + other.cached,
+            self.queries + other.queries,
+        )
+
+
+@dataclass(frozen=True)
+class PricedModel:
+    """A model a price was read for: its price book key, such as `tabicl-v2`, and its members."""
+
+    model: str
+    members: int = 1
+
+
+@dataclass(frozen=True)
 class Entry:
-    """One model's row on a run's leaderboard."""
+    """One model's row on a run's leaderboard: its score, and what its calls cost in dollars."""
 
     model: str
     short: str = ""
@@ -466,14 +509,14 @@ class Entry:
     metrics: Mapping[str, float] = field(default_factory=dict)
     seconds: float = 0.0
     rows: int = 0
-    credits: float = 0.0
     usd: float = 0.0
+    cells: Cells = field(default_factory=Cells)
     error: str | None = None
 
 
 @dataclass(frozen=True, repr=False)
 class Run:
-    """One run of an experiment: its models scored on the held-out rows."""
+    """One run of an experiment: its models scored on the held-out rows; `usd` and `cells` are its calls'."""
 
     number: int
     state: Literal["queued", "running", "finished", "failed", "cancelled"] = "queued"
@@ -489,8 +532,8 @@ class Run:
     repeats: int = 1
     leaderboard: tuple[Entry, ...] = ()
     rows: int = 0
-    credits: float = 0.0
     usd: float = 0.0
+    cells: Cells = field(default_factory=Cells)
     created: datetime | None = None
     started: datetime | None = None
     finished: datetime | None = None
@@ -598,53 +641,45 @@ class Slice:
     delta: float = 0.0
 
 
-@dataclass(frozen=True)
-class LargeContext:
-    """The large-context line: GPU seconds past `large_context_cells`, and their cost."""
-
-    gpu_seconds: float = 0.0
-    credits: float = 0.0
-    usd: float = 0.0
-
-
 @dataclass(frozen=True, repr=False)
 class Estimate:
-    """What calls would cost, priced without making them."""
+    """What calls would cost in dollars, priced without making them, or what calls cost.
+
+    `cells` are what they are priced by, and `usd` the total:
+    `fresh_usd`, `cached_usd` and `query_usd` are its parts, each kind of
+    cell at its model's rate. `models` are the models priced with their
+    members (an ensemble costs its members times as much); `warnings` what
+    to know before making the calls. An estimator's `usage_` adds its
+    calls up in one.
+    """
 
     calls: int = 0
     rows: int = 0
-    credits: float = 0.0
+    cells: Cells = field(default_factory=Cells)
     usd: float = 0.0
-    large_context: LargeContext | None = None
+    fresh_usd: float = 0.0
+    cached_usd: float = 0.0
+    query_usd: float = 0.0
+    models: tuple[PricedModel, ...] = ()
     warnings: tuple[str, ...] = ()
 
     def __add__(self, other: Estimate) -> Estimate:
         """Two estimates together."""
-        large = None
-        if self.large_context or other.large_context:
-            a = self.large_context or LargeContext()
-            b = other.large_context or LargeContext()
-            large = LargeContext(
-                a.gpu_seconds + b.gpu_seconds, a.credits + b.credits, a.usd + b.usd
-            )
         return Estimate(
-            self.calls + other.calls,
-            self.rows + other.rows,
-            round(self.credits + other.credits, 6),
-            round(self.usd + other.usd, 9),
-            large,
-            self.warnings + other.warnings,
+            calls=self.calls + other.calls,
+            rows=self.rows + other.rows,
+            cells=self.cells + other.cells,
+            usd=round(self.usd + other.usd, 9),
+            fresh_usd=round(self.fresh_usd + other.fresh_usd, 9),
+            cached_usd=round(self.cached_usd + other.cached_usd, 9),
+            query_usd=round(self.query_usd + other.query_usd, 9),
+            models=tuple(dict.fromkeys(self.models + other.models)),
+            warnings=self.warnings + other.warnings,
         )
 
     def __repr__(self) -> str:
-        """`Estimate(calls=6, rows=19539, credits=39.1, usd=0.0391)`."""
-        text = (
-            f"Estimate(calls={self.calls}, rows={self.rows}, "
-            f"credits={self.credits:g}, usd={self.usd:g}"
-        )
-        if self.large_context is not None:
-            text += f", large_context={self.large_context!r}"
-        return text + ")"
+        """`Estimate(calls=6, rows=19539, usd=0.0391)`."""
+        return f"Estimate(calls={self.calls}, rows={self.rows}, usd={self.usd:g})"
 
 
 # The spec's `Selection`, property for property, as api/openapi.yaml's
@@ -1536,11 +1571,10 @@ class ContextUse:
     What its selection read, where it read them: `core` rows drawn by
     `kind`, and `neighbors` nearest rows per query; `key` where queries
     read contexts by key, and `window` where each read only the rows before
-    its time. `cells` is the context's rows times its input columns, which
-    the large-context line is drawn in, and `read_cells` the rows each query
-    read times them. `unread_targets` counts a regression's labeled rows
-    left out because their target gives no finite number; the answer's
-    `warnings` name each cause. `width` is the context's encoder width in
+    its time. `cells` is the context's rows times its input columns, and
+    `read_cells` the rows each query read times them. `unread_targets`
+    counts a regression's labeled rows left out because their target gives
+    no finite number; the answer's `warnings` name each cause. `width` is the context's encoder width in
     model features. `source` is the context's kind (`snapshot`, `request`
     or `live`), `name` and `version` a live context's, `digest` a
     snapshot's, and `as_of` the instant a live context was read as of.
@@ -1581,7 +1615,8 @@ class Predictions:
 
     `table` has `id` (when the predictor declares one), then `label` and a
     `p_<class>` column per class, or `value` and a `q_<level>` per quantile.
-    `gpu_seconds` is the large-context meter, set only past its line;
+    `usd` is what the call cost and `cells` what it was priced by;
+    `fresh_usd`, `cached_usd` and `query_usd` are the parts of `usd`.
     `timing` keeps queueing and cold start apart from compute. `calls` is
     the model calls the engine made, its `timing.calls`, which the usage
     copies. `warnings` say where the call read fewer context rows than it
@@ -1602,11 +1637,13 @@ class Predictions:
     model: str
     task: str | None
     rows: int
-    credits: float
     usd: float
     request_id: str | None
     table: pyarrow.Table
-    gpu_seconds: float | None = None
+    cells: Cells = field(default_factory=Cells)
+    fresh_usd: float = 0.0
+    cached_usd: float = 0.0
+    query_usd: float = 0.0
     timing: Timing | None = None
     context: ContextUse | None = None
     notes: tuple[str, ...] = ()
@@ -1629,14 +1666,13 @@ class Predictions:
         return self.table.num_rows
 
     def __repr__(self) -> str:
-        """`Predictions 5 rows with tabicl-v2-classifier  0.01 credits ($0.00001)`."""
-        from generalforecast._render import model_name
+        """`Predictions 5 rows with tabicl-v2-classifier  390,790 cells, $0.39`."""
+        from generalforecast._render import cost, model_name
 
         model = model_name(self.model)
-        text = f"Predictions {self.rows:,} rows with {model}  {self.credits:g} credits ({money(self.usd)})"
-        if self.gpu_seconds:
-            text += f"  {self.gpu_seconds:g} GPU seconds"
-        return text
+        return (
+            f"Predictions {self.rows:,} rows with {model}  {cost(self.usd, self.cells)}"
+        )
 
 
 @dataclass(frozen=True)
@@ -1913,12 +1949,82 @@ class UploadLimits:
 
 
 @dataclass(frozen=True)
+class Entitlements:
+    """What a workspace's plan allows, with any overrides applied.
+
+    `limits` by key: `seats`, `deployed_predictors`, `context_cells` (a
+    context holds fewer cells, rows times columns, than this),
+    `concurrent_requests`, `fine_tuning_runs`, `experiment_runs`,
+    `experiments`, `open_uploads` and `storage_bytes`, each a whole number
+    or None for unlimited. `features` by key: `training`, `retrieval`,
+    `licensed_models`, `audit_logs` and `hipaa` are true or false,
+    `priority` is `standard`, `prioritized` or `dedicated`, and `support`
+    `community` or `private`.
+    """
+
+    limits: Mapping[str, int | None] = field(default_factory=dict)
+    features: Mapping[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, repr=False)
+class Plan:
+    """A workspace's plan and this month's spend, in dollars: `GET /v1/organization/plan`.
+
+    `plan` is `starter`, `premium` or `enterprise`, and `plan_name` how
+    the console names it. `period` is the calendar month (UTC) the spend is
+    of, `2026-12`. `included_usd` is the usage the plan includes each
+    month, which does not roll over; `spent_usd` what the month has used,
+    and `available_usd` what is left before calls are refused, past the
+    included usage up to the overage cap, or None for unlimited.
+    `entitlements` are the plan's limits and features, and `used` how much
+    of each counted limit is taken now (`seats`, `deployed_predictors`,
+    `concurrent_requests`, `storage_bytes`, `open_uploads`). `upgrade_url`
+    is the console's billing page.
+    """
+
+    plan: str
+    plan_name: str = ""
+    period: str = ""
+    included_usd: float = 0.0
+    spent_usd: float = 0.0
+    available_usd: float | None = None
+    entitlements: Entitlements = field(default_factory=Entitlements)
+    used: Mapping[str, int] = field(default_factory=dict)
+    upgrade_url: str | None = None
+
+    @property
+    def limits(self) -> Mapping[str, int | None]:
+        """The plan's limits, `entitlements.limits`."""
+        return self.entitlements.limits
+
+    @property
+    def features(self) -> Mapping[str, Any]:
+        """The plan's features, `entitlements.features`."""
+        return self.entitlements.features
+
+    def __repr__(self) -> str:
+        """`Plan Starter  2026-12  $12.50 of $30.00 included spent, $17.50 available`."""
+        parts = [f"Plan {self.plan_name or self.plan}", self.period, spend(self)]
+        return "  ".join(part for part in parts if part)
+
+
+def spend(plan: Plan) -> str:
+    """`$12.50 of $30.00 included spent, $17.50 available`, or unlimited past the included usage."""
+    text = f"{money(plan.spent_usd)} of {money(plan.included_usd)} included spent"
+    if plan.available_usd is None:
+        return text + ", no cap"
+    return text + f", {money(plan.available_usd)} available"
+
+
+@dataclass(frozen=True)
 class Me:
     """Who the credential acts for.
 
     `trains` says whether the service fine-tunes models at all, and
     `limits` the sizes it takes data in; a device login's reply says
-    neither, so they are None there.
+    neither, so they are None there. `plan` is the workspace's plan and
+    this month's spend where it was read beside (`gf whoami` reads it),
+    None elsewhere and from a server without plans; `gf.plan()` reads it.
     """
 
     email: str | None
@@ -1929,6 +2035,7 @@ class Me:
     url: str
     trains: bool | None = None
     limits: UploadLimits | None = None
+    plan: Plan | None = None
 
 
 FINE_TUNE_STATES = ("queued", "running", "finished", "failed", "cancelled")
@@ -2181,6 +2288,21 @@ class Lineage:
     events: tuple[RunEvent, ...] = ()
 
 
+@dataclass(frozen=True)
+class FineTuneEstimate:
+    """What a fine-tuning run's steps are estimated to cost: `cells` at the base's training rate, in dollars.
+
+    A run trains on `rows_per_step` rows of `columns` columns at each of
+    its `steps`, so `cells` is their product.
+    """
+
+    cells: int = 0
+    usd: float = 0.0
+    steps: int = 0
+    rows_per_step: int | None = None
+    columns: int | None = None
+
+
 @dataclass(frozen=True, repr=False)
 class FineTuneRun:
     """A fine-tuning run: the one that publishes version `<name>@ft<version>`.
@@ -2193,11 +2315,12 @@ class FineTuneRun:
     read from the run's metrics events. In the API, CLI and console it is a run.
 
     `attempt` counts the run's attempts (a preempted one starts another).
-    `seconds` are the GPU seconds its budget counts, charged or still
-    pending; `charged_seconds` those of attempts that ended charged,
-    `pending_seconds` those not yet settled, and `voided_seconds` those
-    lost on the service's side, never charged. `credits` and `usd` are
-    what `seconds` cost.
+    `cells` are the training cells its budget counts, charged or still
+    pending; `charged_cells` those of attempts that ended charged,
+    `pending_cells` those not yet settled, and `voided_cells` those lost on
+    the service's side, never charged. `usd` is what `cells` cost, in
+    dollars. `estimate` is what its plan's steps are estimated to cost,
+    None for a base the price book has no training price for.
     """
 
     model: str
@@ -2230,12 +2353,12 @@ class FineTuneRun:
     tags: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     attempt: int = 0
-    seconds: float = 0.0
-    charged_seconds: float = 0.0
-    voided_seconds: float = 0.0
-    pending_seconds: float = 0.0
-    credits: float = 0.0
+    cells: int = 0
+    charged_cells: int = 0
+    voided_cells: int = 0
+    pending_cells: int = 0
     usd: float = 0.0
+    estimate: FineTuneEstimate | None = None
     error: str | None = None
     origin: Origin | None = None
     created: datetime | None = None
@@ -2270,9 +2393,9 @@ class FineTuneRun:
             waiting = waiting.get("pending")
         state = str(data.get("state") or "queued")
         error = data.get("error") or (data.get("reason") if state == "failed" else None)
-        credits = float(usage.get("credits", data.get("credits")) or 0.0)
-        seconds = float(usage.get("gpu_seconds", data.get("seconds")) or 0.0)
-        charged = float(usage.get("charged_gpu_seconds") or 0.0)
+        cells = int(usage.get("cells") or 0)
+        charged = int(usage.get("charged_cells") or 0)
+        estimate = data.get("estimate")
         warnings = tuple(
             str(w.get("code") or w.get("message") or w)
             if isinstance(w, Mapping)
@@ -2323,12 +2446,14 @@ class FineTuneRun:
             tags=tuple(data.get("tags") or ()),
             warnings=warnings,
             attempt=int(data.get("attempt") or 0),
-            seconds=seconds,
-            charged_seconds=charged,
-            voided_seconds=float(usage.get("voided_gpu_seconds") or 0.0),
-            pending_seconds=max(seconds - charged, 0.0),
-            credits=credits,
-            usd=float(usage.get("usd", data.get("usd", credits / 1000)) or 0.0),
+            cells=cells,
+            charged_cells=charged,
+            voided_cells=int(usage.get("voided_cells") or 0),
+            pending_cells=max(cells - charged, 0),
+            usd=float(usage.get("usd") or 0.0),
+            estimate=load(FineTuneEstimate, estimate)
+            if isinstance(estimate, Mapping)
+            else None,
             error=error.get("message") if isinstance(error, Mapping) else error,
             origin=load(Origin, data["origin"])
             if isinstance(data.get("origin"), Mapping)
@@ -2386,8 +2511,8 @@ class Batch:
 
     `state` is `planning`, `running`, `assembling`, then `done`, `failed`
     or `cancelled`. `rows_done` of `rows` are answered, in `chunks_done` of
-    `chunks` (None while it is planned); `credits` and `usd` are what the
-    answered chunks were metered. `errors` are the latest chunk failures,
+    `chunks` (None while it is planned); `usd` is what the answered chunks
+    cost, in dollars, and `cells` what they were priced by. `errors` are the latest chunk failures,
     and `error` why a failed batch failed. `parts` are its results, Parquet parts
     once it is done, ordered by `key`, the queries' id column (`row`, each
     query's row number, when the batch named none).
@@ -2410,8 +2535,8 @@ class Batch:
     chunks: int | None = None
     chunks_done: int = 0
     chunks_running: int = 0
-    credits: float = 0.0
     usd: float = 0.0
+    cells: Cells = field(default_factory=Cells)
     errors: tuple[BatchChunkError, ...] = ()
     error: str | None = None
     parts: tuple[BatchPart, ...] = ()
@@ -2443,8 +2568,10 @@ class Batch:
             chunks=chunks.get("total"),
             chunks_done=int(chunks.get("done") or 0),
             chunks_running=int(chunks.get("running") or 0),
-            credits=float(cost.get("credits") or 0.0),
             usd=float(cost.get("usd") or 0.0),
+            cells=load(Cells, cost["cells"])
+            if isinstance(cost.get("cells"), Mapping)
+            else Cells(),
             errors=tuple(loads(BatchChunkError, data.get("errors"))),
             error=error if isinstance(error, str) else None,
             parts=tuple(loads(BatchPart, data.get("results"))),
@@ -2512,9 +2639,11 @@ class Batch:
         return self._call(_ops.batch_results(self, path))
 
     def __repr__(self) -> str:
-        """`Batch batch-5d0c... running  74,000 of 250,000 rows  148 credits ($0.148)`."""
+        """`Batch batch-5d0c... running  74,000 of 250,000 rows  $0.15`."""
+        from generalforecast._render import cost
+
         text = f"Batch {self.id} {self.state}  {self.rows_done:,} of {self.rows:,} rows"
-        return text + f"  {self.credits:g} credits ({money(self.usd)})"
+        return text + f"  {cost(self.usd, self.cells)}"
 
 
 def _rebind(value: Any, client: Any) -> Any:
