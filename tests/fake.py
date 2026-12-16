@@ -1505,10 +1505,7 @@ def _batch_cost(job: dict[str, Any]) -> dict[str, Any]:
     rows = job["progress"]["rows"]["total"]
     inputs = job["_table"].num_columns if job["_table"] is not None else 14
     cost = priced(rows, fresh=26048 * (inputs + 1), queries=rows * inputs)
-    return {
-        key: cost[key]
-        for key in ("usd", "cells", "fresh_usd", "cached_usd", "query_usd")
-    }
+    return {key: cost[key] for key in ("usd", "cells")}
 
 
 def _job(fake: Fake, name: str, batch: str) -> dict[str, Any]:

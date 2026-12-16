@@ -26,8 +26,6 @@ from jsonschema.exceptions import best_match
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
-from tests import pricing_v2
-
 SPEC_PATH = Path(__file__).resolve().parents[1] / "api" / "openapi.yaml"
 BASE = "urn:gf-openapi"
 
@@ -37,8 +35,8 @@ BASE = "urn:gf-openapi"
 # `warm_shapes` (the plane sends `bounds` alone).
 @cache
 def spec() -> dict[str, Any]:
-    """The contract, with gfi's pricing v2 laid over a pin that predates it (`tests/pricing_v2.py`)."""
-    return pricing_v2.applied(yaml.safe_load(SPEC_PATH.read_text()))
+    """The contract."""
+    return yaml.safe_load(SPEC_PATH.read_text())
 
 
 @dataclass(frozen=True)

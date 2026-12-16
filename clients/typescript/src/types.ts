@@ -54,10 +54,14 @@ export interface Resource {
   name: string;
 }
 
-/** the fields every request and reply carries */
+/**
+ * the fields every request and reply carries. A request to a hosted plane may leave
+ * `project` out: the route, the API key or the signed-in person's organization names
+ * it, and the reply carries it. `gf serve` takes it in every request.
+ */
 export interface Envelope {
   api_version: "gf/v1";
-  project: Name;
+  project?: Name;
   request_id: string;
   resource: Resource;
 }
@@ -65,38 +69,49 @@ export interface Envelope {
 /**
  * ValidationError 422, NotFound 404, Unauthorized 401 or 403, CapacityExceeded 413 (a
  * request body past one request's bytes), 422 (a request past a model's or the policy's
- * limit) or 429 (a quota or a rate), ModelNotReady 503 (a model, or the pool serving
- * it, is loading, starting or out of room for the call now), Internal 500, 502 or 504
- * (the service failed or did not finish), Conflict 409 (a compare-and-swap on a stale
- * generation), Unsupported 501 (an operation this server does not offer, such as a
- * hosted route on gf serve), PaymentRequired 402 (the workspace's plan or credit does
- * not cover the request), AmbiguousReference 422 (a short model name whose task nothing
- * decides: pass `task`, or the full id), Unavailable 503 (a service the request needs,
- * such as a database, storage or a control plane, is down for now) or 504 (it did not
- * answer in time). Every error has a `class`, which says who acts on it: `caller` (the
- * request must change; a retry gets the same answer), `capacity` (the service is busy
- * or starting; wait `Retry-After` and send the same request again) or `fault` (the
- * service failed; report it with the request id). An answer carries `Retry-After` if
- * and only if its class is `capacity`, so a client retries exactly those. A code the
- * server raises that is not in this enum is sent as the enum code it folds into, with
- * the code itself, in snake case, as `reason`: `CredentialUnavailable` 503 is
- * `Unavailable` with reason `credential_unavailable`. `x-reasons` lists every code a
- * General Forecast service raises, with the enum code it is sent as, its status, its
- * class and what it means; it is the one table every service and client folds codes by.
- * Hosted fine-tuning's gates, with their `reason`: `PaymentRequired` 402
- * `plan_required` (fine-tuning, and the training store's uploads and synthetic batches
- * that feed it, need a Pro or Enterprise plan; a context's upload needs no plan) and
- * `credits_exhausted` (an enforced workspace has used its credits, which also refuses
- * predictions); `Unauthorized` 403 `fine_tuning_unavailable` (fine-tuning is not turned
- * on for the project); `CapacityExceeded` 429 `run_limit_reached` (the project has as
- * many runs queued or running as it may). No upload, context or snapshot is refused for
- * a quota: a project keeps as many as it likes. That 429 carries `limit` and `actual`,
- * is of class `caller` and lifts only when the caller ends a run; a 429 `rate_limited`
- * is of class `capacity`, passes on its own and carries `Retry-After`. A run's create
- * is refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
- * queued or running) or `base_mismatch` (the fine-tune's versions train from another
- * base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
- * base).
+ * limit) or 429 (a quota, a rate or the plan's concurrent requests), ModelNotReady 503
+ * (a model, or the pool serving it, is loading, starting or out of room for the call
+ * now), Internal 500, 502 or 504 (the service failed or did not finish), Conflict 409
+ * (a compare-and-swap on a stale generation), Unsupported 501 (an operation this server
+ * does not offer, such as a hosted route on gf serve), PaymentRequired 402 (the
+ * workspace's plan does not include or allow the request, or the workspace reached its
+ * spend limit), AmbiguousReference 422 (a short model name whose task nothing decides:
+ * pass `task`, or the full id), Unavailable 503 (a service the request needs, such as a
+ * database, storage or a control plane, is down for now) or 504 (it did not answer in
+ * time). Every error has a `class`, which says who acts on it: `caller` (the request
+ * must change; a retry gets the same answer), `capacity` (the service is busy or
+ * starting; wait `Retry-After` and send the same request again) or `fault` (the service
+ * failed; report it with the request id). An answer carries `Retry-After` if and only
+ * if its class is `capacity`, so a client retries exactly those. A code the server
+ * raises that is not in this enum is sent as the enum code it folds into, with the code
+ * itself, in snake case, as `reason`: `CredentialUnavailable` 503 is `Unavailable` with
+ * reason `credential_unavailable`. `x-reasons` lists every code a General Forecast
+ * service raises, with the enum code it is sent as, its status, its class and what it
+ * means; it is the one table every service and client folds codes by. The hosted plan's
+ * gates, with their `reason`; `GET /v1/organization/plan` and `GET /v1/pricing` list a
+ * plan's terms: `PaymentRequired` 402 `spend_limit_reached` (the workspace has used the
+ * month's included usage and, where it pays as it goes, its overage cap, or it has no
+ * payment method on file past the included usage; it refuses predictions and
+ * fine-tuning alike); `plan_limit_reached` (a counted limit of the workspace's plan:
+ * `param` names it, `seats`, `deployed_predictors`, `context_cells`,
+ * `fine_tuning_runs`, `experiment_runs`, `experiments`, `open_uploads` or
+ * `storage_bytes`, with `limit`, `actual`, `unit` (`items` for a count, `cells` for
+ * `context_cells`, `bytes` for `storage_bytes`) and a `hint` to upgrade or contact
+ * sales); `plan_required` (a feature the workspace's plan does not include: `param`
+ * names it, `training` for fine-tuning and the training store's uploads and synthetic
+ * batches that feed it, `retrieval` or `licensed_models`, with a `hint`; a context's
+ * upload needs no plan); `CapacityExceeded` 429 `concurrency_limit_reached` (the
+ * workspace has as many predictions in flight as its plan allows: `param`
+ * `concurrent_requests`, `limit`, `actual` and `unit` `items`, of class `capacity` with
+ * `Retry-After`). Hosted fine-tuning's other gates: `Unauthorized` 403
+ * `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
+ * `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
+ * running as it may). That 429 carries `limit` and `actual`, is of class `caller` and
+ * lifts only when the caller ends a run; a 429 `rate_limited` is of class `capacity`,
+ * passes on its own and carries `Retry-After`. A run's create is refused with
+ * `Conflict` 409 `run_active` (another run of the fine-tune is still queued or running)
+ * or `base_mismatch` (the fine-tune's versions train from another base), and with
+ * `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the base).
  */
 export const ERROR_CODES = ["ValidationError", "NotFound", "Unauthorized", "CapacityExceeded", "ModelNotReady", "Internal", "Conflict", "Unsupported", "PaymentRequired", "AmbiguousReference", "Unavailable"] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
@@ -110,7 +125,10 @@ export type ErrorCode = (typeof ERROR_CODES)[number];
  * to do instead (`hint`) and, where uploading the table is the way past the limit,
  * where it goes (`upload_route`). Its status is 413 for a request body past one
  * request's bytes (reason `body_too_large`), 422 for a request past a model's or the
- * policy's limit, and 429 for a quota that lifts when the caller acts.
+ * policy's limit, and 429 for a quota that lifts when the caller acts. A request past a
+ * limit of the workspace's plan is the same record as `PaymentRequired` 402 with reason
+ * `plan_limit_reached` and `param` naming the limit, and one past the plan's concurrent
+ * requests is `CapacityExceeded` 429 `concurrency_limit_reached` of class `capacity`.
  */
 export interface ApiError {
   code: ErrorCode;
@@ -143,7 +161,8 @@ export type Kind = "int" | "float" | "0/1" | "category" | "text" | "timestamp" |
 /**
  * inputs by rule rather than by list: `exclude` removes columns from the inferred set,
  * `types` overrides inferred types; a forecaster's `past` and `future` are inputs
- * whatever else is, and its other inputs are past covariates
+ * whatever else is, and its other inputs are past covariates. An excluded column may
+ * still key each query's context, as `selection.group_by` or `selection.match`
  */
 export interface Inputs {
   exclude?: string[];
@@ -204,37 +223,40 @@ export type ColumnType = "number" | "category" | "text" | "boolean" | "date" | "
  * were not asked, and counts it in `context.key.skipped` and the warnings. `unkeyed`
  * goes with `group_by` or `match`. `match` and `group_by` both key a query's context,
  * so a selection gives one; gf serve and a predictor read in process refuse `match`.
- * `before: time` reads, for each query, only the context rows strictly before its own
- * time, in the predictor's time column: a query without one is refused, a context whose
- * labeled rows include some without a time is refused, naming how many, at deploy and
- * again when a call binds it, as a live context's rows change, and an ad hoc call,
- * which names no time column, refuses `before`. Times compare in UTC: a time with a
- * zone is read as its UTC instant, and one without a zone is read as though it were
- * UTC, so give the context's and the queries' times the same way. `bucket` rounds each
- * query's time down to its bucket's start, so every query of a bucket reads one window,
- * encoded once: a span such as `1d`, `7d`, `12h` or `30min` for a column of dates and
- * times, or a whole number of a numeric column's units. Buckets are counted from time
- * 0, 1970-01-01 at midnight UTC for dates and times: `1d` starts at each UTC midnight,
- * and `7d` or `1w` on a Thursday, the weekday of 1970-01-01. A span is at most about
- * 292,000 years, what times in microseconds hold. Without `core` or `neighbors`, each
- * distinct window is a context read whole and encoded on its own, so a call reads at
- * most 64 of them (`CapacityExceeded`, `unit: items`); a `bucket` its queries share, or
- * a core and neighbors, keeps a call within that. Under `before`, each query's nearest
- * rows are searched on the server that holds the context rather than by the shared
- * search, so calls on a large context take longer. `before` reads with a context by
- * key: under `group_by` a query reads the core drawn from the rows before its time and
- * up to `neighbors` of its key's rows before its time, filled with the rows before its
- * time nearest them, one context a key and window; under `match` it reads its nearest
- * rows among its key's rows before its time. A key with no row before a query's time
- * reads as a key the context does not hold, as `unkeyed` says: the whole context's rows
- * before its time nearest it, or no prediction. A query no context row comes before, as
- * one at or before the context's earliest time, has no rows to read, and no model
- * predicts from none: `empty` says what it gets. `skip`, the default, answers it with
- * no prediction, its row holding its id and `skipped: no_earlier_rows`, answers every
- * other query as though it were not asked, and counts it in `context.window.skipped`
- * and the answer's warnings; `refuse` refuses the whole call (`EmptyContext`, `param:
- * selection.empty`). `empty` goes with `before` alone. A predictor read in process
- * refuses `before`
+ * Either names columns of the context, inputs or not: a column `exclude` leaves out of
+ * the inputs, or a list of `inputs` does not name, still keys each query's context
+ * under either, and is never a feature the model reads. Queries carry the key, or are
+ * refused naming it. `before: time` reads, for each query, only the context rows
+ * strictly before its own time, in the predictor's time column: a query without one is
+ * refused, a context whose labeled rows include some without a time is refused, naming
+ * how many, at deploy and again when a call binds it, as a live context's rows change,
+ * and an ad hoc call, which names no time column, refuses `before`. Times compare in
+ * UTC: a time with a zone is read as its UTC instant, and one without a zone is read as
+ * though it were UTC, so give the context's and the queries' times the same way.
+ * `bucket` rounds each query's time down to its bucket's start, so every query of a
+ * bucket reads one window, encoded once: a span such as `1d`, `7d`, `12h` or `30min`
+ * for a column of dates and times, or a whole number of a numeric column's units.
+ * Buckets are counted from time 0, 1970-01-01 at midnight UTC for dates and times: `1d`
+ * starts at each UTC midnight, and `7d` or `1w` on a Thursday, the weekday of
+ * 1970-01-01. A span is at most about 292,000 years, what times in microseconds hold.
+ * Without `core` or `neighbors`, each distinct window is a context read whole and
+ * encoded on its own, so a call reads at most 64 of them (`CapacityExceeded`, `unit:
+ * items`); a `bucket` its queries share, or a core and neighbors, keeps a call within
+ * that. Under `before`, each query's nearest rows are searched on the server that holds
+ * the context rather than by the shared search, so calls on a large context take
+ * longer. `before` reads with a context by key: under `group_by` a query reads the core
+ * drawn from the rows before its time and up to `neighbors` of its key's rows before
+ * its time, filled with the rows before its time nearest them, one context a key and
+ * window; under `match` it reads its nearest rows among its key's rows before its time.
+ * A key with no row before a query's time reads as a key the context does not hold, as
+ * `unkeyed` says: the whole context's rows before its time nearest it, or no
+ * prediction. A query no context row comes before, as one at or before the context's
+ * earliest time, has no rows to read, and no model predicts from none: `empty` says
+ * what it gets. `skip`, the default, answers it with no prediction, its row holding its
+ * id and `skipped: no_earlier_rows`, answers every other query as though it were not
+ * asked, and counts it in `context.window.skipped` and the answer's warnings; `refuse`
+ * refuses the whole call (`EmptyContext`, `param: selection.empty`). `empty` goes with
+ * `before` alone. A predictor read in process refuses `before`
  */
 export interface Selection {
   strategy?: "exact";
@@ -254,24 +276,37 @@ export interface Selection {
 }
 
 /**
- * a model by its short name, such as `tabicl-v2`, or its full id; a short name resolves
- * to its family's entry for the task given, else the task inferred from the target
- * column, else the family's only task
+ * short names or full ids, each with an optional pin and variant suffix, joined by `+`
+ * into a blend: `kumo-large*4`, `kumo-large+tabicl-v2`,
+ * `kumo-large@3*2+general-forecast/tabicl-v2-classifier`
  */
-export type ModelField = ModelId | ModelName;
+export type ModelBlend = string;
+
+/**
+ * a model by its short name, such as `tabicl-v2`, or its full id, or a variant or blend
+ * of either, such as `kumo-large*4` or `kumo-large+tabicl-v2`; a short name resolves to
+ * its family's entry for the task given, else the task its members share, else the task
+ * inferred from the target column, else the family's only task. A predictor's spec and
+ * an estimate also take one version of the project's fine-tune, as `acme/credit@ft3`
+ * or, the calling project's, `credit@ft3`, which the spec keeps as `acme/credit@ft3`;
+ * one the project does not publish, another project's alike, is 404 `NotFound` naming
+ * it, and the fine-tune's name without a version is 422 naming its latest. An ad hoc
+ * call takes catalog models only: a fine-tune is served through a predictor
+ */
+export type ModelField = ModelId | ModelName | ModelBlend;
 
 /**
  * what a call's float32 matrix multiplies run at. `fast` lets them take TensorFloat-32
- * where the GPU has it; `exact` keeps them float32 and is priced higher. `fast_half` is
- * experimental, priced as `fast` and kept for measuring alone: fast's matrix multiplies
- * with half-precision attention (float16 cuDNN on a GPU). It becomes `fast` or goes
- * once measured. A context is fit and encoded apart at each, so an answer at one never
- * reads what another computed. A result says the precision it ran at. The hosted
- * service attends and caches contexts in float16 at `fast` already, so there
- * `fast_half` answers as `fast` does. `exact` attends in float32 too, over the same
- * float16 caches, so its limits are fast's. On the hosted service a context's every
- * call reads it through the same kernels, its first included, so the same call answers
- * the same, whatever else shares its step.
+ * where the GPU has it; `exact` keeps them float32 and costs the same. `fast_half` is
+ * experimental and kept for measuring alone: fast's matrix multiplies with
+ * half-precision attention (float16 cuDNN on a GPU). It becomes `fast` or goes once
+ * measured. A context is fit and encoded apart at each, so an answer at one never reads
+ * what another computed. A result says the precision it ran at. The hosted service
+ * attends and caches contexts in float16 at `fast` already, so there `fast_half`
+ * answers as `fast` does. `exact` attends in float32 too, over the same float16 caches,
+ * so its limits are fast's. On the hosted service a context's every call reads it
+ * through the same kernels, its first included, so the same call answers the same,
+ * whatever else shares its step.
  */
 export type Precision = "fast" | "exact" | "fast_half";
 
@@ -286,7 +321,8 @@ export interface SnapshotReference {
  * /snapshots?digest=`), and `queries` as rows, or as the Arrow stream the request is.
  * `exclude`, `types`, `past` and `future` take a predictor spec's forms beside
  * `inputs`, or sit in `inputs` as `Inputs`, once. The target column decides a short
- * model name's entry; there is no `task`
+ * model name's entry; there is no `task`. `model` is a catalog model's: a fine-tune is
+ * served through a predictor, never ad hoc
  */
 export interface Manifest {
   exclude?: string[];
@@ -311,57 +347,52 @@ export interface Manifest {
 }
 
 /**
- * the contexts a call's queries read: `count` contexts of `read` rows each (R', the
- * context's `read`), as many as the engine encoded for the call (the context's
- * `contexts`) or one they share, `paid` of them charged in this call (0 for a predictor
- * revision's context its first call paid for), and the `queries` that read them
+ * cells, one row of one column each, by the part of a call they are priced as: the
+ * context cells the engine encoded (`fresh`), those it read already encoded (`cached`),
+ * and the query rows times their input columns (`queries`). Each model of a call reads
+ * them all, so its price multiplies them by its members; a total of several calls is
+ * the sum of theirs
  */
-export interface PricedContexts {
-  read: number;
-  count: number;
-  paid: number;
+export interface Cells {
+  fresh: number;
+  cached: number;
   queries: number;
 }
 
 /**
- * one model of a call as its price reads it, its price book key and its members
- * (estimators times codes)
+ * one model of a call as the price book reads it: its key there, the catalog name less
+ * its task, such as `tabicl-v2` (a fine-tune's is its base's), and its members
+ * (estimators times codes), each of which reads the call's cells
  */
 export interface PricedModel {
   model: string;
   members: number;
 }
 
-/** the price book versions a price was computed in, its rates' and its models' */
-export interface PriceBookVersion {
-  rates: number;
-  models: string;
-}
-
 /**
- * what a call is billed. `calls` is the model calls the engine made to answer it, its
- * result's `timing.calls`. Where the call price meters the workspace, a call is billed
- * its price, the context charge and the query charge, shown with what they were
- * computed from: each size of context its queries read (`contexts`, R' each), F
- * (`width`), Q (`queries`), its precision, each model's members and the price books'
- * versions. Elsewhere it is billed its scored rows, and past the large-context line
- * (`large_context_cells` in the price book) the GPU seconds of its own execution
- * (`gpu_seconds`)
+ * what a call is billed, in US dollars. `calls` is the model calls the engine made to
+ * answer it, its result's `timing.calls`, and `rows` its query rows. A call is priced
+ * by its cells, one row of one column each, in three parts (`cells`): `fresh`, the
+ * context cells the engine encoded for the call (a predictor revision's own context is
+ * fresh on its first answered call only); `cached`, the context cells it read already
+ * encoded; and `queries`, its query rows times their input columns. A context's columns
+ * are its input columns plus its target. Each part, times each model's `members`, is
+ * priced at the price book's dollars per million cells for the model, a fine-tune at
+ * its base model's price: `fresh_usd`, `cached_usd` and `query_usd`, which `usd` sums.
+ * `exact` precision costs the same as `fast`. `price_book` is the version of the price
+ * book the call was priced in. Dollars are rounded to 6 decimals
  */
 export interface Usage {
-  calls?: number;
+  calls: number;
   rows: number;
-  credits: number;
+  precision: Precision;
+  cells: Cells;
+  models: PricedModel[];
   usd: number;
-  gpu_seconds?: number | null;
-  context_credits?: number;
-  query_credits?: number;
-  contexts?: PricedContexts[];
-  width?: number;
-  queries?: number;
-  precision?: Precision;
-  models?: PricedModel[];
-  price_book?: PriceBookVersion;
+  fresh_usd: number;
+  cached_usd: number;
+  query_usd: number;
+  price_book: number;
 }
 
 /**
@@ -507,7 +538,9 @@ export interface ContextInfo {
   how?: ReadHow;
   why?: ReadWhy;
   contexts?: number;
+  held?: number;
   width?: number;
+  inputs?: number;
 }
 
 /**
@@ -570,7 +603,8 @@ export type PredictionId = string;
  * current run, or its rows where it counts no items; its query rows answered; its share
  * done, `percent`, and the seconds its phase has left at the rate it has moved
  * (`eta_seconds`); when the plane stops waiting for it (`deadline`), which each report
- * that moves on extends; and when it last reported (`updated`)
+ * that moves on extends, a queued one's only as its `position` nears the front; and
+ * when it last reported (`updated`)
  */
 export interface PredictionProgress {
   phase: "queued" | "loading" | "fit" | "encode" | "decode" | null;
@@ -930,8 +964,9 @@ export interface ModelListReply extends Envelope {
 export interface Build {
   commit: string | null;
   version: string | null;
-  gf_commit: string | null;
+  gf_commit?: string | null;
   gf_version: string | null;
+  journal?: number;
 }
 
 export interface Health {
@@ -990,13 +1025,12 @@ export interface ProjectCreateRequest extends Envelope {
  * A project permission a key or role holds. Fine-tuning's: `snapshots:read` reads
  * snapshots, `snapshots:write` uploads and deletes them, `runs:read` reads runs and
  * their lineage, and `runs:write` creates and cancels runs; `models:read` reads the
- * fine-tunes runs publish. The admin and editor roles hold all four; the viewer role
- * holds `snapshots:read` and `runs:read`. `sources:manage` adds, tests, rotates and
- * deletes data sources and prepares the workspace's identity for them
- * (`sources.prepare`); only the admin role holds it, so only an admin can create a key
- * that carries it. `GET /auth/status` lists every permission with the roles that hold
- * it. The service may grant permissions this list does not name yet, so a client keeps
- * any `<group>:<action>` name it does not know as it is.
+ * fine-tunes runs publish. The admin and member roles hold all five. `sources:manage`
+ * adds, tests, rotates and deletes data sources and prepares the workspace's identity
+ * for them (`sources.prepare`); only the admin role holds it, so only an admin can
+ * create a key that carries it. `GET /auth/status` lists every permission with the
+ * roles that hold it. The service may grant permissions this list does not name yet, so
+ * a client keeps any `<group>:<action>` name it does not know as it is.
  */
 export type Permission = "predictors:read" | "predictors:write" | "predictors:predict" | "contexts:read" | "contexts:write" | "contexts:history" | "sources:read" | "sources:write" | "sources:manage" | "models:read" | "snapshots:read" | "snapshots:write" | "runs:read" | "runs:write" | "keys:read" | "keys:write" | "secrets:read" | "secrets:write" | "members:read" | "members:write" | "sso:read" | "sso:write" | "audit:read" | "operators:read" | "operators:write" | "projects:read" | string;
 
@@ -1319,6 +1353,22 @@ export interface RunEvaluation {
 }
 
 /**
+ * an amount of US dollars as a decimal string, such as `"30"` or `"0.05"`, which no
+ * JSON number rounds
+ */
+export type Dollars = string;
+
+/**
+ * the most a run may cost, in US dollars: a decimal string, such as `"50"`, or a
+ * number. The run finishes with reason `budget` at its next report once its `usage`
+ * reaches it, publishing the weights trained so far, as it does when its workspace
+ * reaches its spend limit
+ */
+export interface RunBudget {
+  usd: Dollars | number;
+}
+
+/**
  * How a run trains: its `steps`, how it samples episodes, the optimizer's settings and
  * its checkpoint settings, `{"steps": 200, "learning_rate": 5e-5, "episode_sampling":
  * {"rows": 1024}}`. A setting the trainer does not read is refused with 422.
@@ -1366,25 +1416,32 @@ export interface RunCurriculumPlan {
   save_only_model?: boolean;
 }
 
+/**
+ * the cells a run trained, its steps times each step's rows (its episodes' context and
+ * query rows) times the table's input columns plus its target, priced at the base
+ * model's `train` dollars per million cells. An attempt's cells are charged once it
+ * ends, and voided when it failed on the service's side
+ */
 export interface RunUsage {
-  gpu_seconds: number;
-  charged_gpu_seconds: number;
-  voided_gpu_seconds: number;
-  credits: number;
+  cells: number;
+  usd: number;
+  charged_cells: number;
+  voided_cells: number;
 }
 
 /**
- * what a fine-tune is estimated to cost: rate x (compile_seconds + steps x
- * step_seconds), the rate the price book's training rate
+ * what a fine-tune is estimated to cost: the cells it trains, `steps` times
+ * `rows_per_step` (each step's episodes' context and query rows) times `columns` (the
+ * table's input columns plus its target), priced at the base model's `train` dollars
+ * per million cells in the price book of version `price_book`
  */
 export interface FineTuneEstimate {
-  credits: number;
+  cells: number;
   usd: number;
   steps: number;
-  compile_seconds: number;
-  step_seconds: number;
-  rate: number;
-  price_book: PriceBookVersion;
+  rows_per_step: number;
+  columns: number;
+  price_book: number;
 }
 
 /**
@@ -1471,7 +1528,7 @@ export interface Run {
   progress: RunProgress | null;
   method: RunMethod;
   evaluation: RunEvaluation;
-  budget: Record<string, unknown> | null;
+  budget: RunBudget | null;
   seed: number;
   tags: RunTag[];
   plan: RunPlan | RunCurriculumPlan;
@@ -1543,7 +1600,7 @@ export interface RunCreate {
   phases?: RunPhase[];
   architecture?: RunArchitectureChange[];
   evaluation?: RunEvaluationRequest;
-  budget?: Record<string, unknown>;
+  budget?: RunBudget | null;
   seed?: number;
   tags?: RunTag[];
 }
@@ -2255,7 +2312,7 @@ export interface PermissionGrant {
   description: string;
   enforced: boolean;
   key_grantable: boolean;
-  roles: Array<"admin" | "editor" | "viewer" | "scorer">;
+  roles: Array<"admin" | "member">;
 }
 
 export interface KeyIdentity {
@@ -2264,6 +2321,12 @@ export interface KeyIdentity {
   project: Name;
   expires_at: number | null;
   ephemeral?: boolean;
+}
+
+/** an organization, by its id and its name */
+export interface OrganizationIdentity {
+  id: string;
+  display_name: string;
 }
 
 export interface WorkspaceIdentity {
@@ -2286,7 +2349,9 @@ export interface Principal {
  * resumable upload of up to `upload_bytes` (`csv_bytes` for a CSV, the same), sent in
  * chunks of `chunk_bytes` unless the upload names its own. A table holds at most
  * `upload_rows` rows (`snapshot_rows` the same); a JSON request body at most
- * `request_bytes`. No quota bounds what a project keeps
+ * `request_bytes`, 32 MiB. What a workspace keeps, and the uploads it has open at once,
+ * are bounded by its plan (`storage_bytes` and `open_uploads`, `GET
+ * /v1/organization/plan`)
  */
 export interface UploadLimits {
   snapshot_bytes: number;
@@ -2311,6 +2376,7 @@ export interface AuthStatus {
   key?: KeyIdentity;
   email?: string | null;
   machine?: string | null;
+  organization?: OrganizationIdentity | null;
   workspace?: WorkspaceIdentity | null;
   url?: string;
 }
@@ -2346,6 +2412,135 @@ export interface OrganizationList {
 
 export interface OrganizationListReply extends Envelope {
   result: OrganizationList;
+}
+
+/** a plan's key, in the order every surface lists them */
+export type Plan = "starter" | "premium" | "enterprise";
+
+/**
+ * a plan's counted limits, each a whole number or null for unlimited: `seats`, people
+ * in the organization, invitations still open included; `deployed_predictors`,
+ * predictors with an environment serving; `context_cells`, the cells a context may
+ * hold, its rows times its columns, which it must hold fewer than;
+ * `concurrent_requests`, predictions in flight at once; `fine_tuning_runs` and
+ * `experiment_runs`, runs queued or running at once; `experiments`, experiments kept;
+ * `open_uploads`, uploads open at once; `storage_bytes`, bytes of uploads and training
+ * data kept. A request past one is refused with 402 `plan_limit_reached`, its `param`
+ * the limit's key, and one past `concurrent_requests` with 429
+ * `concurrency_limit_reached`
+ */
+export interface PlanLimits {
+  seats: number | null;
+  deployed_predictors: number | null;
+  context_cells: number | null;
+  concurrent_requests: number | null;
+  fine_tuning_runs: number | null;
+  experiment_runs: number | null;
+  experiments: number | null;
+  open_uploads: number | null;
+  storage_bytes: number | null;
+}
+
+/**
+ * what a plan includes: `training`, fine-tuning and the training store's uploads and
+ * synthetic batches that feed it; `retrieval`; `licensed_models`; `audit_logs`, the
+ * organization's audit log; `hipaa`; where its calls queue (`priority`); and its
+ * support (`support`). A request for a feature the plan does not include is refused
+ * with 402 `plan_required`, its `param` the feature's key
+ */
+export interface PlanFeatures {
+  training: boolean;
+  retrieval: boolean;
+  licensed_models: boolean;
+  audit_logs: boolean;
+  hipaa: boolean;
+  priority: "standard" | "prioritized" | "dedicated";
+  support: "community" | "private";
+}
+
+/**
+ * what a workspace may do, its plan's limits and features with the workspace's own
+ * terms applied
+ */
+export interface PlanEntitlements {
+  limits: PlanLimits;
+  features: PlanFeatures;
+}
+
+/** what the workspace uses now of the limits it counts, by the limits' keys */
+export interface PlanUsed {
+  seats: number;
+  deployed_predictors: number;
+  concurrent_requests: number;
+  storage_bytes: number;
+  open_uploads: number;
+}
+
+/**
+ * the organization's plan and this month's spend, in US dollars, as JSON numbers
+ * rounded to 6 decimals: `period` is the calendar month (UTC), `included_usd` the usage
+ * it includes, `spent_usd` the usage so far, and `available_usd` what may still be
+ * spent before requests are refused with 402 `spend_limit_reached` (null where nothing
+ * caps it). `upgrade_url` is the console's billing page
+ */
+export interface OrganizationPlan {
+  plan: Plan;
+  plan_name: string;
+  period: string;
+  included_usd: number;
+  spent_usd: number;
+  available_usd: number | null;
+  entitlements: PlanEntitlements;
+  used: PlanUsed;
+  upgrade_url: string;
+}
+
+export interface OrganizationPlanReply extends Envelope {
+  result: OrganizationPlan;
+}
+
+/**
+ * one plan's terms: its monthly price (null for one priced by contract), the usage each
+ * calendar month (UTC) includes, which does not roll over, whether usage past it is
+ * billed as it goes (`overage`) and up to how far past it (`overage_cap_usd`, null
+ * uncapped), whether the console subscribes an organization to it on its own
+ * (`self_serve`), and its limits and features
+ */
+export interface PricePlan {
+  plan: Plan;
+  name: string;
+  monthly_usd: Dollars | null;
+  included_usd: Dollars;
+  overage: boolean;
+  overage_cap_usd: Dollars | null;
+  self_serve: boolean;
+  limits: PlanLimits;
+  features: PlanFeatures;
+}
+
+/**
+ * one model's prices, in US dollars per million cells, by its key in the price book,
+ * the catalog name less its task: `fresh` context the engine encodes, `cached` context
+ * it reads already encoded, `queries` and fine-tuning (`train`). A fine-tune is priced
+ * as its base
+ */
+export interface PriceModel {
+  model: string;
+  name: string;
+  fresh: Dollars;
+  cached: Dollars;
+  queries: Dollars;
+  train: Dollars;
+}
+
+/**
+ * the live price book's public terms, its plans, the models it lists and storage's
+ * dollars per gigabyte-month
+ */
+export interface Pricing {
+  plans: PricePlan[];
+  models: PriceModel[];
+  storage_gb_month: Dollars;
 }
 
 export interface Sso {
@@ -2410,6 +2605,7 @@ export interface DeviceLoginToken {
   expires_at: number | null;
   key: KeyIdentity;
   email: string;
+  organization: OrganizationIdentity;
   workspace: WorkspaceIdentity;
   project: Name;
   url: string;
@@ -2425,8 +2621,14 @@ export interface LoginErrorReply {
   error: ApiError;
 }
 
-/** a workspace member's role; `admin` manages the workspace */
-export type WorkspaceRole = "admin" | "editor" | "viewer" | "scorer";
+/**
+ * an organization member's role: `admin` is an owner, who manages the organization;
+ * `member` does the product work and keeps their own keys
+ */
+export type WorkspaceRole = "admin" | "member";
+
+/** the role an invitation, approval or role change gives */
+export type GrantableRole = "member" | "admin";
 
 export type JoinRequestId = string;
 
@@ -2510,10 +2712,66 @@ export interface DiscoveredWorkspace {
 }
 
 /**
+ * the organization that claimed the person's email domain; `joins` is `now` with
+ * auto-join on and a managed sign-in, else `request`
+ */
+export interface SignupSuggestion {
+  workspace: Name;
+  display_name: string;
+  domain: string;
+  joins: "now" | "request";
+}
+
+/** a value of the onboarding view's `choices.job_roles`, such as `data_scientist` */
+export type SignupJobRole = string;
+
+/**
+ * a value of the onboarding view's `choices.use_cases`, such as `demand_forecasting`
+ */
+export type SignupUseCase = string;
+
+/** a value of the onboarding view's `choices.heard_from`, such as `colleague` */
+export type SignupSource = string;
+
+/** what the person answered on the signup form */
+export interface SignupAnswers {
+  display_name: string | null;
+  job_role: SignupJobRole | null;
+  company: string | null;
+  organization: string | null;
+  use_cases: SignupUseCase[];
+  use_case_other: string | null;
+  heard_from: SignupSource | null;
+  org_choice: "create" | "join" | "request" | "personal" | "invited" | null;
+  sign_in_class: "managed" | "verified" | "personal";
+}
+
+export interface SignupChoice {
+  value: string;
+  label: string;
+}
+
+/**
+ * the signup form's fixed choices, each list in the order the form shows it; the plane
+ * refuses any other value
+ */
+export interface SignupChoices {
+  job_roles: SignupChoice[];
+  use_cases: SignupChoice[];
+  heard_from: SignupChoice[];
+}
+
+/**
  * where a signed-in person stands: their workspaces, those their domain may join, and
  * whether they may create one
  */
 export interface Onboarding {
+  step: "form" | "waitlist" | "request" | "approved" | "member" | "reauthenticate";
+  sign_in_class: "managed" | "verified" | "personal" | null;
+  suggestion: SignupSuggestion | null;
+  answers: SignupAnswers | null;
+  suggested_name: string | null;
+  choices?: SignupChoices;
   state: "member" | "onboarding" | "reauthentication_required";
   profile: OnboardingProfile;
   workspaces: WorkspaceSummary[];
@@ -2523,6 +2781,22 @@ export interface Onboarding {
   signup: "open" | "waitlist" | "pending";
   workspace_name: string | null;
   sign_in_url: string;
+}
+
+/**
+ * the signup form; one of `join`, `organization` or `invitation`, none for a personal
+ * email address; `{}` carries out an approved signup
+ */
+export interface SignupSubmit {
+  display_name?: string;
+  job_role?: SignupJobRole;
+  company?: string;
+  join?: Name;
+  organization?: WorkspaceName;
+  invitation?: string;
+  use_cases?: SignupUseCase[];
+  use_case_other?: string;
+  heard_from?: SignupSource;
 }
 
 export interface WorkspaceList {
@@ -2544,8 +2818,12 @@ export interface WorkspaceRef {
   workspace: Name;
 }
 
+/**
+ * `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+ * left out on `/v1/organization`, which acts on the caller's own
+ */
 export interface WorkspaceRename {
-  workspace: Name;
+  workspace?: Name;
   display_name: WorkspaceName;
 }
 
@@ -2574,11 +2852,15 @@ export interface WorkspaceMemberList {
   members: WorkspaceMember[];
 }
 
+/**
+ * `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+ * left out on `/v1/organization`, which acts on the caller's own
+ */
 export interface MemberRoleChange {
-  workspace: Name;
+  workspace?: Name;
   issuer: string;
   subject: string;
-  role: WorkspaceRole;
+  role: GrantableRole;
 }
 
 export interface MemberRole {
@@ -2591,8 +2873,12 @@ export interface MemberRoleChanged {
   member: MemberRole;
 }
 
+/**
+ * `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+ * left out on `/v1/organization`, which acts on the caller's own
+ */
 export interface MemberRemove {
-  workspace: Name;
+  workspace?: Name;
   issuer: string;
   subject: string;
 }
@@ -2625,11 +2911,11 @@ export interface InvitationList {
   invitations: Invitation[];
 }
 
-/** `role` is `viewer` and `expires_in` a week unless given */
+/** `role` is `member` and `expires_in` a week unless given */
 export interface InvitationCreate {
-  workspace: Name;
+  workspace?: Name;
   email: string;
-  role?: WorkspaceRole;
+  role?: GrantableRole;
   expires_in?: number;
 }
 
@@ -2645,8 +2931,12 @@ export interface InvitationCreated {
   invitation_url?: string;
 }
 
+/**
+ * `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+ * left out on `/v1/organization`, which acts on the caller's own
+ */
 export interface InvitationRevoke {
-  workspace: Name;
+  workspace?: Name;
   id: InvitationId;
 }
 
@@ -2683,15 +2973,19 @@ export interface JoinRequestList {
   requests: JoinRequestAdmin[];
 }
 
-/** `role` is `viewer` unless given */
+/** `role` is `member` unless given */
 export interface JoinRequestApprove {
-  workspace: Name;
+  workspace?: Name;
   id: JoinRequestId;
-  role?: WorkspaceRole;
+  role?: GrantableRole;
 }
 
+/**
+ * `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+ * left out on `/v1/organization`, which acts on the caller's own
+ */
 export interface JoinRequestDeny {
-  workspace: Name;
+  workspace?: Name;
   id: JoinRequestId;
 }
 
@@ -2713,12 +3007,16 @@ export interface JoinRequestDenied {
   request: JoinRequestAdmin;
 }
 
-/** an email domain whose people may ask to join the workspace */
+/**
+ * an email domain the organization claimed; with `auto_join`, a managed sign-in at it
+ * joins at once, else it asks an owner
+ */
 export interface JoinDomain {
   workspace: Name;
   domain: string;
   enabled_by: string;
   enabled_at: number;
+  auto_join: boolean;
 }
 
 /**
@@ -2730,17 +3028,22 @@ export interface JoinDomainList {
   email_domain: string | null;
 }
 
-/** enabling takes only the domain of the admin's own verified email */
+/**
+ * enabling takes only the domain of the admin's own verified email; `auto_join` is on
+ * by default for a new claim and kept for an existing one
+ */
 export interface JoinDomainConfigure {
-  workspace: Name;
+  workspace?: Name;
   domain: string;
   enabled: boolean;
+  auto_join?: boolean;
 }
 
 export interface JoinDomainConfigured {
   workspace: Name;
   domain: string;
   enabled: boolean;
+  auto_join: boolean;
 }
 
 /** `display_name` is the workspace the person means to create */
@@ -2866,6 +3169,10 @@ export interface MemberRoleChangeRequest extends Envelope {
 
 export interface WaitlistJoinRequest extends Envelope {
   payload: WaitlistJoin;
+}
+
+export interface SignupSubmitRequest extends Envelope {
+  payload: SignupSubmit;
 }
 
 export interface WaitlistRefRequest extends Envelope {
@@ -2999,39 +3306,25 @@ export interface Deleted {
 }
 
 /**
- * the large-context line: GPU seconds past `large_context_cells` in the price book, and
- * their cost
- */
-export interface LargeContext {
-  gpu_seconds: number;
-  credits: number;
-  usd: number;
-}
-
-/**
- * what a call or a run would cost from the project's price book: model calls, scored
- * rows, credits (1 credit is $0.001) and dollars. Where the call price meters the
- * workspace, also a call's context and query charges with what they were computed from,
- * as its answer's `usage` will show them; elsewhere, past the large-context line,
- * `large_context`. `calls` is the model calls the queries of each call decode in, as
- * the engine's worker splits them by its shape buckets (the engine's
- * `gf_engine.hosting.estimate_calls`); no model bounds the queries of a call, and an
- * answered call's `timing.calls` says what it took
+ * what a call, or an experiment run's calls, would cost from the project's price book,
+ * as an answer's `usage` shows it: model calls, query rows, cells by part and dollars,
+ * and for one call (`POST /v1/estimate`) its precision, each model's members, each
+ * part's dollars, the price book's version and `warnings`. `calls` is the model calls
+ * the queries of each call decode in, as the engine's worker splits them by its shape
+ * buckets (the engine's `gf_engine.hosting.estimate_calls`); no model bounds the
+ * queries of a call, and an answered call's `timing.calls` says what it took
  */
 export interface Estimate {
   calls: number;
   rows: number;
-  credits: number;
-  usd: number;
-  large_context?: LargeContext;
-  context_credits?: number;
-  query_credits?: number;
-  contexts?: PricedContexts[];
-  width?: number;
-  queries?: number;
   precision?: Precision;
+  cells: Cells;
   models?: PricedModel[];
-  price_book?: PriceBookVersion;
+  usd: number;
+  fresh_usd?: number;
+  cached_usd?: number;
+  query_usd?: number;
+  price_book?: number;
   warnings?: string[];
 }
 
@@ -3227,8 +3520,13 @@ export interface ExperimentUpdate {
   sql?: string;
 }
 
+/**
+ * one model's place in a run: its score on the held-out rows, the rows it scored, and
+ * the cells and dollars its calls were billed, as their `usage` sums them
+ */
 export interface Entry {
   model: ModelField;
+  backend?: "XLA" | "GFIR";
   short: string | null;
   state: "queued" | "running" | "finished" | "failed" | "cancelled";
   score: number | null;
@@ -3236,7 +3534,7 @@ export interface Entry {
   metrics: Record<string, number>;
   seconds: number;
   rows: number;
-  credits: number;
+  cells: Cells;
   usd: number;
   error: string | null;
 }
@@ -3305,10 +3603,13 @@ export interface BatchProgress {
   eta_seconds?: number | null;
 }
 
-/** what the batch's answered chunks were metered */
+/**
+ * what the batch's answered chunks were billed, each as a call: the dollars and cells
+ * their `usage` sums
+ */
 export interface BatchCost {
-  credits: number;
   usd: number;
+  cells: Cells;
 }
 
 /** a chunk's latest failure, the tries it has taken, and the queries it holds */
@@ -3367,7 +3668,8 @@ export interface BatchListReply extends Envelope {
 
 /**
  * a run: its models scored on the held-out rows, best first; it pins the context
- * digest, setup digest and model digests, and is `stale` once the setup moved
+ * digest, setup digest and model digests, and is `stale` once the setup moved. `rows`,
+ * `cells` and `usd` sum its entries'
  */
 export interface ExperimentRun {
   experiment: Name;
@@ -3383,7 +3685,7 @@ export interface ExperimentRun {
   repeats: number;
   leaderboard: Entry[];
   rows: number;
-  credits: number;
+  cells: Cells;
   usd: number;
   created: string;
   started: string | null;
@@ -3509,18 +3811,10 @@ export interface TelemetryContainer {
   first_rows: number | null;
 }
 
-/**
- * why a gfir model's calls ran on XLA: not_built (no gfir compile in the store), arena
- * (past its arena), schedule (gfir could not schedule it), devices (arguments on
- * several devices), unavailable (no gfir on the machine), not_loaded (no gfir program
- * loaded) or failed
- */
+/** Diagnostic code recorded on earlier backend events. */
 export type FallbackCode = "not_built" | "arena" | "schedule" | "devices" | "unavailable" | "not_loaded" | "failed";
 
-/**
- * one stage's calls by the backend that ran them: gfir, xla, or mixed where some ran on
- * each, and why a gfir model's ran on XLA
- */
+/** Backend call counts for one stage of an inference request or experiment lane. */
 export interface TelemetryBackend {
   backend: "gfir" | "xla" | "mixed";
   gfir_calls: number;
@@ -3640,6 +3934,14 @@ export interface RowBack {
   at: number | null;
 }
 
+/**
+ * The upstream that answered a request. The standalone TabICLv2 replica reports
+ * modal-tabicl. XLA pools report modal or gfc, with -lanes for experiment lanes.
+ */
+export interface RequestServed {
+  upstream: string;
+}
+
 export interface RequestTelemetry {
   request_id: string;
   kind: "predictor" | "experiment";
@@ -3668,6 +3970,7 @@ export interface RequestTelemetry {
   events: TelemetryEvent[];
   progress?: PredictionProgress | null;
   rows_back: RowBack[] | null;
+  served?: RequestServed | null;
 }
 
 /** the held-out rows with one model's predictions beside them */
@@ -3763,6 +4066,8 @@ export interface FineTuneEstimateQuery {
   model: ModelField;
   task?: Task;
   steps: number;
+  rows_per_step?: number;
+  columns?: number;
 }
 
 export interface SourceCreate {
@@ -3955,120 +4260,224 @@ export interface SourcePreviewRequest extends Envelope {
 }
 
 export const ROUTES = {
+  "org.predictors.predict": { method: "POST", path: "/v1/predictors/{name}/predict", request: "QueriesRequest", reply: "ResultReply", body: "application/json" },
   "predictors.predict": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/predict", request: "QueriesRequest", reply: "ResultReply", body: "application/json" },
+  "org.predict": { method: "POST", path: "/v1/predict", request: "ManifestRequest", reply: "ResultReply", body: "application/json" },
   "predict": { method: "POST", path: "/v1/projects/{project}/predict", request: "ManifestRequest", reply: "ResultReply", body: "application/json" },
+  "org.predictions.get": { method: "GET", path: "/v1/predictions/{id}", request: "null", reply: "ResultReply", body: null },
   "predictions.get": { method: "GET", path: "/v1/projects/{project}/predictions/{id}", request: "null", reply: "ResultReply", body: null },
+  "org.environments.list": { method: "GET", path: "/v1/predictors/{name}/environments", request: "null", reply: "EnvironmentListReply", body: null },
   "environments.list": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments", request: "null", reply: "EnvironmentListReply", body: null },
+  "org.environments.get": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}", request: "null", reply: "EnvironmentReply", body: null },
   "environments.get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}", request: "null", reply: "EnvironmentReply", body: null },
+  "org.environments.promote": { method: "POST", path: "/v1/predictors/{name}/environments/{environment}/promote", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
   "environments.promote": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/promote", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
+  "org.environments.rollback": { method: "POST", path: "/v1/predictors/{name}/environments/{environment}/rollback", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
   "environments.rollback": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/rollback", request: "PromoteRequest", reply: "EnvironmentReply", body: "application/json" },
+  "org.environments.metrics": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/metrics", request: "null", reply: "MetricsReply", body: null },
   "environments.metrics": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/metrics", request: "null", reply: "MetricsReply", body: null },
+  "org.environments.logs": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/logs", request: "null", reply: "LogsReply", body: null },
   "environments.logs": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs", request: "null", reply: "LogsReply", body: null },
+  "org.environments.logs.histogram": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/logs/histogram", request: "null", reply: "LogHistogramReply", body: null },
   "environments.logs.histogram": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs/histogram", request: "null", reply: "LogHistogramReply", body: null },
+  "org.environments.requests": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/requests", request: "null", reply: "RequestsTodayReply", body: null },
   "environments.requests": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests", request: "null", reply: "RequestsTodayReply", body: null },
+  "org.environments.request": { method: "GET", path: "/v1/predictors/{name}/environments/{environment}/requests/{request_id}", request: "null", reply: "RequestTelemetryReply", body: null },
   "environments.request": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests/{request_id}", request: "null", reply: "RequestTelemetryReply", body: null },
+  "org.predictors.delete": { method: "POST", path: "/v1/predictors/{name}/delete", request: "EmptyRequest", reply: "PredictorDeletedReply", body: "application/json" },
   "predictors.delete": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/delete", request: "EmptyRequest", reply: "PredictorDeletedReply", body: "application/json" },
+  "org.contexts.list": { method: "GET", path: "/v1/contexts", request: "null", reply: "ContextListReply", body: null },
+  "org.contexts.create": { method: "POST", path: "/v1/contexts", request: "ContextCreateRequest", reply: "ContextReply", body: "application/json" },
   "contexts.list": { method: "GET", path: "/v1/projects/{project}/contexts", request: "null", reply: "ContextListReply", body: null },
   "contexts.create": { method: "POST", path: "/v1/projects/{project}/contexts", request: "ContextCreateRequest", reply: "ContextReply", body: "application/json" },
+  "org.contexts.get": { method: "GET", path: "/v1/contexts/{name}", request: "null", reply: "ContextReply", body: null },
   "contexts.get": { method: "GET", path: "/v1/projects/{project}/contexts/{name}", request: "null", reply: "ContextReply", body: null },
+  "org.contexts.versions": { method: "GET", path: "/v1/contexts/{name}/versions", request: "null", reply: "ContextVersionsReply", body: null },
+  "org.contexts.upload": { method: "POST", path: "/v1/contexts/{name}/versions", request: "ContextUploadRequest", reply: "ContextReply", body: "application/json" },
   "contexts.versions": { method: "GET", path: "/v1/projects/{project}/contexts/{name}/versions", request: "null", reply: "ContextVersionsReply", body: null },
   "contexts.upload": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/versions", request: "ContextUploadRequest", reply: "ContextReply", body: "application/json" },
+  "org.contexts.bytes": { method: "POST", path: "/v1/contexts/{name}/versions/{version}/bytes", request: "null", reply: "ReceivedReply", body: "application/octet-stream" },
   "contexts.bytes": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/versions/{version}/bytes", request: "null", reply: "ReceivedReply", body: "application/octet-stream" },
+  "org.contexts.refresh": { method: "POST", path: "/v1/contexts/{name}/refresh", request: "EmptyRequest", reply: "ContextReply", body: "application/json" },
   "contexts.refresh": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/refresh", request: "EmptyRequest", reply: "ContextReply", body: "application/json" },
+  "org.contexts.append": { method: "POST", path: "/v1/contexts/{name}/append", request: "LiveContextAppendRequest", reply: "ReceiptReply", body: "application/json" },
   "contexts.append": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/append", request: "LiveContextAppendRequest", reply: "ReceiptReply", body: "application/json" },
+  "org.contexts.label": { method: "POST", path: "/v1/contexts/{name}/label", request: "LiveContextLabelRequest", reply: "ReceiptReply", body: "application/json" },
   "contexts.label": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/label", request: "LiveContextLabelRequest", reply: "ReceiptReply", body: "application/json" },
+  "org.contexts.rows": { method: "GET", path: "/v1/contexts/{name}/rows", request: "null", reply: "RowsReply", body: null },
   "contexts.rows": { method: "GET", path: "/v1/projects/{project}/contexts/{name}/rows", request: "null", reply: "RowsReply", body: null },
+  "org.contexts.delete": { method: "POST", path: "/v1/contexts/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "contexts.delete": { method: "POST", path: "/v1/projects/{project}/contexts/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
+  "org.contexts.code": { method: "GET", path: "/v1/contexts/{name}/code", request: "null", reply: "CodeReply", body: null },
   "contexts.code": { method: "GET", path: "/v1/projects/{project}/contexts/{name}/code", request: "null", reply: "CodeReply", body: null },
+  "org.experiments.list": { method: "GET", path: "/v1/experiments", request: "null", reply: "ExperimentListReply", body: null },
+  "org.experiments.create": { method: "POST", path: "/v1/experiments", request: "ExperimentCreateRequest", reply: "ExperimentCreatedReply", body: "application/json" },
   "experiments.list": { method: "GET", path: "/v1/projects/{project}/experiments", request: "null", reply: "ExperimentListReply", body: null },
   "experiments.create": { method: "POST", path: "/v1/projects/{project}/experiments", request: "ExperimentCreateRequest", reply: "ExperimentCreatedReply", body: "application/json" },
+  "org.experiments.get": { method: "GET", path: "/v1/experiments/{name}", request: "null", reply: "ExperimentReply", body: null },
   "experiments.get": { method: "GET", path: "/v1/projects/{project}/experiments/{name}", request: "null", reply: "ExperimentReply", body: null },
+  "org.experiments.update": { method: "POST", path: "/v1/experiments/{name}/update", request: "ExperimentUpdateRequest", reply: "ExperimentReply", body: "application/json" },
   "experiments.update": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/update", request: "ExperimentUpdateRequest", reply: "ExperimentReply", body: "application/json" },
+  "org.experiments.runs": { method: "GET", path: "/v1/experiments/{name}/runs", request: "null", reply: "ExperimentRunListReply", body: null },
+  "org.experiments.run": { method: "POST", path: "/v1/experiments/{name}/runs", request: "ExperimentRunCreateRequest", reply: "ExperimentRunCreatedReply", body: "application/json" },
   "experiments.runs": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs", request: "null", reply: "ExperimentRunListReply", body: null },
   "experiments.run": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs", request: "ExperimentRunCreateRequest", reply: "ExperimentRunCreatedReply", body: "application/json" },
+  "org.experiments.runs.get": { method: "GET", path: "/v1/experiments/{name}/runs/{number}", request: "null", reply: "ExperimentRunReply", body: null },
   "experiments.runs.get": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}", request: "null", reply: "ExperimentRunReply", body: null },
+  "org.experiments.cancel": { method: "POST", path: "/v1/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
   "experiments.cancel": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/cancel", request: "EmptyRequest", reply: "ExperimentRunReply", body: "application/json" },
+  "org.experiments.rows": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
   "experiments.rows": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/rows", request: "null", reply: "HeldRowsReply", body: null },
+  "org.experiments.slices": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/slices", request: "null", reply: "SliceListReply", body: null },
   "experiments.slices": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/slices", request: "null", reply: "SliceListReply", body: null },
+  "org.experiments.telemetry": { method: "GET", path: "/v1/experiments/{name}/runs/{number}/telemetry", request: "null", reply: "RunTelemetryReply", body: null },
   "experiments.telemetry": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/runs/{number}/telemetry", request: "null", reply: "RunTelemetryReply", body: null },
+  "org.experiments.delete": { method: "POST", path: "/v1/experiments/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "experiments.delete": { method: "POST", path: "/v1/projects/{project}/experiments/{name}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
+  "org.experiments.code": { method: "GET", path: "/v1/experiments/{name}/code", request: "null", reply: "CodeReply", body: null },
   "experiments.code": { method: "GET", path: "/v1/projects/{project}/experiments/{name}/code", request: "null", reply: "CodeReply", body: null },
+  "org.predictors.list": { method: "GET", path: "/v1/predictors", request: "null", reply: "PredictorInfoListReply", body: null },
+  "org.predictors.create": { method: "POST", path: "/v1/predictors", request: "PredictorCreateRequest", reply: "DeployReply", body: "application/json" },
   "predictors.list": { method: "GET", path: "/v1/projects/{project}/predictors", request: "null", reply: "PredictorInfoListReply", body: null },
   "predictors.create": { method: "POST", path: "/v1/projects/{project}/predictors", request: "PredictorCreateRequest", reply: "DeployReply", body: "application/json" },
+  "org.predictors.get": { method: "GET", path: "/v1/predictors/{name}", request: "null", reply: "PredictorInfoReply", body: null },
   "predictors.get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}", request: "null", reply: "PredictorInfoReply", body: null },
+  "org.predictors.update": { method: "POST", path: "/v1/predictors/{name}/update", request: "PredictorUpdateRequest", reply: "DeployReply", body: "application/json" },
   "predictors.update": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/update", request: "PredictorUpdateRequest", reply: "DeployReply", body: "application/json" },
+  "org.predictors.deploy": { method: "POST", path: "/v1/predictors/{name}/deploy", request: "PredictorDeployRequest", reply: "DeployReply", body: "application/json" },
   "predictors.deploy": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/deploy", request: "PredictorDeployRequest", reply: "DeployReply", body: "application/json" },
+  "org.revisions.list": { method: "GET", path: "/v1/predictors/{name}/revisions", request: "null", reply: "RevisionListReply", body: null },
   "revisions.list": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/revisions", request: "null", reply: "RevisionListReply", body: null },
+  "org.revisions.get": { method: "GET", path: "/v1/predictors/{name}/revisions/{number}", request: "null", reply: "RevisionReply", body: null },
   "revisions.get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/revisions/{number}", request: "null", reply: "RevisionReply", body: null },
+  "org.predictors.code": { method: "GET", path: "/v1/predictors/{name}/code", request: "null", reply: "CodeReply", body: null },
   "predictors.code": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/code", request: "null", reply: "CodeReply", body: null },
+  "org.predictors.batch": { method: "POST", path: "/v1/predictors/{name}/batches", request: "BatchCreateRequest", reply: "BatchReply", body: "application/json" },
+  "org.predictors.batches": { method: "GET", path: "/v1/predictors/{name}/batches", request: "null", reply: "BatchListReply", body: null },
   "predictors.batch": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/batches", request: "BatchCreateRequest", reply: "BatchReply", body: "application/json" },
   "predictors.batches": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/batches", request: "null", reply: "BatchListReply", body: null },
+  "org.predictors.batch_get": { method: "GET", path: "/v1/predictors/{name}/batches/{batch}", request: "null", reply: "BatchReply", body: null },
   "predictors.batch_get": { method: "GET", path: "/v1/projects/{project}/predictors/{name}/batches/{batch}", request: "null", reply: "BatchReply", body: null },
+  "org.predictors.batch_cancel": { method: "POST", path: "/v1/predictors/{name}/batches/{batch}/cancel", request: "EmptyRequest", reply: "BatchReply", body: "application/json" },
   "predictors.batch_cancel": { method: "POST", path: "/v1/projects/{project}/predictors/{name}/batches/{batch}/cancel", request: "EmptyRequest", reply: "BatchReply", body: "application/json" },
+  "org.estimate": { method: "POST", path: "/v1/estimate", request: "EstimateQueryRequest", reply: "EstimateReply", body: "application/json" },
   "estimate": { method: "POST", path: "/v1/projects/{project}/estimate", request: "EstimateQueryRequest", reply: "EstimateReply", body: "application/json" },
+  "org.sources.list": { method: "GET", path: "/v1/sources", request: "null", reply: "SourceListReply", body: null },
+  "org.sources.create": { method: "POST", path: "/v1/sources", request: "SourceCreateRequest", reply: "SourceReply", body: "application/json" },
   "sources.list": { method: "GET", path: "/v1/projects/{project}/sources", request: "null", reply: "SourceListReply", body: null },
   "sources.create": { method: "POST", path: "/v1/projects/{project}/sources", request: "SourceCreateRequest", reply: "SourceReply", body: "application/json" },
+  "org.sources.get": { method: "GET", path: "/v1/sources/{source}", request: "null", reply: "SourceReply", body: null },
   "sources.get": { method: "GET", path: "/v1/projects/{project}/sources/{source}", request: "null", reply: "SourceReply", body: null },
+  "org.sources.tables": { method: "GET", path: "/v1/sources/{source}/tables", request: "null", reply: "SourceTablesReply", body: null },
   "sources.tables": { method: "GET", path: "/v1/projects/{project}/sources/{source}/tables", request: "null", reply: "SourceTablesReply", body: null },
+  "org.sources.preview": { method: "POST", path: "/v1/sources/{source}/preview", request: "SourcePreviewRequest", reply: "RowsReply", body: "application/json" },
   "sources.preview": { method: "POST", path: "/v1/projects/{project}/sources/{source}/preview", request: "SourcePreviewRequest", reply: "RowsReply", body: "application/json" },
+  "org.sources.test": { method: "POST", path: "/v1/sources/{source}/test", request: "EmptyRequest", reply: "SourceReply", body: "application/json" },
   "sources.test": { method: "POST", path: "/v1/projects/{project}/sources/{source}/test", request: "EmptyRequest", reply: "SourceReply", body: "application/json" },
+  "org.sources.delete": { method: "POST", path: "/v1/sources/{source}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
   "sources.delete": { method: "POST", path: "/v1/projects/{project}/sources/{source}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },
+  "org.keys.delete": { method: "POST", path: "/v1/keys/{key}/delete", request: "KeyRefRequest", reply: "KeyDeletedReply", body: "application/json" },
   "keys.delete": { method: "POST", path: "/v1/projects/{project}/keys/{key}/delete", request: "KeyRefRequest", reply: "KeyDeletedReply", body: "application/json" },
+  "org.models.list": { method: "GET", path: "/v1/models", request: "null", reply: "ModelListReply", body: null },
   "models.list": { method: "GET", path: "/v1/projects/{project}/models", request: "null", reply: "ModelListReply", body: null },
+  "org.models.get": { method: "GET", path: "/v1/models/{model}", request: "null", reply: "ModelReply", body: null },
   "models.get": { method: "GET", path: "/v1/projects/{project}/models/{model}", request: "null", reply: "ModelReply", body: null },
   "ready": { method: "GET", path: "/readyz", request: "null", reply: "Health", body: null },
   "live": { method: "GET", path: "/livez", request: "null", reply: "Health", body: null },
   "projects.list": { method: "GET", path: "/v1/projects", request: "null", reply: "ProjectsReply", body: null },
   "projects.create": { method: "POST", path: "/v1/projects", request: "ProjectCreateRequest", reply: "ProjectReply", body: "application/json" },
+  "org.keys.list": { method: "GET", path: "/v1/keys", request: "null", reply: "KeyListReply", body: null },
+  "org.keys.create": { method: "POST", path: "/v1/keys", request: "KeyCreateRequest", reply: "KeyReply", body: "application/json" },
   "keys.list": { method: "GET", path: "/v1/projects/{project}/keys", request: "null", reply: "KeyListReply", body: null },
   "keys.create": { method: "POST", path: "/v1/projects/{project}/keys", request: "KeyCreateRequest", reply: "KeyReply", body: "application/json" },
+  "org.keys.revoke": { method: "POST", path: "/v1/keys/{key}/revoke", request: "KeyRefRequest", reply: "KeyRevokedReply", body: "application/json" },
   "keys.revoke": { method: "POST", path: "/v1/projects/{project}/keys/{key}/revoke", request: "KeyRefRequest", reply: "KeyRevokedReply", body: "application/json" },
+  "org.keys.rotate": { method: "POST", path: "/v1/keys/{key}/rotate", request: "KeyRefRequest", reply: "KeyReply", body: "application/json" },
   "keys.rotate": { method: "POST", path: "/v1/projects/{project}/keys/{key}/rotate", request: "KeyRefRequest", reply: "KeyReply", body: "application/json" },
+  "org.secrets.list": { method: "GET", path: "/v1/secrets", request: "null", reply: "SecretListReply", body: null },
+  "org.secrets.create": { method: "POST", path: "/v1/secrets", request: "SecretCreateRequest", reply: "SecretReply", body: "application/json" },
   "secrets.list": { method: "GET", path: "/v1/projects/{project}/secrets", request: "null", reply: "SecretListReply", body: null },
   "secrets.create": { method: "POST", path: "/v1/projects/{project}/secrets", request: "SecretCreateRequest", reply: "SecretReply", body: "application/json" },
+  "org.secrets.get": { method: "GET", path: "/v1/secrets/{secret}", request: "null", reply: "SecretReply", body: null },
   "secrets.get": { method: "GET", path: "/v1/projects/{project}/secrets/{secret}", request: "null", reply: "SecretReply", body: null },
+  "org.secrets.rotate": { method: "POST", path: "/v1/secrets/{secret}/rotate", request: "SecretRotateRequest", reply: "SecretReply", body: "application/json" },
   "secrets.rotate": { method: "POST", path: "/v1/projects/{project}/secrets/{secret}/rotate", request: "SecretRotateRequest", reply: "SecretReply", body: "application/json" },
+  "org.secrets.delete": { method: "POST", path: "/v1/secrets/{secret}/delete", request: "SecretRefRequest", reply: "SecretDeletedReply", body: "application/json" },
   "secrets.delete": { method: "POST", path: "/v1/projects/{project}/secrets/{secret}/delete", request: "SecretRefRequest", reply: "SecretDeletedReply", body: "application/json" },
+  "org.sources.prepare": { method: "POST", path: "/v1/sources:prepare", request: "SourcePrepareRequest", reply: "SourcePreparedReply", body: "application/json" },
   "sources.prepare": { method: "POST", path: "/v1/projects/{project}/sources:prepare", request: "SourcePrepareRequest", reply: "SourcePreparedReply", body: "application/json" },
+  "org.snapshots.list": { method: "GET", path: "/v1/snapshots", request: "null", reply: "SnapshotListReply", body: null },
+  "org.snapshots.create": { method: "POST", path: "/v1/snapshots", request: "SnapshotCreateRequest", reply: "SnapshotReply", body: "application/json" },
+  "org.snapshots.put": { method: "PUT", path: "/v1/snapshots", request: "null", reply: "HeldSnapshotReply", body: "application/vnd.apache.arrow.stream" },
   "snapshots.list": { method: "GET", path: "/v1/projects/{project}/snapshots", request: "null", reply: "SnapshotListReply", body: null },
   "snapshots.create": { method: "POST", path: "/v1/projects/{project}/snapshots", request: "SnapshotCreateRequest", reply: "SnapshotReply", body: "application/json" },
   "snapshots.put": { method: "PUT", path: "/v1/projects/{project}/snapshots", request: "null", reply: "HeldSnapshotReply", body: "application/vnd.apache.arrow.stream" },
+  "org.snapshots.create_synthetic": { method: "POST", path: "/v1/snapshots/synthetic", request: "SyntheticBatchCreateRequest", reply: "SyntheticBatchCreatedReply", body: "application/json" },
   "snapshots.create_synthetic": { method: "POST", path: "/v1/projects/{project}/snapshots/synthetic", request: "SyntheticBatchCreateRequest", reply: "SyntheticBatchCreatedReply", body: "application/json" },
+  "org.snapshots.synthetic": { method: "GET", path: "/v1/snapshots/synthetic/{name}", request: "null", reply: "SyntheticBatchReply", body: null },
   "snapshots.synthetic": { method: "GET", path: "/v1/projects/{project}/snapshots/synthetic/{name}", request: "null", reply: "SyntheticBatchReply", body: null },
+  "org.snapshots.get": { method: "GET", path: "/v1/snapshots/{snapshot}", request: "null", reply: "SnapshotReply", body: null },
   "snapshots.get": { method: "GET", path: "/v1/projects/{project}/snapshots/{snapshot}", request: "null", reply: "SnapshotReply", body: null },
+  "org.snapshots.update": { method: "POST", path: "/v1/snapshots/{snapshot}/update", request: "SnapshotUpdateRequest", reply: "SnapshotReply", body: "application/json" },
   "snapshots.update": { method: "POST", path: "/v1/projects/{project}/snapshots/{snapshot}/update", request: "SnapshotUpdateRequest", reply: "SnapshotReply", body: "application/json" },
+  "org.snapshots.delete": { method: "POST", path: "/v1/snapshots/{snapshot}/delete", request: "EmptyRequest", reply: "SnapshotReply", body: "application/json" },
   "snapshots.delete": { method: "POST", path: "/v1/projects/{project}/snapshots/{snapshot}/delete", request: "EmptyRequest", reply: "SnapshotReply", body: "application/json" },
+  "org.snapshots.bytes": { method: "POST", path: "/v1/snapshots/{snapshot}/bytes", request: "null", reply: "SnapshotReceivedReply", body: "application/octet-stream" },
   "snapshots.bytes": { method: "POST", path: "/v1/projects/{project}/snapshots/{snapshot}/bytes", request: "null", reply: "SnapshotReceivedReply", body: "application/octet-stream" },
+  "org.runs.list": { method: "GET", path: "/v1/runs", request: "null", reply: "RunListReply", body: null },
+  "org.runs.create": { method: "POST", path: "/v1/runs", request: "RunCreateRequest", reply: "RunReply", body: "application/json" },
   "runs.list": { method: "GET", path: "/v1/projects/{project}/runs", request: "null", reply: "RunListReply", body: null },
   "runs.create": { method: "POST", path: "/v1/projects/{project}/runs", request: "RunCreateRequest", reply: "RunReply", body: "application/json" },
+  "org.runs.get": { method: "GET", path: "/v1/runs/{run}", request: "null", reply: "RunReply", body: null },
   "runs.get": { method: "GET", path: "/v1/projects/{project}/runs/{run}", request: "null", reply: "RunReply", body: null },
+  "org.runs.cancel": { method: "POST", path: "/v1/runs/{run}/cancel", request: "RunCancelRequest", reply: "RunReply", body: "application/json" },
   "runs.cancel": { method: "POST", path: "/v1/projects/{project}/runs/{run}/cancel", request: "RunCancelRequest", reply: "RunReply", body: "application/json" },
+  "org.runs.lineage": { method: "GET", path: "/v1/runs/{run}/lineage", request: "null", reply: "RunLineageReply", body: null },
   "runs.lineage": { method: "GET", path: "/v1/projects/{project}/runs/{run}/lineage", request: "null", reply: "RunLineageReply", body: null },
   "auth.status": { method: "GET", path: "/v1/auth/status", request: "null", reply: "AuthStatusReply", body: null },
   "auth.logout": { method: "POST", path: "/v1/auth/logout", request: "EmptyRequest", reply: "LoggedOutReply", body: "application/json" },
   "workspace.get": { method: "GET", path: "/v1/workspace", request: "null", reply: "ProjectListReply", body: null },
   "organizations.list": { method: "GET", path: "/v1/organizations", request: "null", reply: "OrganizationListReply", body: null },
   "organizations.create": { method: "POST", path: "/v1/organizations", request: "OrganizationCreateRequest", reply: "OrganizationReply", body: "application/json" },
+  "org.sso.get": { method: "GET", path: "/v1/sso", request: "null", reply: "SsoReply", body: null },
+  "org.sso.configure": { method: "POST", path: "/v1/sso", request: "SsoConfigureRequest", reply: "SsoReply", body: "application/json" },
   "sso.get": { method: "GET", path: "/v1/projects/{project}/sso", request: "null", reply: "SsoReply", body: null },
   "sso.configure": { method: "POST", path: "/v1/projects/{project}/sso", request: "SsoConfigureRequest", reply: "SsoReply", body: "application/json" },
+  "org.audit.list": { method: "GET", path: "/v1/audit", request: "null", reply: "AuditLogReply", body: null },
   "audit.list": { method: "GET", path: "/v1/projects/{project}/audit", request: "null", reply: "AuditLogReply", body: null },
   "device.start": { method: "POST", path: "/v1/device-logins", request: "DeviceLoginStart", reply: "DeviceLoginGrant", body: "application/json" },
   "device.token": { method: "POST", path: "/v1/device-logins/token", request: "DeviceLoginPoll", reply: "DeviceLoginToken", body: "application/json" },
   "onboarding.get": { method: "GET", path: "/v1/onboarding", request: "null", reply: "OnboardingReply", body: null },
+  "signup.submit": { method: "POST", path: "/v1/signup", request: "SignupSubmitRequest", reply: "OnboardingReply", body: "application/json" },
   "workspaces.list": { method: "GET", path: "/v1/workspaces", request: "null", reply: "WorkspaceListReply", body: null },
   "workspaces.create": { method: "POST", path: "/v1/workspaces", request: "WorkspaceCreateRequest", reply: "WorkspaceCreatedReply", body: "application/json" },
+  "organization.get": { method: "GET", path: "/v1/organization", request: "null", reply: "WorkspaceDetailsReply", body: null },
+  "organization.update": { method: "POST", path: "/v1/organization", request: "WorkspaceRenameRequest", reply: "WorkspaceSummaryReply", body: "application/json" },
+  "organization.plan": { method: "GET", path: "/v1/organization/plan", request: "null", reply: "OrganizationPlanReply", body: null },
+  "pricing.get": { method: "GET", path: "/v1/pricing", request: "null", reply: "Pricing", body: null },
   "workspaces.get": { method: "GET", path: "/v1/workspaces/{workspace}", request: "null", reply: "WorkspaceDetailsReply", body: null },
   "workspaces.update": { method: "POST", path: "/v1/workspaces/{workspace}", request: "WorkspaceRenameRequest", reply: "WorkspaceSummaryReply", body: "application/json" },
   "workspaces.join": { method: "POST", path: "/v1/workspaces/{workspace}/join", request: "WorkspaceRefRequest", reply: "WorkspaceJoinReply", body: "application/json" },
+  "organization.members.list": { method: "GET", path: "/v1/organization/members", request: "null", reply: "WorkspaceMemberListReply", body: null },
   "workspaces.members": { method: "GET", path: "/v1/workspaces/{workspace}/members", request: "null", reply: "WorkspaceMemberListReply", body: null },
+  "organization.members.role": { method: "POST", path: "/v1/organization/members/role", request: "MemberRoleChangeRequest", reply: "MemberRoleChangedReply", body: "application/json" },
   "members.update": { method: "POST", path: "/v1/workspaces/{workspace}/members/role", request: "MemberRoleChangeRequest", reply: "MemberRoleChangedReply", body: "application/json" },
+  "organization.members.remove": { method: "POST", path: "/v1/organization/members/remove", request: "MemberRemoveRequest", reply: "MemberRemovedReply", body: "application/json" },
   "members.remove": { method: "POST", path: "/v1/workspaces/{workspace}/members/remove", request: "MemberRemoveRequest", reply: "MemberRemovedReply", body: "application/json" },
+  "organization.invitations.list": { method: "GET", path: "/v1/organization/invitations", request: "null", reply: "InvitationListReply", body: null },
+  "organization.invitations.create": { method: "POST", path: "/v1/organization/invitations", request: "InvitationCreateRequest", reply: "InvitationCreatedReply", body: "application/json" },
   "invitations.list": { method: "GET", path: "/v1/workspaces/{workspace}/invitations", request: "null", reply: "InvitationListReply", body: null },
   "invitations.create": { method: "POST", path: "/v1/workspaces/{workspace}/invitations", request: "InvitationCreateRequest", reply: "InvitationCreatedReply", body: "application/json" },
+  "organization.invitations.revoke": { method: "POST", path: "/v1/organization/invitations/{id}/revoke", request: "InvitationRevokeRequest", reply: "InvitationViewReply", body: "application/json" },
   "invitations.revoke": { method: "POST", path: "/v1/workspaces/{workspace}/invitations/{id}/revoke", request: "InvitationRevokeRequest", reply: "InvitationViewReply", body: "application/json" },
+  "organization.join_requests.list": { method: "GET", path: "/v1/organization/join-requests", request: "null", reply: "JoinRequestListReply", body: null },
   "requests.list": { method: "GET", path: "/v1/workspaces/{workspace}/join-requests", request: "null", reply: "JoinRequestListReply", body: null },
+  "organization.join_requests.approve": { method: "POST", path: "/v1/organization/join-requests/{id}/approve", request: "JoinRequestApproveRequest", reply: "JoinRequestApprovedReply", body: "application/json" },
   "requests.approve": { method: "POST", path: "/v1/workspaces/{workspace}/join-requests/{id}/approve", request: "JoinRequestApproveRequest", reply: "JoinRequestApprovedReply", body: "application/json" },
+  "organization.join_requests.deny": { method: "POST", path: "/v1/organization/join-requests/{id}/deny", request: "JoinRequestDenyRequest", reply: "JoinRequestDeniedReply", body: "application/json" },
   "requests.deny": { method: "POST", path: "/v1/workspaces/{workspace}/join-requests/{id}/deny", request: "JoinRequestDenyRequest", reply: "JoinRequestDeniedReply", body: "application/json" },
+  "organization.domains.list": { method: "GET", path: "/v1/organization/domains", request: "null", reply: "JoinDomainListReply", body: null },
+  "organization.domains.configure": { method: "POST", path: "/v1/organization/domains", request: "JoinDomainConfigureRequest", reply: "JoinDomainConfiguredReply", body: "application/json" },
   "domains.list": { method: "GET", path: "/v1/workspaces/{workspace}/domains", request: "null", reply: "JoinDomainListReply", body: null },
   "domains.configure": { method: "POST", path: "/v1/workspaces/{workspace}/domains", request: "JoinDomainConfigureRequest", reply: "JoinDomainConfiguredReply", body: "application/json" },
   "invitations.preview": { method: "POST", path: "/v1/invitations/preview", request: "InvitationTokenRequest", reply: "InvitationPreviewReply", body: "application/json" },
