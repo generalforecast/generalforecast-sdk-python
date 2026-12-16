@@ -468,7 +468,8 @@ class Cells:
     context is fresh on its first answered call and cached on every call
     after. A context's cells are its rows times its input columns and its
     target; `queries` are the queries' rows times their input columns. An
-    ensemble's cells count once for each of its members.
+    ensemble's cells are counted once; its price is each member's price for
+    them, summed.
     """
 
     fresh: int = 0
@@ -678,7 +679,7 @@ class Estimate:
         )
 
     def __repr__(self) -> str:
-        """`Estimate(calls=6, rows=19539, usd=0.0391)`."""
+        """`Estimate(calls=6, rows=19539, usd=191.092)`."""
         return f"Estimate(calls={self.calls}, rows={self.rows}, usd={self.usd:g})"
 
 

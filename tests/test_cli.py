@@ -134,7 +134,6 @@ def test_help_and_version(monkeypatch, env):
         (["runs", "create", "x", "--data", "table:x"], "for --data"),
         (["runs", "create", "x", "--budget", "500credits"], "for --budget"),
         (["runs", "create", "x", "--budget", "2h"], "for --budget"),
-        (["runs", "create", "x", "--budget", "50"], "for --budget"),
         (["runs", "create", "x", "--budget", "$0"], "for --budget"),
         (
             ["snapshots", "update", "x"],
@@ -262,6 +261,8 @@ def test_snapshots_and_runs_mirror_their_sdk_methods(monkeypatch, fake, tmp_path
         ("12.50usd", {"usd": "12.5"}),
         ("$ 7.25", {"usd": "7.25"}),
         ("3 USD", {"usd": "3"}),
+        # A bare number is dollars: a shell turns an unquoted `$50` into `0`.
+        ("50", {"usd": "50"}),
     ):
         code, _, err = gf_cli(monkeypatch, "runs", "create", "a", "--base", "tabicl-v2",
                               "--method", "adapter", "--data", "t", "--steps", "10",

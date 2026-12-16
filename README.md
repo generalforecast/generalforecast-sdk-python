@@ -35,7 +35,7 @@ ctx        # Context adult  snapshot v1  32,561 rows  15 columns
 
 gf.experiments.estimate(context="adult", target="income",
                         models=["kumo-medium", "tabicl-v2", "mitra-2"])
-# Estimate(calls=6, rows=19539, usd=0.0391)
+# Estimate(calls=6, rows=19539, usd=191.092)
 
 exp = gf.experiments.create(context="adult", target="income", holdout="20%",
                             models=["kumo-medium", "tabicl-v2", "mitra-2"])
@@ -43,9 +43,9 @@ exp        # leaderboard, as HTML in Jupyter, Colab, Hex, marimo
 print(exp)
 # Experiment adult-income  run 1  classification, target income, 6,513 held-out rows
 #      Model        AUROC  Interval        Time  Cost
-#   1  tabicl-v2    0.931  0.925 to 0.937  38s   $0.013
-#   2  kumo-medium  0.929  0.923 to 0.935  51s   $0.013
-#   3  mitra-2      0.918  0.911 to 0.925  44s   $0.013
+#   1  tabicl-v2    0.931  0.925 to 0.937  38s   $0.4
+#   2  kumo-medium  0.929  0.923 to 0.935  51s   $0.6
+#   3  mitra-2      0.918  0.911 to 0.925  44s   $190.09
 #   https://app.generalforecast.com/?project=acme#/experiments/adult-income
 
 gf.experiments.slices(exp, model=exp.best.model)[:3]     # error by slice

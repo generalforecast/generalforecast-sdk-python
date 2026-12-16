@@ -25,8 +25,8 @@ a run's budget is in dollars.
   is what its plan's steps are estimated to cost. `gf runs get` shows both.
 - `gf.runs.create(..., budget=)` takes dollars: `{"usd": "50"}`, `50` or
   `"$50"`, sent as `{"usd": "50"}`. A budget in credits or GPU hours is
-  refused before anything is sent. `gf runs create --budget` takes `$50` or
-  `50usd`.
+  refused before anything is sent. `gf runs create --budget` takes `50`, `$50`
+  or `50usd`.
 - `gf.plan()` (and `Client.plan()`, `AsyncClient.plan()`) reads `GET
   /v1/organization/plan` as `gf.types.Plan`: the plan, the month, the
   included, spent and available dollars, its limits and features, what is

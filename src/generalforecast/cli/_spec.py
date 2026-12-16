@@ -155,13 +155,15 @@ def _method(text: str) -> dict[str, Any]:
 
 
 def _budget(text: str) -> dict[str, str]:
-    """Dollars, `$50`, `50usd` or `12.50 USD`, as `{"usd": "50"}`."""
-    found = re.fullmatch(
-        r"\s*(?:\$\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*usd)\s*", text, re.IGNORECASE
-    )
-    if found is None or float(found[1] or found[2]) <= 0:
+    """Dollars, `50`, `$50`, `50usd` or `12.50 USD`, as `{"usd": "50"}`.
+
+    A bare number is dollars, so a shell that expands an unquoted `$50` is
+    not needed to read one.
+    """
+    found = re.fullmatch(r"\s*\$?\s*(\d+(?:\.\d+)?)\s*(?:usd)?\s*", text, re.IGNORECASE)
+    if found is None or float(found[1]) <= 0:
         raise ValueError(text)
-    return {"usd": found[1] or found[2]}
+    return {"usd": found[1]}
 
 
 def _data(text: str) -> list[Any]:
@@ -280,7 +282,7 @@ SPAN = Kind("N|MIN..MAX", _span, "a number or a range such as 1024..8192")
 DATA = Kind("S,...", _data, "snapshots, tag:T and context:NAME[@VERSION]")
 MISSING = Kind("5%", _missing, "a share of cells such as 5%")
 METHOD = Kind("METHOD", _method, "lora:16, lora:16+adapter, adapter or full:COMPONENTS")
-BUDGET = Kind("$50|50usd", _budget, "a budget in dollars such as $50 or 50usd")
+BUDGET = Kind("50|$50|50usd", _budget, "a budget in dollars such as 50, $50 or 50usd")
 SELECTION = Kind(
     "core=X,neighbors=Y",
     _selection,
