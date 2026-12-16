@@ -168,7 +168,7 @@ def plan_of(fake: Fake) -> dict[str, Any]:
                                              "context_cells": 128000000, "concurrent_requests": 1024,
                                              "fine_tuning_runs": 40, "experiment_runs": 160,
                                              "experiments": 2000, "open_uploads": 32,
-                                             "storage_bytes": 2199023255552}),
+                                             "storage_bytes": 2000000000000}),
     }  # fmt: skip
     name, included, limits = terms[fake.plan]
     paid = fake.plan != "starter"

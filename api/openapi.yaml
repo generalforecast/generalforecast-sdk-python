@@ -15148,7 +15148,7 @@ paths:
                         overage: true
                         overage_cap_usd: null
                         self_serve: false
-                        limits: {seats: null, deployed_predictors: 100, context_cells: 128000000, concurrent_requests: 1024, fine_tuning_runs: 40, experiment_runs: 160, experiments: 2000, open_uploads: 32, storage_bytes: 2199023255552}
+                        limits: {seats: null, deployed_predictors: 100, context_cells: 128000000, concurrent_requests: 1024, fine_tuning_runs: 40, experiment_runs: 160, experiments: 2000, open_uploads: 32, storage_bytes: 2000000000000}
                         features: {training: true, retrieval: true, licensed_models: true, audit_logs: true, hipaa: true, priority: dedicated, support: private}
                     models:
                       - {model: tabicl-v2, name: TabICL v2, fresh: "1.00", cached: "0.05", queries: "0.10", train: "0.020"}
