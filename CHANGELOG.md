@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.13
+
+- A table whose rows are a whole number of the digest's batches now goes
+  up: 65,536 rows a batch for up to 64 columns (so 65,536, 131,072 or
+  524,288 rows), fewer for wider tables. `gf.contexts.create`,
+  `gf.contexts.upload` and `gf.models.predict` refused it with
+  `ArrowInvalid: Must pass at least one table` before sending anything,
+  from a frame, a table, record batches or a Parquet or Arrow file alike.
+  Its digest is the engine's, as for any other table.
+
 ## 0.2.12
 
 The spec is pinned to gfi's main, gfi#973 included, and selections need no

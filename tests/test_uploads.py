@@ -37,21 +37,47 @@ def starts(fake, pattern=r"/uploads/contexts/.*"):
     ]
 
 
-def test_a_digest_is_the_engines_whole_or_a_batch_at_a_time():
-    table = pa.table(
+def three_columns(count: int) -> pa.Table:
+    return pa.table(
         {
-            "a": list(range(70_000)),
-            "b": [None if i % 11 == 0 else f"k{i % 3}" for i in range(70_000)],
-            "c": [i / 7 for i in range(70_000)],
+            "a": list(range(count)),
+            "b": [None if i % 11 == 0 else f"k{i % 3}" for i in range(count)],
+            "c": [i / 7 for i in range(count)],
         }
     )
-    # gf_engine.tabular.table_digest of the same table, batches of 65,536 rows.
-    engine = "sha256:1e60d268555ac7ea29396c58033d7d7a9120ce263bbcd1923ab3ebff23cb9d2e"
+
+
+# gf_engine.tabular.table_digest of `three_columns`, batches of 65,536 rows:
+# 70,000 rows end in a part batch, 65,536 and 131,072 in whole ones.
+ENGINE_DIGESTS = {
+    70_000: "sha256:1e60d268555ac7ea29396c58033d7d7a9120ce263bbcd1923ab3ebff23cb9d2e",
+    65_536: "sha256:d4686ad826bc9f4d56502d9d4afe62d92a0f9fc4729fd4ef164606c9231bb9ca",
+    131_072: "sha256:0bcb788150bcfdf76b72dc57f8e2970162330de9ddb5f63d4680205fcdbb4866",
+}
+
+
+@pytest.mark.parametrize("count", sorted(ENGINE_DIGESTS))
+def test_a_digest_is_the_engines_whole_or_a_batch_at_a_time(count):
+    table = three_columns(count)
+    engine = ENGINE_DIGESTS[count]
     assert _data.table_digest(table) == engine
-    pieces = _data.Digest()
-    for batch in table.to_batches(max_chunksize=9_999):
-        pieces.add(_data.normalized(pa.Table.from_batches([batch])))
-    assert pieces.finish() == engine and pieces.rows == 70_000
+    for size in (9_999, 65_536):
+        pieces = _data.Digest()
+        for batch in table.to_batches(max_chunksize=size):
+            pieces.add(_data.normalized(pa.Table.from_batches([batch])))
+        assert pieces.finish() == engine and pieces.rows == count
+    spooled = _data.spooled(table)
+    try:
+        assert spooled.digest == engine and spooled.rows == count
+    finally:
+        spooled.close()
+
+
+def test_a_table_of_whole_batches_goes_up(fake):
+    ctx = gf.contexts.create("accounts", data=three_columns(65_536))
+    assert ctx.rows == 65_536
+    sent = fake.calls_to("POST", r".*/contexts")[0].payload["data"]
+    assert sent["rows"] == 65_536 and sent["digest"] == ENGINE_DIGESTS[65_536]
 
 
 def test_a_parquet_file_goes_up_as_it_is_and_an_arrow_file_too(fake, tmp_path):

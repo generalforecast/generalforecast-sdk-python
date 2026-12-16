@@ -345,7 +345,9 @@ class Digest:
         """The digest, `sha256:<hex>`."""
         if self._writer is None:
             raise InvalidInput("a table needs at least one column")
-        self._write(last=True)
+        # A table of a whole number of batches has none held: each went out as it filled.
+        if self._held:
+            self._write(last=True)
         self._writer.close()
         return "sha256:" + self._sink.hash.hexdigest()
 
