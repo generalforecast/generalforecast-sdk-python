@@ -25,11 +25,16 @@ info:
     (one in several names it in `X-GF-Project`), and the envelope may leave
     `project` out. Each is listed first, its operation id `org.` and the
     id of its old form, `/v1/projects/{project}/contexts`. The old forms,
-    which `gf serve` answers, and `/v1/workspaces` with the routes under
-    it are deprecated: the hosted plane still answers them, with
-    `Deprecation: true` (and, for a project's route, a `Link` to its
-    unprefixed path, `rel="successor-version"`), until the next release,
-    which removes them.
+    which `gf serve` answers, `/v1/workspaces` with the routes under it,
+    and `/v1/workspace`, `/v1/organizations` and `/v1/projects` from when
+    an account held several, are deprecated: the hosted plane still
+    answers them, with `Deprecation: true` and a `Link` to the route that
+    answers each now, `rel="successor-version"` (a project's route its
+    unprefixed path, `/v1/workspaces/{workspace}/members`
+    `/v1/organization/members`, listing workspaces `/v1/onboarding`,
+    making one `/v1/signup`, joining `/v1/join-requests`), until the next
+    release, which removes them. An organization goes by its account's
+    `ws-` id wherever a reply names it.
 
     A person belongs to one organization, which `/v1/organization` names:
     `/v1/organization/members` succeeds
@@ -8547,7 +8552,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RowsReply"
+                $ref: "#/components/schemas/SourcePreviewReply"
               examples:
                 previewed:
                   value:
@@ -8556,12 +8561,18 @@ paths:
                     request_id: r-cb2b081fe47044968148e0d0e6c10986
                     resource: {kind: source, name: bigquery-acme}
                     result:
+                      source: bigquery-acme
+                      table: customers
+                      location: acme-prod.analytics.customers
+                      type: TABLE
+                      readable: true
+                      rows: 48210
+                      bytes: 5242880
                       columns:
-                      - {name: customer_id, type: text, missing: 0, distinct: null}
-                      - {name: churned, type: boolean, missing: 0, distinct: null}
-                      rows:
-                      - {customer_id: C-100481, churned: false}
-                      next: null
+                      - {name: customer_id, type: STRING, mode: NULLABLE}
+                      - {name: churned, type: BOOLEAN, mode: NULLABLE}
+                      sample:
+                      - [C-100481, false]
   /v1/projects/{project}/sources/{source}/preview:
     post:
       operationId: sources.preview
@@ -8591,7 +8602,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/RowsReply"
+                $ref: "#/components/schemas/SourcePreviewReply"
               examples:
                 previewed:
                   value:
@@ -8600,12 +8611,18 @@ paths:
                     request_id: r-cb2b081fe47044968148e0d0e6c10986
                     resource: {kind: source, name: bigquery-acme}
                     result:
+                      source: bigquery-acme
+                      table: customers
+                      location: acme-prod.analytics.customers
+                      type: TABLE
+                      readable: true
+                      rows: 48210
+                      bytes: 5242880
                       columns:
-                      - {name: customer_id, type: text, missing: 0, distinct: null}
-                      - {name: churned, type: boolean, missing: 0, distinct: null}
-                      rows:
-                      - {customer_id: C-100481, churned: false}
-                      next: null
+                      - {name: customer_id, type: STRING, mode: NULLABLE}
+                      - {name: churned, type: BOOLEAN, mode: NULLABLE}
+                      sample:
+                      - [C-100481, false]
   /v1/sources/{source}/test:
     post:
       operationId: org.sources.test
@@ -9435,6 +9452,7 @@ paths:
   /v1/projects:
     get:
       operationId: projects.list
+      deprecated: true
       tags: [hosted]
       summary: list the projects the caller can use
       responses:
@@ -9456,6 +9474,7 @@ paths:
                         - {name: acme, organization: acme-corp}
     post:
       operationId: projects.create
+      deprecated: true
       tags: [hosted]
       summary: create a project in an organization
       requestBody:
@@ -14434,6 +14453,7 @@ paths:
   /v1/workspace:
     get:
       operationId: workspace.get
+      deprecated: true
       tags: [hosted]
       summary: the projects the credential reaches, and their organizations
       responses:
@@ -14458,6 +14478,7 @@ paths:
   /v1/organizations:
     get:
       operationId: organizations.list
+      deprecated: true
       tags: [hosted]
       summary: list the organizations of the projects the credential reaches
       responses:
@@ -14479,6 +14500,7 @@ paths:
                         - {name: acme-inc, account: acme-inc}
     post:
       operationId: organizations.create
+      deprecated: true
       tags: [hosted]
       summary: create an organization in a workspace the caller administers
       requestBody:
@@ -14530,11 +14552,11 @@ paths:
                     project: acme
                     request_id: r-a8b219703af3956e876f8a2f377e2548
                     resource: {kind: workspace, name: sso}
-                    result: {organization: acme-inc, providers: [google, github], enabled: true, configured: true, membership_required: true}
+                    result: {organization: ws-8f3a1c2b4d5e6f70, providers: [google, github], enabled: true, configured: true, membership_required: true}
     post:
       operationId: org.sso.configure
       tags: [hosted]
-      summary: require single sign-on for the project's organization, or stop
+      summary: "require single sign-on for the project's organization, which is always on: `enabled: false` is refused (409)"
       requestBody:
         required: true
         content:
@@ -14563,7 +14585,7 @@ paths:
                     project: acme
                     request_id: r-2cf9d4ef9cf504e970f5f8d78efb81f6
                     resource: {kind: workspace, name: sso}
-                    result: {organization: acme-inc, providers: [google, github], enabled: true, configured: true, membership_required: true}
+                    result: {organization: ws-8f3a1c2b4d5e6f70, providers: [google, github], enabled: true, configured: true, membership_required: true}
 
   /v1/projects/{project}/sso:
     get:
@@ -14587,12 +14609,12 @@ paths:
                     project: acme
                     request_id: r-a8b219703af3956e876f8a2f377e2548
                     resource: {kind: workspace, name: sso}
-                    result: {organization: acme-inc, providers: [google, github], enabled: true, configured: true, membership_required: true}
+                    result: {organization: ws-8f3a1c2b4d5e6f70, providers: [google, github], enabled: true, configured: true, membership_required: true}
     post:
       operationId: sso.configure
       deprecated: true
       tags: [hosted]
-      summary: require single sign-on for the project's organization, or stop
+      summary: "require single sign-on for the project's organization, which is always on: `enabled: false` is refused (409)"
       parameters:
         - $ref: "#/components/parameters/project"
       requestBody:
@@ -14623,7 +14645,7 @@ paths:
                     project: acme
                     request_id: r-2cf9d4ef9cf504e970f5f8d78efb81f6
                     resource: {kind: workspace, name: sso}
-                    result: {organization: acme-inc, providers: [google, github], enabled: true, configured: true, membership_required: true}
+                    result: {organization: ws-8f3a1c2b4d5e6f70, providers: [google, github], enabled: true, configured: true, membership_required: true}
 
   /v1/audit:
     get:
@@ -21576,6 +21598,23 @@ components:
         entitlements: {$ref: "#/components/schemas/PlanEntitlements"}
         used: {$ref: "#/components/schemas/PlanUsed"}
         upgrade_url: {type: string}
+        billed_by:
+          description: |
+            the organization that pays for this one, whose plan, limits and
+            allowance it shares, or null: then `spent_usd` is this
+            organization's own usage, and `included_usd` and
+            `available_usd` are its payer's to see, so 0 and null
+          oneOf:
+            - $ref: "#/components/schemas/Payer"
+            - type: "null"
+
+    Payer:
+      type: object
+      required: [workspace, display_name]
+      additionalProperties: false
+      properties:
+        workspace: {type: string, description: the paying organization's id}
+        display_name: {type: string}
 
     OrganizationPlanReply:
       allOf:
@@ -21650,11 +21689,14 @@ components:
       required: [organization, providers, enabled, configured, membership_required]
       additionalProperties: false
       properties:
-        organization: {$ref: "#/components/schemas/Name"}
+        organization: {$ref: "#/components/schemas/Name", description: the organization's id}
         providers:
           type: array
           items: {type: string, enum: [google, microsoft, github]}
-        enabled: {type: boolean}
+        enabled:
+          type: boolean
+          const: true
+          description: members always sign in through a provider; it cannot be turned off
         configured: {type: boolean, description: whether the server can sign anyone in}
         membership_required: {type: boolean, const: true}
 
@@ -24440,6 +24482,49 @@ components:
       properties:
         table: {type: string}
         sql: {type: string}
+
+    SourceSample:
+      type: object
+      description: |
+        a table's columns, its size, and its first rows as `sample`, one
+        array per row in the columns' order; a view or other table that
+        cannot be read without a job is not `readable`, and has no sample.
+        `rows` and `bytes` are 0 where the warehouse does not say
+      required: [source, table, location, type, readable, rows, bytes, columns, sample]
+      additionalProperties: false
+      properties:
+        source: {$ref: "#/components/schemas/Name"}
+        table: {type: string}
+        location: {type: string, description: "project.dataset.table"}
+        type: {type: string}
+        readable: {type: boolean}
+        rows: {type: integer, minimum: 0}
+        bytes: {type: integer, minimum: 0}
+        columns:
+          type: array
+          items: {$ref: "#/components/schemas/SourceColumn"}
+        sample:
+          type: array
+          maxItems: 20
+          items: {type: array}
+
+    SourceColumn:
+      type: object
+      description: a column as the warehouse declares it
+      required: [name, type, mode]
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        type: {type: string}
+        mode: {type: string}
+
+    SourcePreviewReply:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          required: [result]
+          properties:
+            result: {$ref: "#/components/schemas/SourceSample"}
 
     KeyDeleted:
       type: object
