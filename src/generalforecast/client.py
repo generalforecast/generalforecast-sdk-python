@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, Protocol, Self
 
 from generalforecast import _auth, _http, _ops, _origin
-from generalforecast.errors import Error, InvalidInput, Timeout, Unauthorized
+from generalforecast.errors import Error, InvalidInput, NotFound, Timeout, Unauthorized
 from generalforecast.types import Me, Plan
 
 __all__ = ["AsyncClient", "Client", "login", "logout", "plan", "whoami"]
@@ -137,6 +137,8 @@ class _Base:
         self._state = _ops.State(
             where=lambda: f"{self._connection.url} {self._connection.project or ''}"
         )
+        # The key's own project, as an auth status last said it.
+        self._key_project: str | None = None
         self._sleep: Callable[[float], Any] = time.sleep
         # The keys runs hold against each other (`_ops.Exclusive`), such as a
         # context while a version of it uploads.
@@ -154,38 +156,57 @@ class _Base:
 
     @property
     def project(self) -> str | None:
-        """The project; for a key with no project given, known after the first call."""
-        return self._connection.project
+        """The project named, else the key's once an auth status has said it.
+
+        A key implies its own project, so None until then is no error:
+        requests go without one and the service takes the key's.
+        """
+        return self._connection.project or self._key_project
 
     def _check(self, request: _http.Request) -> bool:
-        """Whether the project must be learned from the key before sending."""
+        """Whether the key's project must be learned before sending.
+
+        Only a route that names its project in its path, on a server that
+        has no other form (`gf serve`), needs one before it is sent.
+        """
         if request.url is not None or (not request.envelope and not request.scoped):
             return False
         if not self._connection.token:
             raise _not_logged_in()
-        return request.scoped and not self._connection.project
+        return self._needs_project(request)
+
+    def _needs_project(self, request: _http.Request) -> bool:
+        connection = self._connection
+        return request.scoped and connection.project_paths and not connection.project
 
     def _learned(self, reply: _http.Reply) -> None:
-        """Keeps what an auth status says: the sizes the service takes data in, and a key's project when none was given."""
+        """Keeps what an auth status says: the sizes the service takes data in, and the key's project."""
         me = _ops.me_of(reply.result or {}, self._connection.url)
         self._state.limits = me.limits
-        self._connection.project = self._connection.project or me.project
+        self._key_project = me.project or self._key_project
 
-    def _scoped(self, reply: _http.Reply) -> None:
-        """Learns the project from the key's auth status, before a request under it."""
-        self._learned(reply)
+    def _scoped(self, reply: _http.Reply | None) -> None:
+        """Names the key's project, from its auth status, in routes that name one in their path.
+
+        `reply` is None from a server that answers no auth status, as
+        `gf serve` does, whose routes then take a project named.
+        """
+        if reply is not None:
+            self._learned(reply)
+        self._connection.project = self._connection.project or self._key_project
         if not self._connection.project:
-            raise InvalidInput(
-                "this key names no project", hint="pass project= or set GF_PROJECT"
-            )
+            raise _http.no_project()
 
 
 class Client(_Base):
     """A connection to General Forecast; its resources make every call.
 
     Credentials resolve in order: `api_key=`, `gf.login()` in this process,
-    `GF_API_KEY`, then the credentials file `gf login` writes. `GF_PROJECT`
-    and `GF_URL` override the project and server. Requests honour
+    `GF_API_KEY`, then the credentials file `gf login` writes. A key
+    implies its own organization and project, so neither need be named:
+    `project=` is deprecated, and it or `GF_PROJECT` names a project only
+    for a `gf serve` server, whose routes take one, or to have the service
+    check it is the key's. `GF_URL` overrides the server. Requests honour
     `HTTPS_PROXY` and the system CA bundle unless `trust_env=False`. A
     refusal is sent again, up to `retries` times, if and only if it carries
     `Retry-After`, which the service sends on its capacity answers (busy,
@@ -248,17 +269,30 @@ class Client(_Base):
         return f"Client(url={self.url!r}, project={self.project!r})"
 
     def plan(self) -> Plan:
-        """The workspace's plan, its limits with what is used of them, and this month's spend in dollars.
+        """The organization's plan, its limits with what is used of them, and this month's spend in dollars.
 
         Raises:
             NotFound: From a server from before plans.
         """
         return self._run(_ops.organization_plan())
 
+    def _status(self) -> _http.Reply | None:
+        try:
+            return self._transport.send(_http.auth_status())
+        except NotFound:
+            return None
+
     def _send(self, request: _http.Request) -> _http.Reply:
         if self._check(request):
-            self._scoped(self._transport.send(_http.auth_status()))
-        reply = self._transport.send(request)
+            self._scoped(self._status())
+        try:
+            reply = self._transport.send(request)
+        except NotFound as error:
+            if not self._connection.fall_back(request, error):
+                raise
+            if self._needs_project(request):
+                self._scoped(self._status())
+            reply = self._transport.send(request)
         if request.path == _http.AUTH_STATUS:
             self._learned(reply)
         return reply
@@ -399,10 +433,23 @@ class AsyncClient(_Base):
         """See `Client.plan`."""
         return await self._run(_ops.organization_plan())
 
+    async def _status(self) -> _http.Reply | None:
+        try:
+            return await self._transport.send(_http.auth_status())
+        except NotFound:
+            return None
+
     async def _send(self, request: _http.Request) -> _http.Reply:
         if self._check(request):
-            self._scoped(await self._transport.send(_http.auth_status()))
-        reply = await self._transport.send(request)
+            self._scoped(await self._status())
+        try:
+            reply = await self._transport.send(request)
+        except NotFound as error:
+            if not self._connection.fall_back(request, error):
+                raise
+            if self._needs_project(request):
+                self._scoped(await self._status())
+            reply = await self._transport.send(request)
         if request.path == _http.AUTH_STATUS:
             self._learned(reply)
         return reply
@@ -559,7 +606,8 @@ def login(
     Without `key`, runs the device flow: prints a link and a code to
     approve in a signed-in browser, waits, and keeps a token that lasts 12
     hours. If the wait is interrupted or the code expires, asks for an API
-    key instead. Nothing is written to disk.
+    key instead. Nothing is written to disk. The token acts in the project
+    of the organization approved in the browser; `project` is deprecated.
 
     Raises:
         Unauthorized: When the login is denied or the key is refused.
@@ -648,5 +696,5 @@ def whoami() -> Me:
 
 
 def plan() -> Plan:
-    """The module's client's workspace plan and this month's spend; see `Client.plan`."""
+    """The module's client's organization's plan and this month's spend; see `Client.plan`."""
     return default().plan()

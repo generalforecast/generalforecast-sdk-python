@@ -10,6 +10,14 @@ with a new `api/openapi.yaml` means changing this file.
 
 Choices the spec leaves open, made here:
 
+- A product route goes unprefixed, `/v1/contexts`, as the hosted plane
+  names it: the API key implies its project, and a project the caller
+  names goes in `X-GF-Project` and the envelope. A server that answers an
+  unprefixed route `route not found` has only the old form,
+  `/v1/projects/{project}/contexts`, as `gf serve` (gf-server, which
+  routes nothing outside `/v1/projects/{project}/`) and planes from before
+  unprefixed routes do; the connection names the project in the path from
+  then on (`Connection.project_paths`).
 - A query part is an Arrow IPC stream whose schema metadata holds the
   request envelope as JSON under `gf.request`, so one body carries both.
   It asks for an Arrow answer, which carries the predictions as rows and
@@ -49,6 +57,7 @@ from generalforecast.errors import (
     CapacityExceeded,
     Error,
     InvalidInput,
+    NotFound,
     Unavailable,
     from_wire,
     upload_text,
@@ -73,6 +82,8 @@ MAX_REPLY_BYTES = 512 * 1024 * 1024
 # the service reads it, so the SDK sends nothing larger, and a table that
 # large goes as an upload in resumable chunks.
 MAX_BODY_BYTES = 32 * 1024 * 1024
+# Where a table past what one request carries is uploaded instead.
+UPLOAD_ROUTE = "POST /v1/contexts"
 
 LOG = logging.getLogger("generalforecast.http")
 
@@ -81,9 +92,10 @@ LOG = logging.getLogger("generalforecast.http")
 class Request:
     """One HTTP request, before the connection's project and credential are added.
 
-    `path` is under `/v1/projects/{project}` when `scoped`, else from the
-    server's root; `url` instead sends to another origin (a signed upload
-    URL) with no credential. `payload` goes in the envelope, or as plain
+    `path` is a product route's under `/v1` when `scoped`, under
+    `/v1/projects/{project}` on a server that has only that form, else
+    from the server's root; `url` instead sends to another origin (a
+    signed upload URL) with no credential. `payload` goes in the envelope, or as plain
     JSON when `envelope` is false; `arrow` sends a table with the envelope
     in its schema metadata; `body` sends bytes as they are.
 
@@ -143,20 +155,28 @@ def _query(**params: Any) -> dict[str, Any]:
     return {key: value for key, value in params.items() if value is not None}
 
 
+# The resource kind an envelope names for the caller's identity and its
+# organization's routes (`auth`, `organization`): the spec's `ResourceKind`
+# has no `organization`, and the plane binds these routes to this kind.
+IDENTITY = "workspace"
+
+
 def auth_status() -> Request:
-    """Who the credential acts for, and the sizes the service takes data in."""
-    return Request("GET", AUTH_STATUS, "workspace", "auth", scoped=False)
+    """Who the credential acts for, in which organization, and the sizes the service takes data in."""
+    return Request("GET", AUTH_STATUS, IDENTITY, "auth", scoped=False)
 
 
 def organization_plan() -> Request:
-    """The workspace's plan, its limits and usage, and this month's spend in dollars."""
-    return Request("GET", "/v1/organization/plan", "workspace", "plan", scoped=False)
+    """The organization's plan, its limits and usage, and this month's spend in dollars."""
+    return Request(
+        "GET", "/v1/organization/plan", IDENTITY, "organization", scoped=False
+    )
 
 
 def auth_logout() -> Request:
     """Revokes the key making the call."""
     return Request(
-        "POST", "/v1/auth/logout", "workspace", "auth", payload={}, scoped=False
+        "POST", "/v1/auth/logout", IDENTITY, "auth", payload={}, scoped=False
     )
 
 
@@ -887,9 +907,33 @@ def request_id() -> str:
     return "r-" + os.urandom(16).hex()
 
 
+def no_project() -> InvalidInput:
+    """The refusal of a route that names its project in its path when none was named or learned."""
+    return InvalidInput(
+        "no project chosen",
+        hint="this server names a project in each route, as gf serve does: "
+        "pass project= or set GF_PROJECT",
+    )
+
+
+def unrouted(error: Error) -> bool:
+    """Whether a refusal says the server has no such route, not that a resource is missing.
+
+    gf-server (`gf serve`) and the plane both answer an unknown path 404
+    `NotFound` with the message `route not found`.
+    """
+    return isinstance(error, NotFound) and error.message == "route not found"
+
+
 @dataclass
 class Connection:
-    """Where requests go and what they carry: server, credential, project, origin."""
+    """Where requests go and what they carry: server, credential, project, origin.
+
+    `project` is the project named (`project=`, `GF_PROJECT` or the
+    login's), which goes in `X-GF-Project` and the envelope; None leaves it
+    to the key, which implies its own. `project_paths` names it in every
+    product route's path instead, for a server that has only that form.
+    """
 
     url: str
     token: str | None
@@ -899,18 +943,38 @@ class Connection:
     retries: int = 3
     trust_env: bool = True
     user_agent: str = "generalforecast-python"
+    project_paths: bool = False
 
     def chosen(self) -> str:
-        """The project a scoped route's path and every envelope name.
+        """The project a route's path names, on a server whose routes name one.
 
         Raises:
             InvalidInput: When no project was chosen.
         """
         if not self.project:
-            raise InvalidInput(
-                "no project chosen", hint="pass project= or set GF_PROJECT"
-            )
+            raise no_project()
         return self.project
+
+    def contexts_route(self) -> str:
+        """Where a table too large for one request is uploaded instead, as this connection names it."""
+        if self.project_paths:
+            return f"POST /v1/projects/{self.project or '{project}'}/contexts"
+        return UPLOAD_ROUTE
+
+    def fall_back(self, request: Request, error: Error) -> bool:
+        """Whether to send a product route again with its project in its path.
+
+        True once, when the server answered the unprefixed route that it
+        has no such route, as `gf serve` and planes from before unprefixed
+        routes do; every product route names its project from then on.
+        """
+        if not request.scoped or request.url is not None or self.project_paths:
+            return False
+        if not unrouted(error):
+            return False
+        LOG.debug("%s has no unprefixed routes; naming the project in each", self.url)
+        self.project_paths = True
+        return True
 
     def prepare(
         self, request: Request, rid: str
@@ -935,8 +999,11 @@ class Connection:
         if request.url is not None:
             url = request.url
             authorize = False
-        elif request.scoped:
+        elif request.scoped and self.project_paths:
             url = f"{self.url}/v1/projects/{_segment(self.chosen())}{request.path}"
+            authorize = True
+        elif request.scoped:
+            url = f"{self.url}/v1{request.path}"
             authorize = True
         else:
             url = self.url + request.path
@@ -962,14 +1029,19 @@ class Connection:
             body = json.dumps(value, allow_nan=False, separators=(",", ":")).encode()
             headers["Content-Type"] = "application/json"
         if request.url is None and body is not None and len(body) > MAX_BODY_BYTES:
-            raise body_too_large(len(body), rid, self.project)
+            raise body_too_large(len(body), rid, self.contexts_route())
         return request.method, url, headers, body, dict(request.params) or None
 
     def envelope(self, request: Request, rid: str) -> dict[str, Any]:
-        """The `gf/v1` envelope around a request's payload, which names the project."""
-        return {
-            "api_version": API_VERSION,
-            "project": self.chosen(),
+        """The `gf/v1` envelope around a request's payload.
+
+        It names the project when one was named; without one the hosted
+        plane takes the key's, as the spec's envelope allows.
+        """
+        found: dict[str, Any] = {"api_version": API_VERSION}
+        if self.project:
+            found["project"] = self.project
+        return found | {
             "request_id": rid,
             "resource": {"kind": request.kind, "name": request.name},
             "payload": request.payload if request.payload is not None else {},
@@ -977,10 +1049,9 @@ class Connection:
 
 
 def body_too_large(
-    size: int | None, rid: str | None, project: str | None = None
+    size: int | None, rid: str | None, route: str = UPLOAD_ROUTE
 ) -> CapacityExceeded:
-    """The refusal of a request body past `MAX_BODY_BYTES`, of `size` bytes where known: what the service's front end refuses before the service reads it, with where the table goes instead in `project`."""
-    route = f"POST /v1/projects/{project or '{project}'}/contexts"
+    """The refusal of a request body past `MAX_BODY_BYTES`, of `size` bytes where known: what the service's front end refuses before the service reads it, with where the table goes instead in `route`."""
     sent = f"; this one is {_mib(size)}" if size else ""
     return CapacityExceeded(
         f"a request body is at most 32 MiB{sent}",

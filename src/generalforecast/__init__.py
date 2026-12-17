@@ -6,7 +6,7 @@
 `gf.contexts`, `gf.experiments`, `gf.predictors`, `gf.snapshots`,
 `gf.runs`, `gf.sources`, `gf.keys` and `gf.models` are the resources of a
 default `Client`, built on first use; `gf.login()` logs the process in, and
-`gf.plan()` reads the workspace's plan and this month's spend.
+`gf.plan()` reads the organization's plan and this month's spend.
 `gf.Client` and `gf.AsyncClient` make clients of your own. Everything loads
 on first use, so `import generalforecast` stays cheap.
 """

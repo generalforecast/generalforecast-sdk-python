@@ -83,10 +83,15 @@ sent.
 ## Logging in
 
 `gf.login()` holds a 12-hour token in memory and never writes a file. Outside
-a notebook, set `GF_API_KEY` (and `GF_PROJECT` if the key spans projects).
-Credentials resolve in this order: `gf.Client(api_key=...)`, `gf.login()` in
-this process, `GF_API_KEY`, then the credentials file `gf login` writes;
-`GF_PROJECT` and `GF_URL` override the project and the server.
+a notebook, set `GF_API_KEY`. Credentials resolve in this order:
+`gf.Client(api_key=...)`, `gf.login()` in this process, `GF_API_KEY`, then
+the credentials file `gf login` writes; `GF_URL` overrides the server.
+
+A key acts in its own organization and project, so nothing else needs
+naming: `gf.whoami()` and `gf whoami` show both as the service names them
+now. `GF_PROJECT`, or `project=` (deprecated), names a project, which the
+service refuses unless it is the key's; a `gf serve` server, whose routes
+name a project, needs one.
 
 Requests honour `HTTPS_PROXY` and the system CA bundle, so the SDK works behind
 a corporate proxy; `gf.Client(trust_env=False)` opts out.
@@ -349,7 +354,7 @@ request that may run twice.
 
 The hosted service bills in dollars on the Starter, Premium and Enterprise
 plans, each with its month's included usage and its limits. `gf.plan()`
-reads the workspace's plan, its limits and what is used of them, and this
+reads the organization's plan, its limits and what is used of them, and this
 month's spend; `gf plan` shows them, and `gf whoami` the plan and the month's
 spend. A 402 is `gf.PaymentRequired`: `reason` is `plan_required` for a
 feature the plan lacks (`param` names it: `training`, `retrieval` or

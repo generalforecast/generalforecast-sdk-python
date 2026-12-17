@@ -2476,6 +2476,11 @@ export interface PlanUsed {
   open_uploads: number;
 }
 
+export interface Payer {
+  workspace: string;
+  display_name: string;
+}
+
 /**
  * the organization's plan and this month's spend, in US dollars, as JSON numbers
  * rounded to 6 decimals: `period` is the calendar month (UTC), `included_usd` the usage
@@ -2493,6 +2498,7 @@ export interface OrganizationPlan {
   entitlements: PlanEntitlements;
   used: PlanUsed;
   upgrade_url: string;
+  billed_by?: Payer | null;
 }
 
 export interface OrganizationPlanReply extends Envelope {
@@ -2546,7 +2552,7 @@ export interface Pricing {
 export interface Sso {
   organization: Name;
   providers: Array<"google" | "microsoft" | "github">;
-  enabled: boolean;
+  enabled: true;
   configured: boolean;
   membership_required: true;
 }
@@ -4101,6 +4107,35 @@ export interface SourcePreview {
   sql?: string;
 }
 
+/** a column as the warehouse declares it */
+export interface SourceColumn {
+  name: string;
+  type: string;
+  mode: string;
+}
+
+/**
+ * a table's columns, its size, and its first rows as `sample`, one array per row in the
+ * columns' order; a view or other table that cannot be read without a job is not
+ * `readable`, and has no sample. `rows` and `bytes` are 0 where the warehouse does not
+ * say
+ */
+export interface SourceSample {
+  source: Name;
+  table: string;
+  location: string;
+  type: string;
+  readable: boolean;
+  rows: number;
+  bytes: number;
+  columns: SourceColumn[];
+  sample: unknown[][];
+}
+
+export interface SourcePreviewReply extends Envelope {
+  result: SourceSample;
+}
+
 export interface KeyDeleted {
   id: string;
   deleted: true;
@@ -4370,8 +4405,8 @@ export const ROUTES = {
   "sources.get": { method: "GET", path: "/v1/projects/{project}/sources/{source}", request: "null", reply: "SourceReply", body: null },
   "org.sources.tables": { method: "GET", path: "/v1/sources/{source}/tables", request: "null", reply: "SourceTablesReply", body: null },
   "sources.tables": { method: "GET", path: "/v1/projects/{project}/sources/{source}/tables", request: "null", reply: "SourceTablesReply", body: null },
-  "org.sources.preview": { method: "POST", path: "/v1/sources/{source}/preview", request: "SourcePreviewRequest", reply: "RowsReply", body: "application/json" },
-  "sources.preview": { method: "POST", path: "/v1/projects/{project}/sources/{source}/preview", request: "SourcePreviewRequest", reply: "RowsReply", body: "application/json" },
+  "org.sources.preview": { method: "POST", path: "/v1/sources/{source}/preview", request: "SourcePreviewRequest", reply: "SourcePreviewReply", body: "application/json" },
+  "sources.preview": { method: "POST", path: "/v1/projects/{project}/sources/{source}/preview", request: "SourcePreviewRequest", reply: "SourcePreviewReply", body: "application/json" },
   "org.sources.test": { method: "POST", path: "/v1/sources/{source}/test", request: "EmptyRequest", reply: "SourceReply", body: "application/json" },
   "sources.test": { method: "POST", path: "/v1/projects/{project}/sources/{source}/test", request: "EmptyRequest", reply: "SourceReply", body: "application/json" },
   "org.sources.delete": { method: "POST", path: "/v1/sources/{source}/delete", request: "EmptyRequest", reply: "DeletedReply", body: "application/json" },

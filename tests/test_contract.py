@@ -20,6 +20,7 @@ from generalforecast.types import (
     Extent,
     Key,
     LogEntry,
+    Organization,
     Plan,
     PredictorInfo,
     Revision,
@@ -118,6 +119,12 @@ def test_the_sdk_reads_the_services_limits_and_what_each_environment_serves():
     assert environment.resolved.context_version == 8
 
 
+def test_the_sdk_reads_the_organization_an_auth_status_and_a_login_name():
+    for example in ("auth.status", "device.token"):
+        me = _ops.me_of(contract.example(example), fake.CONSOLE)
+        assert me.organization == Organization("acme-inc", "Acme Inc"), example
+
+
 def test_the_sdk_reads_a_plan_and_its_months_spend_as_the_contract_writes_them():
     plan = load(Plan, contract.example("organization.plan"))
     assert (plan.plan, plan.plan_name, plan.period) == ("premium", "Premium", "2026-12")
@@ -160,11 +167,11 @@ def test_the_contracts_examples_keep_to_its_schemas():
 
 
 def test_the_fakes_envelope_resources_are_the_contracts():
-    """Each route's resource in `fake.RESOURCES` is what the contract's request examples send."""
+    """Each route's resource in `fake.RESOURCES`, unprefixed or not, is what the contract's request examples send."""
     for op in contract.operations():
-        if op.id not in fake.RESOURCES:
+        if fake.old_id(op) not in fake.RESOURCES:
             continue
-        kind, rule = fake.RESOURCES[op.id]
+        kind, rule = fake.RESOURCES[fake.old_id(op)]
         examples = op.media().get("application/json", {}).get("examples", {})
         for name, example in examples.items():
             sent = example["value"]
@@ -224,20 +231,28 @@ def test_the_fake_refuses_what_the_plane_refuses(fake):
             content_type="text/plain",
         ),
     )  # fmt: skip
-    # An envelope without the project, which no client sends.
-    with pytest.raises(gf.InvalidInput, match="no project chosen"):
-        _http.Connection(fake.url, TOKEN, None, "test").envelope(
-            _http.auth_logout(), "r-1"
-        )
+    # An envelope may leave the project out, which the plane takes from the
+    # key, but not name another.
+    envelope = _http.Connection(fake.url, TOKEN, None, "test").envelope(
+        _http.auth_logout(), "r-1"
+    )
+    assert "project" not in envelope
     answer = httpx.post(
         f"{fake.url}/v1/auth/logout",
         headers={"Authorization": f"Bearer {TOKEN}", "X-GF-Request-ID": "r-1",
                  "Content-Type": "application/json"},
-        json={"api_version": "gf/v1", "project": None, "request_id": "r-1",
-              "resource": {"kind": "workspace", "name": "auth"}, "payload": {}},
+        json={**envelope, "project": "other"},
         trust_env=False,
     )  # fmt: skip
     assert answer.status_code == 422 and "project path/envelope mismatch" in answer.text
+    fake.errors.clear()
+    # Nor an `X-GF-Project` that is not the key's.
+    answer = httpx.get(
+        f"{fake.url}/v1/contexts",
+        headers={"Authorization": f"Bearer {TOKEN}", "X-GF-Project": "other"},
+        trust_env=False,
+    )
+    assert answer.status_code == 422 and "project header/path mismatch" in answer.text
     fake.errors.clear()
 
 

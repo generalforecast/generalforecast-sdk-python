@@ -17,7 +17,7 @@ $ gf deploy predictors.py --env production
     Deployed adult-income revision 1 to production in 1.6s
    Deploying churn revision 5 to production
     Deployed churn revision 5 to production in 1.6s
-    Finished 1 created, 1 updated, 2 unchanged in 4.2s
+    Finished 1 created, 1 updated, 2 unchanged in 4.0s
         View https://app.generalforecast.com/?project=acme#/predictors
 --- 100 columns, a terminal
 $ gf deploy predictors.py --env production
@@ -38,7 +38,7 @@ $ gf deploy predictors.py --env production
 [1;32m    Deployed[0m adult-income revision 1 to production in 1.6s
 [1;32m   Deploying[0m churn revision 5 to production  starting a replica  1s
 [1;32m    Deployed[0m churn revision 5 to production in 1.6s
-[1;32m    Finished[0m 1 created, 1 updated, 2 unchanged in 4.2s
+[1;32m    Finished[0m 1 created, 1 updated, 2 unchanged in 4.0s
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/predictors\https://app.generalforecast.com/?project=acme#/predictors]8;;\
 --- 44 columns, not a terminal
 $ gf deploy predictors.py --env production
@@ -59,7 +59,7 @@ $ gf deploy predictors.py --env production
     Deployed adult-income revision 1 to production in 1.6s
    Deploying churn revision 5 to production
     Deployed churn revision 5 to production in 1.6s
-    Finished 1 created, 1 updated, 2 unchanged in 4.2s
+    Finished 1 created, 1 updated, 2 unchanged in 4.0s
         View https://app.generalforecast.com/?project=acme#/predictors
 --- 44 columns, a terminal
 $ gf deploy predictors.py --env production
@@ -88,5 +88,5 @@ $ gf deploy predictors.py --env production
 [1;32m    Deployed[0m churn revision 5 to production
              in 1.6s
 [1;32m    Finished[0m 1 created, 1 updated,
-             2 unchanged in 4.2s
+             2 unchanged in 4.0s
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/predictors\https://app.generalforecast.com/?project=acme#/predictors]8;;\

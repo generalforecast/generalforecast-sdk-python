@@ -370,9 +370,9 @@ COMMANDS_LIST = [
     _command("logout", "Forget this machine's login, revoking a key `gf login` made", _login.logged_out,
              run=_login.logout, sdk="logout",
              flags=(Flag("url", "The server (default: GF_URL)", to=None, metavar="URL"),)),
-    _command("whoami", "Show who the login acts for, in which project and on which plan", _login.whoami_view,
+    _command("whoami", "Show who the login acts for, in which organization and project, on which plan", _login.whoami_view,
              run=_login.whoami, sdk="whoami"),
-    _command("plan", "Show the workspace's plan, its limits and what is used, and this month's spend",
+    _command("plan", "Show the organization's plan, its limits and what is used, and this month's spend",
              _views.plan_shown),
     _command("contexts create", "Create a context from a file, a source's table or query, or the API",
              _views.contexts_created, NAME, flags=(
@@ -478,7 +478,7 @@ COMMANDS_LIST = [
              NAME, BATCH),
     _command("predictors delete", "Delete a predictor and its revisions", _views.deleted("predictor"), NAME,
              flags=(YES_FLAG,), before=predictor_and_revisions, ask=_views.predictor_question),
-    _command("sources list", "List the workspace's sources", _views.sources_list),
+    _command("sources list", "List the organization's sources", _views.sources_list),
     _command("sources get", "Show a source", _views.sources_get, NAME),
     _command("sources test", "Test a source's connection now", _views.source_tested, NAME),
     _command("sources create", "Connect a warehouse or bucket", _views.source_created, NAME, flags=(
@@ -590,7 +590,7 @@ GROUPS: dict[tuple[str, ...], str] = {
     (
         "runs",
     ): "Fine-tuning runs: each run of a name publishes its next version, NAME@ftN",
-    ("sources",): "Workspace connections to warehouses and buckets",
+    ("sources",): "The organization's connections to warehouses and buckets",
     ("keys",): "API keys",
     ("models",): "The catalog, and the project's published fine-tune versions",
 }

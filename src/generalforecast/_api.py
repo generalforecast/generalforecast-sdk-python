@@ -5900,6 +5900,19 @@ class PlanUsed(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class Payer(Payload):
+    """The Payer schema."""
+
+    workspace: str
+    display_name: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("workspace", "workspace", True, _text),
+        Field("display_name", "display_name", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class OrganizationPlan(Payload):
     """The OrganizationPlan schema.
 
@@ -5919,6 +5932,7 @@ class OrganizationPlan(Payload):
     entitlements: PlanEntitlements
     used: PlanUsed
     upgrade_url: str
+    billed_by: Payer | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("plan", "plan", True, _decode_Plan),
@@ -5930,6 +5944,7 @@ class OrganizationPlan(Payload):
         Field("entitlements", "entitlements", True, _record(PlanEntitlements)),
         Field("used", "used", True, _record(PlanUsed)),
         Field("upgrade_url", "upgrade_url", True, _text),
+        Field("billed_by", "billed_by", False, _union(_record(Payer), _null)),
     )
 
 
@@ -6043,7 +6058,7 @@ class Sso(Payload):
 
     organization: Name
     providers: tuple[Literal["google", "microsoft", "github"], ...]
-    enabled: bool
+    enabled: Literal[True] = True
     configured: bool
     membership_required: Literal[True] = True
 
@@ -6055,7 +6070,7 @@ class Sso(Payload):
             True,
             _items(_literal("google", "microsoft", "github")),
         ),
-        Field("enabled", "enabled", True, _boolean),
+        Field("enabled", "enabled", True, _literal(True)),
         Field("configured", "configured", True, _boolean),
         Field("membership_required", "membership_required", True, _literal(True)),
     )
@@ -9995,6 +10010,73 @@ class SourcePreview(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class SourceColumn(Payload):
+    """A column as the warehouse declares it."""
+
+    name: str
+    type: str
+    mode: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("name", "name", True, _text),
+        Field("type", "type", True, _text),
+        Field("mode", "mode", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SourceSample(Payload):
+    """The SourceSample schema.
+
+    a table's columns, its size, and its first rows as `sample`, one array per row in
+    the columns' order; a view or other table that cannot be read without a job is not
+    `readable`, and has no sample. `rows` and `bytes` are 0 where the warehouse does
+    not say
+    """
+
+    source: Name
+    table: str
+    location: str
+    type: str
+    readable: bool
+    rows: int
+    bytes: int
+    columns: tuple[SourceColumn, ...]
+    sample: tuple[tuple[Any, ...], ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("source", "source", True, _decode_Name),
+        Field("table", "table", True, _text),
+        Field("location", "location", True, _text),
+        Field("type", "type", True, _text),
+        Field("readable", "readable", True, _boolean),
+        Field("rows", "rows", True, _integer),
+        Field("bytes", "bytes", True, _integer),
+        Field("columns", "columns", True, _items(_record(SourceColumn))),
+        Field("sample", "sample", True, _items(_items(_any))),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SourcePreviewReply(Payload):
+    """The SourcePreviewReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    request_id: str
+    resource: Resource
+    result: SourceSample
+    project: Name | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", False, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(SourceSample)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class KeyDeleted(Payload):
     """The KeyDeleted schema."""
 
@@ -11577,7 +11659,7 @@ ROUTES: tuple[Route, ...] = (
         "POST",
         "/v1/sources/{source}/preview",
         SourcePreviewRequest,
-        RowsReply,
+        SourcePreviewReply,
         "application/json",
     ),
     Route(
@@ -11585,7 +11667,7 @@ ROUTES: tuple[Route, ...] = (
         "POST",
         "/v1/projects/{project}/sources/{source}/preview",
         SourcePreviewRequest,
-        RowsReply,
+        SourcePreviewReply,
         "application/json",
     ),
     Route(

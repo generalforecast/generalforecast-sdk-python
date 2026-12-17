@@ -338,7 +338,7 @@ class Unsupported(Error):
 
 
 class PaymentRequired(Error):
-    """The workspace's plan or this month's spend does not cover the call.
+    """The organization's plan or this month's spend does not cover the call.
 
     `reason` says which: `plan_required`, a feature the plan lacks, which
     `param` names (`training`, `retrieval` or `licensed_models`), or
@@ -354,7 +354,7 @@ class PaymentRequired(Error):
 
 
 class PlanLimitReached(PaymentRequired):
-    """A counted limit of the workspace's plan: reason `plan_limit_reached`.
+    """A counted limit of the organization's plan: reason `plan_limit_reached`.
 
     `param` names the limit: `seats`, `deployed_predictors`,
     `context_cells` (a context's rows times its columns),
@@ -379,7 +379,7 @@ class Timeout(Error):
     code = "Timeout"
 
 
-# Where the console upgrades a workspace's plan, under the server's URL.
+# Where the console upgrades an organization's plan, under the server's URL.
 BILLING_PATH = "/#/settings/billing"
 
 _BY_CODE: dict[str, type[Error]] = {

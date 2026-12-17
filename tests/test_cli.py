@@ -435,6 +435,27 @@ def test_login_with_a_piped_key_keeps_it_and_logout_forgets_it(monkeypatch, fake
     assert "no login was kept" in gf_cli(monkeypatch, "logout")[2]
 
 
+def test_login_keeps_no_organization_name_and_whoami_shows_the_current_one(
+    monkeypatch, fake
+):
+    from generalforecast import _auth
+
+    monkeypatch.delenv("GF_API_KEY")
+    assert gf_cli(monkeypatch, "login", "--key", stdin=fake_token())[0] == 0
+    store = _auth.CredentialStore()
+    assert "Acme Analytics" not in store.path.read_text()
+    # A file an older gf wrote keeps the name it had at login; it is not read.
+    store.path.write_text(store.path.read_text() + 'workspace = "Acme Analytics"\n')
+    assert store.load(fake.url).key == fake_token().strip()
+    fake.organization = {"id": "ws-acme", "display_name": "Acme Labs"}
+    code, out, _ = gf_cli(monkeypatch, "whoami")
+    assert code == 0 and re.search(r"Organization\s+Acme Labs$", out, re.MULTILINE), out
+    me = json.loads(gf_cli(monkeypatch, "whoami", "--json")[1])
+    assert me["organization"] == {"id": "ws-acme", "name": "Acme Labs"}
+    # The organization's name by its old key, for one release.
+    assert me["workspace"] == "Acme Labs"
+
+
 def test_whoami_shows_a_key_that_never_expires_without_a_date(monkeypatch, fake):
     code, out, _ = gf_cli(monkeypatch, "whoami")
     assert code == 0

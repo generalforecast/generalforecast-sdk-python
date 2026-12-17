@@ -109,7 +109,6 @@ def login(call: Call) -> Me:
             key_id=key.id if key else "",
             project=project or me.project,
             email=me.email,
-            workspace=me.workspace,
             expires=expires.isoformat() if expires else None,
             key=token,
             name=key.name if key else None,
@@ -185,12 +184,12 @@ def logged_out(call: Call, stored: _auth.Stored | None) -> None:
 
 
 def whoami(call: Call) -> Me:
-    """Who the login acts for, as the service says, and its workspace's plan where the server has plans."""
+    """Who the login acts for, as the service says now, and its organization's plan where the server has plans."""
     return call.client._run(_ops.whoami(call.client.url, plan=True))
 
 
 def whoami_view(call: Call, me: Me) -> None:
-    """Email, workspace, project, key, plan and this month's spend, and whether the service fine-tunes."""
+    """Email, organization, project, key, plan and this month's spend, and whether the service fine-tunes."""
     from generalforecast.cli._views import day, spent
 
     key = ""
@@ -203,7 +202,7 @@ def whoami_view(call: Call, me: Me) -> None:
     plan = me.plan
     fields = [
         ("Email", me.email),
-        ("Workspace", me.workspace),
+        ("Organization", me.organization.name if me.organization else None),
         ("Project", me.project),
         ("Key", key),
         ("Plan", (plan.plan_name or plan.plan) if plan else None),

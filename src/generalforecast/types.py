@@ -17,6 +17,7 @@ import builtins
 import re
 import types as _types
 import typing
+import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import KW_ONLY, MISSING, dataclass, field, fields, is_dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -65,6 +66,7 @@ __all__ = [
     "Me",
     "Model",
     "NewKey",
+    "Organization",
     "Origin",
     "Plan",
     "Precision",
@@ -1706,9 +1708,9 @@ SOURCE_STATES: tuple[str, ...] = typing.get_args(SourceState)
 
 @dataclass(frozen=True)
 class Source:
-    """A workspace connection to a warehouse or bucket.
+    """An organization's connection to a warehouse or bucket.
 
-    `access` says how the service reads it: as the workspace's
+    `access` says how the service reads it: as the organization's
     `service_account`, or with the source's `secret`. `state` is what the
     last test found: `connected`, or why not (`unauthorized`, `not_found`,
     `unavailable`, `expired`), and `untested` before any test. `tables` is
@@ -1951,7 +1953,7 @@ class UploadLimits:
 
 @dataclass(frozen=True)
 class Entitlements:
-    """What a workspace's plan allows, with any overrides applied.
+    """What an organization's plan allows, with any overrides applied.
 
     `limits` by key: `seats`, `deployed_predictors`, `context_cells` (a
     context holds fewer cells, rows times columns, than this),
@@ -1969,7 +1971,7 @@ class Entitlements:
 
 @dataclass(frozen=True, repr=False)
 class Plan:
-    """A workspace's plan and this month's spend, in dollars: `GET /v1/organization/plan`.
+    """An organization's plan and this month's spend, in dollars: `GET /v1/organization/plan`.
 
     `plan` is `starter`, `premium` or `enterprise`, and `plan_name` how
     the console names it. `period` is the calendar month (UTC) the spend is
@@ -2018,18 +2020,28 @@ def spend(plan: Plan) -> str:
 
 
 @dataclass(frozen=True)
-class Me:
-    """Who the credential acts for.
+class Organization:
+    """The organization a credential acts in, the tenant: its `id` (the `ws-` account) and `name`."""
 
-    `trains` says whether the service fine-tunes models at all, and
-    `limits` the sizes it takes data in; a device login's reply says
-    neither, so they are None there. `plan` is the workspace's plan and
-    this month's spend where it was read beside (`gf whoami` reads it),
-    None elsewhere and from a server without plans; `gf.plan()` reads it.
+    id: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Me:
+    """Who the credential acts for, in which organization and project.
+
+    `organization` is the one the service names now, so a rename shows at
+    once; None from a server that names none. `trains` says whether the
+    service fine-tunes models at all, and `limits` the sizes it takes data
+    in; a device login's reply says neither, so they are None there.
+    `plan` is the organization's plan and this month's spend where it was
+    read beside (`gf whoami` reads it), None elsewhere and from a server
+    without plans; `gf.plan()` reads it.
     """
 
     email: str | None
-    workspace: str | None
+    organization: Organization | None
     project: str | None
     key: Key | None
     token_expires: datetime | None
@@ -2037,6 +2049,16 @@ class Me:
     trains: bool | None = None
     limits: UploadLimits | None = None
     plan: Plan | None = None
+
+    @property
+    def workspace(self) -> str | None:
+        """The organization's name: deprecated, kept for one release; read `organization.name`."""
+        warnings.warn(
+            "Me.workspace is deprecated; read Me.organization.name",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return self.organization.name if self.organization else None
 
 
 FINE_TUNE_STATES = ("queued", "running", "finished", "failed", "cancelled")
