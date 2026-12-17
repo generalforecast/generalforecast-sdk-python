@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 The organization is the tenant, as on the plane since gfi#1009: a key acts
 in its own organization and project, and the SDK names neither unless asked.
