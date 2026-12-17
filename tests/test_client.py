@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: General Forecast, Inc.
 # SPDX-License-Identifier: MIT
 
+import asyncio
 import pickle
 import ssl
 
@@ -8,31 +9,97 @@ import certifi
 import pytest
 
 import generalforecast as gf
-from generalforecast import _auth, _http, _origin, client, errors
+from generalforecast import _auth, _http, _ops, _origin, client, errors
 from tests.fake import TOKEN
 
 
-def test_the_project_is_learned_from_the_key_and_every_request_says_its_origin(fake):
+def test_a_keys_requests_go_unprefixed_name_no_project_and_say_their_origin(fake):
+    # The key implies its project: nothing is asked first, nothing names one.
     gf.contexts.list()
-    status, listing = fake.calls[:2]
-    assert (
-        status.path == "/v1/auth/status"
-        and listing.path == "/v1/projects/acme/contexts"
-    )
-    assert listing.headers["x-gf-project"] == "acme"
+    (listing,) = fake.calls
+    assert listing.path == "/v1/contexts" and "x-gf-project" not in listing.headers
     origin = listing.headers["x-gf-origin"]
     assert origin.startswith("script; client=generalforecast/")
     assert listing.headers["user-agent"].startswith("generalforecast-python/")
-    gf.contexts.list()
-    assert len(fake.calls_to("GET", "/v1/auth/status")) == 1
-    # The status that named the project also said the service's limits.
+    gf.keys.create("ci")
+    created = fake.calls[-1]
+    assert created.path == "/v1/keys" and "project" not in created.envelope
+    assert client.default().project is None
+    # An auth status says the key's project and the service's limits, and
+    # the project is still left to the key.
+    gf.whoami()
+    assert client.default().project == "acme"
     assert client.default()._state.limits.request_bytes == fake.limits["request_bytes"]
+    gf.contexts.list()
+    assert "x-gf-project" not in fake.calls[-1].headers
 
 
-def test_gf_project_skips_the_lookup(fake, env):
+def test_a_project_named_goes_in_x_gf_project_and_the_envelope(fake, env):
     env.setenv("GF_PROJECT", "acme")
     gf.contexts.list()
-    assert not fake.calls_to("GET", "/v1/auth/status")
+    gf.keys.create("ci")
+    listing, created = fake.calls
+    assert listing.path == "/v1/contexts" and listing.headers["x-gf-project"] == "acme"
+    assert created.envelope["project"] == "acme"
+    # The service refuses a project the key is not of.
+    with (
+        gf.Client(project="other") as other,
+        pytest.raises(gf.InvalidInput, match="project header/path mismatch"),
+    ):
+        other.contexts.list()
+
+
+def test_a_server_with_only_project_routes_is_sent_them(fake, env):
+    # gf serve, and a plane from before unprefixed routes, answer one
+    # `route not found`: the client names the project in each path from then on.
+    fake.unprefixed = False
+    env.setenv("GF_PROJECT", "acme")
+    with gf.Client() as c:
+        assert c.contexts.list() == []
+        assert c.contexts.list() == []
+    assert [call.path for call in fake.calls] == [
+        "/v1/contexts",
+        "/v1/projects/acme/contexts",
+        "/v1/projects/acme/contexts",
+    ]
+    assert fake.calls[-1].headers["x-gf-project"] == "acme"
+
+
+def test_a_key_on_a_plane_with_only_project_routes_names_its_own_project(fake):
+    fake.unprefixed = False
+    assert gf.contexts.list() == []
+    gf.keys.create("ci")
+    assert [call.path for call in fake.calls] == [
+        "/v1/contexts",
+        "/v1/auth/status",
+        "/v1/projects/acme/contexts",
+        "/v1/projects/acme/keys",
+    ]
+    assert fake.calls[-1].envelope["project"] == "acme"
+
+
+def test_gf_serve_needs_a_project_named(fake):
+    # gf serve answers no auth status, so a key's project cannot be learned.
+    fake.unprefixed = fake.status_route = False
+    with pytest.raises(gf.InvalidInput, match="no project chosen") as refused:
+        gf.models.list()
+    assert "gf serve" in refused.value.hint
+
+
+def test_an_async_client_names_the_project_in_paths_where_the_server_needs_it(fake):
+    fake.unprefixed = False
+
+    async def go():
+        async with gf.AsyncClient() as c:
+            return await c.contexts.list(), await c.contexts.list()
+
+    assert asyncio.run(go()) == ([], [])
+    assert [call.path for call in fake.calls] == [
+        "/v1/contexts",
+        "/v1/auth/status",
+        "/v1/projects/acme/contexts",
+        "/v1/projects/acme/contexts",
+    ]
 
 
 def test_notebook_origin_names_the_tool(monkeypatch):
@@ -142,7 +209,7 @@ def test_past_the_plans_concurrent_requests_a_call_waits_its_retry_after_and_is_
     assert busy.bound == "limit 8 concurrent requests, actual 9 concurrent requests"
 
 
-def test_plan_reads_the_workspaces_plan_its_limits_and_this_months_spend(fake):
+def test_plan_reads_the_organizations_plan_its_limits_and_this_months_spend(fake):
     plan = gf.plan()
     assert (plan.plan, plan.plan_name, plan.period) == ("premium", "Premium", "2026-11")
     assert (plan.included_usd, plan.spent_usd, plan.available_usd) == (
@@ -242,7 +309,10 @@ def test_login_runs_the_device_flow_and_holds_the_token_in_memory(
         "Logged in as maya@acme.com, project acme. This session holds a token until"
         in out
     )
-    assert me.email == "maya@acme.com" and me.workspace == "Acme Analytics"
+    assert me.email == "maya@acme.com"
+    assert me.organization == gf.types.Organization("ws-acme", "Acme Analytics")
+    with pytest.warns(DeprecationWarning, match="organization.name"):
+        assert me.workspace == "Acme Analytics"
     assert me.token_expires is not None and me.project == "acme"
     assert _auth.SESSION.token == TOKEN and _auth.SESSION.minted
     assert not (tmp_path / "config").exists()
@@ -259,6 +329,28 @@ def test_a_failed_revoke_on_logout_is_raised_once_the_login_is_forgotten(fake, e
     with pytest.raises(gf.Unavailable):
         gf.logout()
     assert _auth.SESSION is None
+
+
+def test_whoami_names_the_organization_as_the_service_does_now(fake):
+    assert gf.whoami().organization == gf.types.Organization(
+        "ws-acme", "Acme Analytics"
+    )
+    # Renamed in the console: the next answer says so.
+    fake.organization = {"id": "ws-acme", "display_name": "Acme Labs"}
+    assert gf.whoami().organization.name == "Acme Labs"
+    # A plane from before organizations names it `workspace` alone.
+    fake.names_organization = False
+    assert gf.whoami().organization == gf.types.Organization("ws-acme", "Acme Labs")
+
+
+def test_an_organization_is_read_by_name_or_display_name():
+    me_of = _ops.me_of
+    named = {"organization": {"id": "ws-1", "name": "Acme"}, "workspace": None}
+    assert me_of(named, "https://x").organization.name == "Acme"
+    # `organization` named, even as null, is not looked past for `workspace`.
+    alone = {"organization": None, "workspace": {"id": "ws-1", "display_name": "Old"}}
+    assert me_of(alone, "https://x").organization is None
+    assert me_of({}, "https://x").organization is None
 
 
 def test_a_key_that_never_expires_reads_as_one(fake):
@@ -317,7 +409,7 @@ def test_the_edges_413_page_reads_as_a_body_past_32_mib_with_where_to_upload():
         "bytes",
         "body_too_large",
     )
-    assert error.upload_route == "POST /v1/projects/{project}/contexts"
+    assert error.upload_route == "POST /v1/contexts"
     assert error.hint == (
         'upload the table with `gf.contexts.create("NAME", data=...)`, then predict '
         "with it by name; or send fewer rows a call"
@@ -369,6 +461,11 @@ def test_a_body_past_32_mib_is_refused_before_it_is_sent(fake):
         refused.value.message
         == "a request body is at most 32 MiB; this one is 32.0 MiB"
     )
+    assert refused.value.upload_route == "POST /v1/contexts"
+    # A server whose routes name the project is told where under it.
+    connection.project_paths = True
+    with pytest.raises(gf.CapacityExceeded) as refused:
+        connection.prepare(large, "r-big")
     assert refused.value.upload_route == "POST /v1/projects/acme/contexts"
     # A signed upload URL takes chunks of any size: it is not the service's.
     chunk = _http.Request(

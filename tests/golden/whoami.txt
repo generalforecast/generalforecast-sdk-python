@@ -1,41 +1,41 @@
 --- 100 columns, not a terminal
 $ gf whoami
-  Email        maya@acme.com
-  Workspace    Acme Analytics
-  Project      acme
-  Key          cli-maya-mbp, expires Feb 19 2027
-  Plan         Premium
-  This month   $12.50 of $200.00 included
-  Fine-tuning  offered
+  Email         maya@acme.com
+  Organization  Acme Analytics
+  Project       acme
+  Key           cli-maya-mbp, expires Feb 19 2027
+  Plan          Premium
+  This month    $12.50 of $200.00 included
+  Fine-tuning   offered
         View https://app.generalforecast.com/?project=acme
 --- 100 columns, a terminal
 $ gf whoami
-  Email        maya@acme.com
-  Workspace    Acme Analytics
-  Project      acme
-  Key          cli-maya-mbp, expires Feb 19 2027
-  Plan         Premium
-  This month   $12.50 of $200.00 included
-  Fine-tuning  offered
+  Email         maya@acme.com
+  Organization  Acme Analytics
+  Project       acme
+  Key           cli-maya-mbp, expires Feb 19 2027
+  Plan          Premium
+  This month    $12.50 of $200.00 included
+  Fine-tuning   offered
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme\https://app.generalforecast.com/?project=acme]8;;\
 --- 44 columns, not a terminal
 $ gf whoami
-  Email        maya@acme.com
-  Workspace    Acme Analytics
-  Project      acme
-  Key          cli-maya-mbp, expires Feb 19 2027
-  Plan         Premium
-  This month   $12.50 of $200.00 included
-  Fine-tuning  offered
+  Email         maya@acme.com
+  Organization  Acme Analytics
+  Project       acme
+  Key           cli-maya-mbp, expires Feb 19 2027
+  Plan          Premium
+  This month    $12.50 of $200.00 included
+  Fine-tuning   offered
         View https://app.generalforecast.com/?project=acme
 --- 44 columns, a terminal
 $ gf whoami
-  Email        maya@acme.com
-  Workspace    Acme Analytics
-  Project      acme
-  Key          cli-maya-mbp,
-               expires Feb 19 2027
-  Plan         Premium
-  This month   $12.50 of $200.00 included
-  Fine-tuning  offered
+  Email         maya@acme.com
+  Organization  Acme Analytics
+  Project       acme
+  Key           cli-maya-mbp,
+                expires Feb 19 2027
+  Plan          Premium
+  This month    $12.50 of $200.00 included
+  Fine-tuning   offered
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme\https://app.generalforecast.com/?project=acme]8;;\

@@ -412,7 +412,7 @@ def _failing(fake: Fake) -> None:
 
 
 def _plan_limit(fake: Fake) -> None:
-    """A Starter workspace whose one deployed predictor is churn."""
+    """A Starter organization whose one deployed predictor is churn."""
     customers(fake)
     churn(fake)
 
@@ -527,7 +527,7 @@ SAMPLES = [
     Sample("sources-test", ("sources test snowflake-prod",), _refused),
     Sample("sources-create", ("sources create pg-replica --kind postgres --config host=10.2.0.4,port=5432,database=app,user=gf_read --secret-stdin",),
            stdin="hunter2\n"),
-    Sample("sources-preview", ("sources preview bigquery-acme --table acme.analytics.customers",), _sources),
+    Sample("sources-preview", ("sources preview bigquery-acme --table customers",), _sources),
     Sample("sources-delete", ("sources delete pg-replica --yes",), lambda fake: fake.sources.update(
         {"pg-replica": {"name": "pg-replica", "kind": "postgres", "state": "ready", "config": {}}})),
     Sample("keys-list", ("keys list",), _keys),

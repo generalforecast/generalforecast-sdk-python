@@ -6,8 +6,8 @@
 In order: `api_key=` given to the client, `gf.login()` in this process,
 `GF_API_KEY`, then the credentials file `gf login` writes
 (`~/.config/gf/credentials.toml`, its key in the macOS keychain when there).
-`GF_PROJECT` and `GF_URL` override the project and the server. Nothing
-else is read.
+`GF_PROJECT` names a project, which a key needs none of, since it implies
+its own, and `GF_URL` overrides the server. Nothing else is read.
 """
 
 from __future__ import annotations
@@ -53,14 +53,16 @@ class Stored:
     """A login the credentials file holds for one server.
 
     `name` is the key's name; `minted` says `gf login` made the key, so
-    `gf logout` revokes it, where a key pasted in is only forgotten.
+    `gf logout` revokes it, where a key pasted in is only forgotten. The
+    organization's name is not kept, since a rename would leave it stale:
+    `gf whoami` asks the service. An older file's `workspace` line is
+    ignored.
     """
 
     server: str
     key_id: str
     project: str | None = None
     email: str | None = None
-    workspace: str | None = None
     expires: str | None = None
     store: str = "file"
     key: str | None = None
@@ -140,7 +142,6 @@ class CredentialStore:
             key_id=str(values["key_id"]),
             project=values.get("project"),
             email=values.get("email"),
-            workspace=values.get("workspace"),
             expires=values.get("expires"),
             store=store,
             key=key,

@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+The organization is the tenant, as on the plane since gfi#1009: a key acts
+in its own organization and project, and the SDK names neither unless asked.
+
+- Product routes go unprefixed, `/v1/contexts` where they went to
+  `/v1/projects/{project}/contexts`, which the hosted plane answers as
+  deprecated. The key implies its project, so `GF_PROJECT` is optional and
+  a client with a key asks nothing before its first call (it used to read
+  `auth/status` for the key's project). A project that is named, by
+  `GF_PROJECT`, the login or `project=`, goes in `X-GF-Project` and the
+  envelope, and the service refuses it unless it is the key's; a client
+  without one leaves the project out of the envelope. `project=` on
+  `gf.Client`, `gf.AsyncClient` and `gf.login` is deprecated and still works.
+- A server that answers an unprefixed route `route not found` gets the old
+  form from then on, its project in each path: `gf serve`, whose gf-server
+  routes nothing outside `/v1/projects/{project}/`, and a plane from before
+  unprefixed routes. A key's project is read from `auth/status` there; `gf
+  serve` answers none, so it needs `GF_PROJECT` or `project=`, which the
+  error says. A body past 32 MiB names `POST /v1/contexts` as where to
+  upload, or the project's route on such a server.
+- `gf.types.Me` has `organization`, a `gf.types.Organization` (`id`, the
+  `ws-` account, and `name`), read from `auth/status` and a device login's
+  token as `organization`, or as `workspace` from a plane before it.
+  `Me.workspace`, the name alone, is a deprecated alias for one release,
+  and so is `workspace` in `gf whoami --json`.
+- `gf whoami` shows `Organization` where it showed `Workspace`, with the
+  name the service gives now, so a rename shows at once. `gf login` no
+  longer keeps the organization's name in `credentials.toml`; a file that
+  has one still reads.
+- `gf.sources.preview` builds its frame from the reply's `columns` and
+  `sample`, as the plane answers it; it read `rows`, the table's row count
+  on the plane, and so showed no rows. A reply that holds no `sample` is
+  read from `rows` as before.
+- Docstrings and `gf` say organization where they said workspace: plans,
+  sources and a source's service account.
+
 ## 0.3.0
 
 The hosted service bills in dollars, and its plans are Starter, Premium and

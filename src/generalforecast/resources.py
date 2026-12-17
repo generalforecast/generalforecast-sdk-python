@@ -674,10 +674,10 @@ class Predictors(_Sync):
 
 
 class Sources(_Sync):
-    """Sources: workspace connections to warehouses and buckets."""
+    """Sources: the organization's connections to warehouses and buckets."""
 
     def list(self) -> SourceList:
-        """The workspace's sources; `available` is False where the service connects none."""
+        """The organization's sources; `available` is False where the service connects none."""
         return self._run(_ops.source_list())
 
     def get(self, source: str | Source) -> Source:
@@ -706,7 +706,7 @@ class Sources(_Sync):
     def preview(
         self, source: str | Source, *, table: str | None = None, sql: str | None = None
     ) -> pandas.DataFrame:
-        """Twenty rows of a table or a query."""
+        """The first twenty rows of a table or a query, a column for each of its columns."""
         return self._run(_ops.source_preview(source, table, sql))
 
     def delete(self, source: str | Source) -> None:

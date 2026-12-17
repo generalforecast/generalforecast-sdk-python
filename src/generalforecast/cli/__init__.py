@@ -69,7 +69,7 @@ GLOBALS = (
     Flag("quiet", "Print only results and errors", YES, to=None, short="-q"),
     Flag("verbose", "Print every column and name, and request ids", YES, to=None, short="-v"),
     Flag("timeout", f"Seconds to wait for each request (default: {DEFAULT_TIMEOUT:g})", SECONDS, to=None),
-    Flag("project", "The project to use (default: GF_PROJECT, else the login's)", TEXT, to=None, metavar="NAME"),
+    Flag("project", "The project to name (default: GF_PROJECT, else the login's); a key implies its own", TEXT, to=None, metavar="NAME"),
     Flag("help", "Print help", switch(), to=None, short="-h"),
 )  # fmt: skip
 
@@ -288,8 +288,12 @@ def _connect(call: Call) -> Client:
 
 
 def as_json(call: Call, result: Any) -> Any:
-    """A command's result as `--json` prints it: the SDK's dataclass, a list under its noun."""
-    from generalforecast.types import SourceList
+    """A command's result as `--json` prints it: the SDK's dataclass, a list under its noun.
+
+    `gf whoami --json` also carries `workspace`, the organization's name by
+    its old key, for one release.
+    """
+    from generalforecast.types import Me, SourceList
 
     if result is None:
         return {"name": call.name, "deleted": True}
@@ -299,6 +303,9 @@ def as_json(call: Call, result: Any) -> Any:
         if isinstance(result, SourceList):
             listed["available"] = result.available
         return listed
+    if isinstance(result, Me):
+        named = result.organization.name if result.organization else None
+        return jsonable(result) | {"workspace": named}
     return jsonable(result)
 
 

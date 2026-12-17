@@ -66,6 +66,7 @@ from generalforecast.types import (
     Me,
     Model,
     NewKey,
+    Organization,
     Plan,
     Predictions,
     Predictor,
@@ -274,7 +275,7 @@ def _past(deadline: float | None) -> bool:
 
 
 def whoami(server: str, plan: bool = False) -> Op:
-    """Who the credential acts for; with `plan`, its workspace's plan beside, where the server has plans."""
+    """Who the credential acts for; with `plan`, its organization's plan beside, where the server has plans."""
     reply = yield _http.auth_status()
     me = me_of(reply.result or {}, server)
     if not plan:
@@ -283,13 +284,13 @@ def whoami(server: str, plan: bool = False) -> Op:
         found = yield from organization_plan()
     except (NotFound, Unsupported, Unauthorized):
         # A server from before plans answers 404, `gf serve` 501, and a key
-        # without the workspace's permission 403: who it acts for still reads.
+        # without the organization's permission 403: who it acts for still reads.
         return me
     return replace(me, plan=found)
 
 
 def organization_plan() -> Op:
-    """The workspace's plan, its limits and what is used of them, and this month's spend."""
+    """The organization's plan, its limits and what is used of them, and this month's spend."""
     reply = yield _http.organization_plan()
     return load(Plan, reply.result or {})
 
@@ -302,13 +303,25 @@ def upload_limits(state: State) -> Op:
     return state.limits
 
 
+def organization_of(result: Mapping[str, Any]) -> Organization | None:
+    """The organization an auth status or a device login's token names.
+
+    `organization`, `{id, name}` (or `display_name`, as gfi#1009 first
+    named it); from a plane before it, its old name `workspace`.
+    """
+    found = (
+        result["organization"] if "organization" in result else result.get("workspace")
+    )
+    if not isinstance(found, Mapping) or not found.get("id"):
+        return None
+    name = found.get("name") or found.get("display_name") or found["id"]
+    return Organization(str(found["id"]), str(name))
+
+
 def me_of(result: Mapping[str, Any], server: str, expires: Any = None) -> Me:
     """A `Me` from an auth status or a device login's token reply."""
     principal = result.get("principal") or {}
     key = result.get("key") or {}
-    workspace = result.get("workspace")
-    if isinstance(workspace, Mapping):
-        workspace = workspace.get("display_name") or workspace.get("id")
     project = result.get("project") or key.get("project") or principal.get("project")
     found = load(Key, key) if key else None
     token_expires = instant(expires) if expires is not None else None
@@ -320,7 +333,7 @@ def me_of(result: Mapping[str, Any], server: str, expires: Any = None) -> Me:
     limits = result.get("limits")
     return Me(
         email=result.get("email"),
-        workspace=workspace,
+        organization=organization_of(result),
         project=project,
         key=found,
         token_expires=token_expires,
@@ -2253,13 +2266,21 @@ def source_tables(source: Any, prefix: str | None) -> Op:
 
 
 def source_preview(source: Any, table: str | None, sql: str | None) -> Op:
-    """Twenty rows of a source's table or query."""
+    """Twenty rows of a source's table or query.
+
+    The plane answers `columns` as `{name, type, mode}`, `rows` as the
+    table's row count and the rows themselves in `sample`, each in column
+    order; a reply that holds no `sample` has its rows in `rows`.
+    """
     if (table is None) == (sql is None):
         raise InvalidInput("preview reads one table= or one sql=")
     payload = {"table": table} if table is not None else {"sql": sql}
     reply = yield _http.sources_action(name_of(source, "source"), "preview", payload)
     result = reply.result or {}
-    return _data.frame(result.get("columns"), result.get("rows"))
+    rows = result.get("sample")
+    if rows is None and isinstance(result.get("rows"), list):
+        rows = result["rows"]
+    return _data.frame(result.get("columns"), rows)
 
 
 def source_delete(source: Any) -> Op:

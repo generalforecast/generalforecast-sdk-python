@@ -43,11 +43,41 @@ def test_sources_take_the_config_keys_of_their_kind(fake):
         False,
     )
     assert len(tables) == 3 and tables[0].name == "customers"
-    preview = gf.sources.preview("pg-replica", table="acme.analytics.customers")
+    preview = gf.sources.preview("pg-replica", table="customers")
     assert list(preview.columns) == ["customer_id", "churned"]
     with pytest.raises(gf.InvalidInput):
         gf.sources.preview("pg-replica")
     gf.sources.delete("pg-replica")
+
+
+def test_a_preview_is_its_columns_and_sample_not_its_row_count(fake):
+    # The plane answers `rows` as the table's count, `columns` as
+    # `{name, type, mode}`, and the rows in `sample`, in column order.
+    from tests import samples
+
+    samples._sources(fake)
+    frame = gf.sources.preview("bigquery-acme", table="customers")
+    assert list(frame.columns) == ["customer_id", "churned"]
+    assert frame.to_dict("records")[:2] == [
+        {"customer_id": "C-100481", "churned": "false"},
+        {"customer_id": "C-100482", "churned": "true"},
+    ]
+    assert frame["churned"].isna().tolist() == [False, False, True]
+    assert fake.calls[-1].path == "/v1/sources/bigquery-acme/preview"
+    assert fake.calls[-1].payload == {"table": "customers"}
+
+
+def test_a_preview_without_a_sample_reads_its_rows(fake, monkeypatch):
+    from tests import contract
+    from tests import fake as service
+
+    # As the contract's `RowsReply` writes it: rows as objects by name.
+    monkeypatch.setattr(
+        service, "source_preview",
+        lambda fake, call, name: service.ok(contract.example("sources.preview")),
+    )  # fmt: skip
+    frame = gf.sources.preview("bigquery-acme", table="customers")
+    assert frame.to_dict("records") == [{"customer_id": "C-100481", "churned": False}]
     assert gf.sources.list() == []
 
 

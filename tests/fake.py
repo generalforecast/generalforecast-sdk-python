@@ -153,7 +153,7 @@ def priced(
 
 
 def plan_of(fake: Fake) -> dict[str, Any]:
-    """The workspace's plan as `GET /v1/organization/plan` answers it: the contract's terms for `fake.plan`."""
+    """The organization's plan as `GET /v1/organization/plan` answers it: the contract's terms for `fake.plan`."""
     terms = {
         "starter": ("Starter", 30.0, {"seats": 3, "deployed_predictors": 1, "context_cells": 50000,
                                       "concurrent_requests": 8, "fine_tuning_runs": 0,
@@ -222,7 +222,12 @@ class Refusal(Exception):
 
 @dataclass
 class Call:
-    """One request as the fake saw it."""
+    """One request as the fake saw it.
+
+    `path` is as sent; `routed` is the route it was answered as, an
+    unprefixed product route under the fake's project as the plane rewrites
+    one (`gfi.http.routes.implied`).
+    """
 
     method: str
     path: str
@@ -232,6 +237,7 @@ class Call:
     body: bytes = b""
     table: pa.Table | None = None
     envelope: dict[str, Any] | None = None
+    routed: str = ""
 
 
 @dataclass
@@ -310,13 +316,27 @@ class Fake:
     )
     # Whether the service fine-tunes, as `auth.status` says.
     trains: bool = True
-    # The workspace's plan: on `starter`, fine-tuning's resumable uploads,
+    # The organization's plan: on `starter`, fine-tuning's resumable uploads,
     # synthetic batches and runs are refused with 402 `plan_required`.
     plan: str = "premium"
     # What the month has spent, as the plan says it.
     spent_usd: float = 12.5
     # False answers the plan route 404, as a server from before plans does.
     plans: bool = True
+    # False answers an unprefixed product route (`/v1/contexts`) 404 `route
+    # not found`, as gf serve and planes from before gfi#1009 do, which take
+    # only `/v1/projects/{project}/contexts`. True holds the SDK to the
+    # unprefixed routes: a project route it sends is an error, being deprecated.
+    unprefixed: bool = True
+    # False answers `auth/status` 404 `route not found`, as gf serve does.
+    status_route: bool = True
+    # The organization `auth.status` and a device login's token name, and
+    # whether they name it as `organization`, as gfi#1009 does, beside its old
+    # name `workspace`; False names it `workspace` alone, as a plane before.
+    organization: dict[str, str] = field(
+        default_factory=lambda: {"id": "ws-acme", "display_name": "Acme Analytics"}
+    )
+    names_organization: bool = True
     # True refuses predictions with 402 `spend_limit_reached`, the month's usage used up.
     spend_exhausted: bool = False
     # The plan's limits the fake counts, by key, past which it answers 402 `plan_limit_reached`.
@@ -377,7 +397,7 @@ class Fake:
         for method, pattern, handler in ROUTES:
             if call.method != method:
                 continue
-            found = re.fullmatch(pattern, call.path)
+            found = re.fullmatch(pattern, call.routed or call.path)
             if found:
                 key = handler.__name__
                 if self.fail.get(key):
@@ -446,15 +466,25 @@ def _columns(table: pa.Table) -> list[dict[str, Any]]:
     return out
 
 
+def identified(fake: Fake, reply: dict[str, Any]) -> dict[str, Any]:
+    """A reply naming the fake's organization: as `organization` and its old name `workspace`, or `workspace` alone."""
+    reply = {**reply, "workspace": dict(fake.organization)}
+    reply.pop("organization", None)
+    if fake.names_organization:
+        reply["organization"] = dict(fake.organization)
+    return reply
+
+
 def auth_status(fake: Fake, call: Call) -> Any:
+    if not fake.status_route:
+        raise Refusal(404, "NotFound", "route not found")
     status = contract.example("auth.status")
     status.update(
         principal={"kind": "api-key", "id": fake.key["id"], "project": fake.project},
         key={**fake.key, "project": fake.project}, email="maya@acme.com", machine="maya-mbp",
-        workspace={"id": "acme", "display_name": "Acme Analytics"}, url=fake.link(),
-        trains=fake.trains, limits=fake.limits,
+        url=fake.link(), trains=fake.trains, limits=fake.limits,
     )  # fmt: skip
-    return ok(status)
+    return ok(identified(fake, status))
 
 
 def auth_logout(fake: Fake, call: Call) -> Any:
@@ -493,10 +523,9 @@ def device_token(fake: Fake, call: Call) -> Any:
         access_token=TOKEN, expires_at=expires, project=fake.project,
         key={"id": "key-0f1e2d3c4b5a69788796", "name": f"{login['client']}-{login['machine']}",
              "project": fake.project, "expires_at": expires, "ephemeral": notebook},
-        email="maya@acme.com", workspace={"id": "acme", "display_name": "Acme Analytics"},
-        url=fake.link(),
+        email="maya@acme.com", url=fake.link(),
     )  # fmt: skip
-    return ok(token)
+    return ok(identified(fake, token))
 
 
 def _new_context(fake: Fake, payload: dict[str, Any], state: str) -> dict[str, Any]:
@@ -1254,7 +1283,7 @@ def _answer(fake: Fake, call: Call, predictor: str | None) -> Any:
         fake.accept_predictions -= 1
         return ok({"id": "pred-0123456789abcdef01234567", "state": "starting", "created": 1795252324.0,
                    "retry_after": 1}, 202,
-                  Location=f"/v1/projects/{fake.project}/predictions/pred-0123456789abcdef01234567")  # fmt: skip
+                  Location="/v1/predictions/pred-0123456789abcdef01234567")  # fmt: skip
     rows = call.table.num_rows
     payload = call.envelope["payload"]
     classes = ["<=50K", ">50K"]
@@ -1493,7 +1522,7 @@ def _end_job(fake: Fake, job: dict[str, Any]) -> None:
         body = _data.parquet(part)
         job["_parts"].append(body)
         parts.append({"part": index, "rows": part.num_rows, "bytes": len(body),
-                      "url": f"{P}/predictors/{job['predictor']}/batches/{job['id']}/results/{index}"})  # fmt: skip
+                      "url": f"/v1/predictors/{job['predictor']}/batches/{job['id']}/results/{index}"})  # fmt: skip
     job.update(state="done", results=parts,
                progress={"chunks": {"done": chunks, "running": 0, "total": chunks},
                          "rows": {"done": rows, "total": rows}},
@@ -1628,7 +1657,7 @@ def sources_get(fake: Fake, call: Call, name: str) -> Any:
 
 def sources_action(fake: Fake, call: Call, name: str, verb: str) -> Any:
     if verb == "preview":
-        return ok(contract.example("sources.preview"))
+        return source_preview(fake, call, name)
     if verb == "delete":
         del fake.sources[name]
         return ok({"name": name, "deleted": True})
@@ -1636,6 +1665,23 @@ def sources_action(fake: Fake, call: Call, name: str, verb: str) -> Any:
         refused = dict(fake.source_errors[name])
         raise Refusal(422, refused.pop("code"), refused.pop("message"), **refused)
     return sources_get(fake, call, name)
+
+
+def source_preview(fake: Fake, call: Call, name: str) -> Any:
+    """A table's first rows as the plane answers them (`gfi.sources.store.preview`).
+
+    `rows` is the table's row count and `columns` its fields, each
+    `{name, type, mode}`; the rows are in `sample`, each a list of cells
+    as text in column order, null where the cell is null.
+    """
+    table = call.payload.get("table") or "query"
+    return ok({
+        "source": name, "table": table, "location": f"acme-prod.analytics.{table}",
+        "type": "TABLE", "readable": True, "rows": 48213, "bytes": 5242880,
+        "columns": [{"name": "customer_id", "type": "STRING", "mode": "REQUIRED"},
+                    {"name": "churned", "type": "BOOLEAN", "mode": "NULLABLE"}],
+        "sample": [["C-100481", "false"], ["C-100482", "true"], ["C-100483", None]],
+    })  # fmt: skip
 
 
 def sources_tables(fake: Fake, call: Call, name: str) -> Any:
@@ -2127,13 +2173,18 @@ RESOURCES: dict[str, tuple[str, str]] = {
 }
 
 
+def old_id(op: contract.Operation) -> str:
+    """The operation id of a route's project form, which an unprefixed route's (`org.`) names."""
+    return op.id.removeprefix("org.")
+
+
 def resource_problems(
     op: contract.Operation, path: str, envelope: dict[str, Any]
 ) -> list[str]:
     """How a request envelope's `resource` departs from what the route binds (`RESOURCES`)."""
-    if op.id not in RESOURCES:
+    if old_id(op) not in RESOURCES:
         return [f"{op.id}: the fake names no resource for the route's envelope"]
-    kind, rule = RESOURCES[op.id]
+    kind, rule = RESOURCES[old_id(op)]
     if rule == PAYLOAD:
         named = envelope["payload"].get("name")
     elif rule.startswith("{"):
@@ -2152,8 +2203,9 @@ def request_problems(
     """How a request departs from what the plane takes, which it refuses with 422.
 
     Its query and headers keep to the route's parameters, its body to the
-    route's media types, and its envelope names the fake's project, the
-    request's id and the resource the route binds.
+    route's media types, and its envelope names the request's id, the
+    resource the route binds and the fake's project, or none, which the
+    plane takes from the key.
     """
     problems = contract.parameter_problems(op, "query", call.query)
     problems += contract.parameter_problems(op, "header", call.headers)
@@ -2164,12 +2216,20 @@ def request_problems(
         sent = call.envelope
         if sent.get("api_version") != "gf/v1" or sent.get("request_id") != rid:
             problems.append(f"{op.id}: the envelope names another version or request")
-        if sent.get("project") != fake.project:
+        if sent.get("project", fake.project) != fake.project:
             problems.append(
                 f"{op.id}: project path/envelope mismatch, {sent.get('project')!r}"
             )
         problems += resource_problems(op, call.path, sent)
     return [f"{op.id} request: {p}" for p in problems]
+
+
+# Replies the plane gives in another shape than the pinned contract writes,
+# which the fake gives as the plane does so the SDK reads what it will get: a
+# source's preview, whose `rows` is a count, `columns` are `{name, type,
+# mode}` and rows are in `sample` (`gfi.sources.store.preview`), where the
+# contract's `RowsReply` holds rows of objects.
+UNLIKE_CONTRACT = {"sources.preview"}
 
 
 def reply_problems(
@@ -2183,7 +2243,7 @@ def reply_problems(
             **sent,
             "payload": {
                 **sent["payload"],
-                "rows" if op.id == "contexts.append" else "queries": json.loads(
+                "rows" if old_id(op) == "contexts.append" else "queries": json.loads(
                     json.dumps(call.table.slice(0, 1).to_pylist(), default=str)
                 ),
             },
@@ -2193,6 +2253,8 @@ def reply_problems(
         problems += [
             f"{op.id} request: {p}" for p in contract.request_problems(op, sent)
         ]
+    if status == 200 and old_id(op) in UNLIKE_CONTRACT:
+        return problems
     problems += [
         f"{op.id} reply {status}: {p}"
         for p in contract.reply_problems(op, status, data)
@@ -2275,12 +2337,19 @@ def serve(fake: Fake) -> Callable[[], None]:
             upload = parts.path.startswith("/uploads/")
             op = None if upload else contract.operation(self.command, parts.path)
             envelope = not upload and not parts.path.startswith("/v1/device-logins")
+            if op is not None and op.id.startswith("org."):
+                # The project of the key, or the one X-GF-Project names.
+                call.routed = P + parts.path.removeprefix("/v1")
             try:
-                if (
-                    parts.path.startswith(P)
-                    and headers.get("x-gf-project") != fake.project
-                ):
-                    raise Refusal(400, "ValidationError", "X-GF-Project is missing")
+                if op is not None and op.body.get("deprecated") and fake.unprefixed:
+                    fake.errors.append(
+                        f"{op.id}: {self.command} {parts.path} is deprecated; "
+                        "send its unprefixed route"
+                    )
+                if headers.get("x-gf-project", fake.project) != fake.project:
+                    raise Refusal(
+                        422, "ValidationError", "project header/path mismatch"
+                    )
                 if envelope and headers.get("authorization") != f"Bearer {TOKEN}":
                     raise Refusal(401, "Unauthorized", "not logged in")
                 kind = headers.get("content-type", "")
@@ -2297,6 +2366,8 @@ def serve(fake: Fake) -> Callable[[], None]:
                     else:
                         call.payload = value
                 fake.calls.append(call)
+                if call.routed and not fake.unprefixed:
+                    raise Refusal(404, "NotFound", "route not found")
                 if op is None and not upload:
                     raise Refusal(
                         404, "NotFound", f"no route {self.command} {parts.path}"
@@ -2305,8 +2376,10 @@ def serve(fake: Fake) -> Callable[[], None]:
                 if refused:
                     fake.errors.extend(refused)
                     raise Refusal(422, "ValidationError", refused[0])
-                prediction = re.fullmatch(f"{P}/predictions/(.+)", parts.path)
-                predicting = op is not None and op.id in (
+                prediction = re.fullmatch(
+                    f"{P}/predictions/(.+)", call.routed or parts.path
+                )
+                predicting = op is not None and old_id(op) in (
                     "predict",
                     "predictors.predict",
                 )
