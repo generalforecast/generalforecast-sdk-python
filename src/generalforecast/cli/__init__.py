@@ -15,7 +15,9 @@ Every failure goes through `report`, written as cargo writes one: `error:`,
 `note:`, `help:`. One the person can fix is bold; a real failure (the
 service failed, or a run or a deploy did) is red. A hint the SDK words for
 Python, such as `gf.experiments.wait('x')`, reads as the command,
-`gf experiments wait x`. The exit code says how the command ended:
+`gf experiments wait x`. A refusal a larger plan lifts (a 402, or past the
+requests a plan runs at once) ends with where to upgrade: the console's
+billing settings. The exit code says how the command ended:
 
     0    it did what was asked, including when there was nothing to change
     1    it failed; the error says why
@@ -360,6 +362,9 @@ def report(out: term.Output, error: Error, *, as_json: bool) -> None:
         from generalforecast.errors import upload_text
 
         hints.append(upload_text(route, cli=True))
+    upgrade = upgrade_hint(error)
+    if upgrade:
+        hints.append(upgrade)
     out.error(
         error.message,
         notes=notes,
@@ -368,6 +373,30 @@ def report(out: term.Output, error: Error, *, as_json: bool) -> None:
         pointer=getattr(error, "pointer", None),
         failure=not error.recoverable,
     )
+
+
+def billing_url() -> str:
+    """The console's billing settings on the server the CLI calls: `GF_URL`, else the hosted service."""
+    from generalforecast import _auth, _http
+    from generalforecast.errors import BILLING_PATH
+
+    try:
+        server = _http.server(os.environ.get(_auth.URL_ENV) or _http.DEFAULT_URL)
+    except Error:
+        server = _http.DEFAULT_URL
+    return server + BILLING_PATH
+
+
+def upgrade_hint(error: Error) -> str | None:
+    """`upgrade at https://app.generalforecast.com/#/settings/billing`, for a refusal a larger plan lifts."""
+    from generalforecast.errors import BILLING_PATH, PaymentRequired
+
+    lifts = isinstance(error, PaymentRequired) or (
+        error.reason == "concurrency_limit_reached"
+    )
+    if not lifts or BILLING_PATH in (error.hint or ""):
+        return None
+    return f"upgrade at {billing_url()}"
 
 
 _SDK_CALL = re.compile(r"`?gf\.([a-z_]+(?:\.[a-z_]+)*)\(([^()]*)\)`?")

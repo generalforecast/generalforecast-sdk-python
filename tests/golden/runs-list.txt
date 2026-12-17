@@ -13,7 +13,8 @@ $ gf runs get credit-default@ft1
   Loss        0.410
   Validation  0.398 (base 0.421)
   Published   acme/credit-default@ft1, step 1,000
-  Cost        260.0 credits ($0.26)
+  Cost        13,000,000 cells, $0.26
+  Estimate    $0.26 for 1,000 steps, 13,000,000 cells
   Created     Oct 23 2025
         View https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default
 --- 100 columns, a terminal
@@ -31,7 +32,8 @@ $ gf runs get credit-default@ft1
   Loss        0.410
   Validation  0.398 (base 0.421)
   Published   acme/credit-default@ft1, step 1,000
-  Cost        260.0 credits ($0.26)
+  Cost        13,000,000 cells, $0.26
+  Estimate    $0.26 for 1,000 steps, 13,000,000 cells
   Created     Oct 23 2025
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default\https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default]8;;\
 --- 44 columns, not a terminal
@@ -49,7 +51,8 @@ $ gf runs get credit-default@ft1
   Loss        0.410
   Validation  0.398 (base 0.421)
   Published   acme/credit-default@ft1, step 1,000
-  Cost        260.0 credits ($0.26)
+  Cost        13,000,000 cells, $0.26
+  Estimate    $0.26 for 1,000 steps, 13,000,000 cells
   Created     Oct 23 2025
         View https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default
 --- 44 columns, a terminal
@@ -70,6 +73,8 @@ $ gf runs get credit-default@ft1
   Validation  0.398 (base 0.421)
   Published   acme/credit-default@ft1,
               step 1,000
-  Cost        260.0 credits ($0.26)
+  Cost        13,000,000 cells, $0.26
+  Estimate    $0.26 for 1,000 steps,
+              13,000,000 cells
   Created     Oct 23 2025
 [1;32m        View[0m ]8;;https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default\https://app.generalforecast.com/?project=acme#/fine-tunes/credit-default]8;;\

@@ -1,0 +1,32 @@
+--- 100 columns, not a terminal
+$ gf predictors create churn-v2 --context customers --model tabicl-v2 --target churned
+error: the Starter plan allows 1 deployed predictor
+note: limit 1 deployed predictor, actual 2 deployed predictors
+help: delete a predictor to deploy another, or move to a larger plan
+help: upgrade at https://app.generalforecast.com/#/settings/billing
+[exit 1]
+--- 100 columns, a terminal
+$ gf predictors create churn-v2 --context customers --model tabicl-v2 --target churned
+[1merror:[0m the Starter plan allows 1 deployed predictor
+[1mnote:[0m limit 1 deployed predictor, actual 2 deployed predictors
+[1mhelp:[0m delete a predictor to deploy another, or move to a larger plan
+[1mhelp:[0m upgrade at https://app.generalforecast.com/#/settings/billing
+[exit 1]
+--- 44 columns, not a terminal
+$ gf predictors create churn-v2 --context customers --model tabicl-v2 --target churned
+error: the Starter plan allows 1 deployed predictor
+note: limit 1 deployed predictor, actual 2 deployed predictors
+help: delete a predictor to deploy another, or move to a larger plan
+help: upgrade at https://app.generalforecast.com/#/settings/billing
+[exit 1]
+--- 44 columns, a terminal
+$ gf predictors create churn-v2 --context customers --model tabicl-v2 --target churned
+[1merror:[0m the Starter plan allows 1 deployed
+       predictor
+[1mnote:[0m limit 1 deployed predictor,
+      actual 2 deployed predictors
+[1mhelp:[0m delete a predictor to deploy another,
+      or move to a larger plan
+[1mhelp:[0m upgrade at https://app.generalforecast.com/#/
+      settings/billing
+[exit 1]

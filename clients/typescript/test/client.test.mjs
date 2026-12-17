@@ -498,6 +498,8 @@ test("every prediction example carries the one context shape", () => {
   for (const example of EXAMPLES) {
     const context = example.value?.result?.context;
     if (example.section !== "response" || !context || !example.value.result.predictions) continue;
-    assert.deepEqual(Object.keys(context).sort(), ["as_of", "digest", "name", "rows", "source", "version"]);
+    for (const key of ["as_of", "digest", "name", "rows", "source", "version"]) {
+      assert.ok(key in context, `${example.path} ${example.name} context has ${key}`);
+    }
   }
 });

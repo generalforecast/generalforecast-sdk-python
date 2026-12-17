@@ -130,9 +130,8 @@ def experiment(
         )
         run = service._run(fake, name, number, models, state)
         if state == "finished":
-            count = len(models)
-            run.update(leaderboard=copy.deepcopy(service._entries(models)), rows=6513 * count,
-                       credits=13.0 * count, usd=0.013 * count, started="2026-11-21T09:10:52Z",
+            run.update(leaderboard=copy.deepcopy(service._entries(models)),
+                       **service.finished(len(models)), started="2026-11-21T09:10:52Z",
                        finished=NOW, _polls=0)  # fmt: skip
         made.append(run)
     fake.experiments[name] = {
@@ -255,7 +254,7 @@ RUN_JSON = """{
   ],
   "target": "income",
   "architecture": [{"component": "row_encoder", "to": {"layers": 4}}],
-  "budget": {"credits": 500}
+  "budget": {"usd": "50"}
 }
 """
 
@@ -412,6 +411,12 @@ def _failing(fake: Fake) -> None:
     fake.polls_until_done = 3
 
 
+def _plan_limit(fake: Fake) -> None:
+    """A Starter workspace whose one deployed predictor is churn."""
+    customers(fake)
+    churn(fake)
+
+
 def _snapshot(fake: Fake) -> None:
     import pyarrow as pa
 
@@ -446,6 +451,7 @@ def _queries(rows: int) -> Callable[[], pd.DataFrame]:
 SAMPLES = [
     Sample("login", ("login",), _login, logged_in=False, knobs={"pending_logins": 2}),
     Sample("whoami", ("whoami",), _login),
+    Sample("plan", ("plan",), lambda fake: (adult_context(fake), adult_income(fake))),
     Sample("contexts-create-file", ("contexts create adult --file adult.csv",),
            files={"adult.csv": lambda: adult(32561)}),
     Sample("contexts-upload-unchanged", ("contexts upload adult adult.csv",),
@@ -496,6 +502,8 @@ SAMPLES = [
     Sample("error-load", ("deploy predictors.py",), files={"predictors.py": lambda: TYPO_PY}),
     Sample("error-no-column", ("experiments create --context adult --target incme",), adult_context),
     Sample("error-failed-deploy", ("predictors update churn --model kumo-medium --context customers",), _failing),
+    Sample("error-plan-limit", ("predictors create churn-v2 --context customers --model tabicl-v2 --target churned",),
+           _plan_limit, knobs={"plan": "starter", "plan_limits": {"deployed_predictors": 1}}),
     Sample("logout", ("logout",), _logout, logged_in=False),
     Sample("contexts-refresh", ("contexts refresh customers",), customers),
     Sample("contexts-rows", ("contexts rows adult --limit 2",), adult_context),

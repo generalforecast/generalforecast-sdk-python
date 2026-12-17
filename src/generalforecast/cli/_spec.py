@@ -154,13 +154,16 @@ def _method(text: str) -> dict[str, Any]:
     raise ValueError(text)
 
 
-def _budget(text: str) -> dict[str, int | float]:
-    """`500credits`, a whole number, or `2h` or `1.5h` of GPU time."""
-    if credits := re.fullmatch(r"\s*(\d+)\s*credits?\s*", text):
-        return {"credits": int(credits[1])}
-    if hours := re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:h|hours?)\s*", text):
-        return {"gpu_hours": float(hours[1])}
-    raise ValueError(text)
+def _budget(text: str) -> dict[str, str]:
+    """Dollars, `50`, `$50`, `50usd` or `12.50 USD`, as `{"usd": "50"}`.
+
+    A bare number is dollars, so a shell that expands an unquoted `$50` is
+    not needed to read one.
+    """
+    found = re.fullmatch(r"\s*\$?\s*(\d+(?:\.\d+)?)\s*(?:usd)?\s*", text, re.IGNORECASE)
+    if found is None or float(found[1]) <= 0:
+        raise ValueError(text)
+    return {"usd": found[1]}
 
 
 def _data(text: str) -> list[Any]:
@@ -279,9 +282,7 @@ SPAN = Kind("N|MIN..MAX", _span, "a number or a range such as 1024..8192")
 DATA = Kind("S,...", _data, "snapshots, tag:T and context:NAME[@VERSION]")
 MISSING = Kind("5%", _missing, "a share of cells such as 5%")
 METHOD = Kind("METHOD", _method, "lora:16, lora:16+adapter, adapter or full:COMPONENTS")
-BUDGET = Kind(
-    "500credits|2h", _budget, "a budget such as 500credits (whole credits) or 2h"
-)
+BUDGET = Kind("50|$50|50usd", _budget, "a budget in dollars such as 50, $50 or 50usd")
 SELECTION = Kind(
     "core=X,neighbors=Y",
     _selection,

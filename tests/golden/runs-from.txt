@@ -46,7 +46,7 @@ $ gf runs create credit-default --from run.json --dry-run
     }
   ],
   "budget": {
-    "credits": 500
+    "usd": "50"
   },
   "target": "income"
 }
@@ -98,7 +98,7 @@ $ gf runs create credit-default --from run.json --dry-run
     }
   ],
   "budget": {
-    "credits": 500
+    "usd": "50"
   },
   "target": "income"
 }
@@ -150,7 +150,7 @@ $ gf runs create credit-default --from run.json --dry-run
     }
   ],
   "budget": {
-    "credits": 500
+    "usd": "50"
   },
   "target": "income"
 }
@@ -202,7 +202,7 @@ $ gf runs create credit-default --from run.json --dry-run
     }
   ],
   "budget": {
-    "credits": 500
+    "usd": "50"
   },
   "target": "income"
 }

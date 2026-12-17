@@ -12,7 +12,11 @@ or a run, training or deploy did). The service says which with each error's
 
 A request past a limit is one record: `limit` and `actual`, what they count
 (`unit`), the model whose limit it is (`model`), and where a table past it
-is uploaded instead (`upload_route`).
+is uploaded instead (`upload_route`). A plan's limits are records too: a
+402 `plan_limit_reached` is `PlanLimitReached`, and a 429
+`concurrency_limit_reached`, past the requests a plan runs at once, is
+`CapacityExceeded` with `Retry-After`, which the client waits out and sends
+again.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ __all__ = [
     "ModelNotReady",
     "NotFound",
     "PaymentRequired",
+    "PlanLimitReached",
     "Timeout",
     "Unauthorized",
     "Unavailable",
@@ -63,6 +68,17 @@ class ContextWarning(UserWarning):
 
 
 UNITS = ("rows", "cells", "columns", "bytes", "items", "seconds")
+# What a plan's counted limit counts, by the `param` that names it: a count
+# of `items` reads as these rather than as items.
+COUNTED = {
+    "seats": "seats",
+    "deployed_predictors": "deployed predictors",
+    "fine_tuning_runs": "fine-tuning runs",
+    "experiment_runs": "experiment runs",
+    "experiments": "experiments",
+    "open_uploads": "open uploads",
+    "concurrent_requests": "concurrent requests",
+}
 
 
 def amount(value: Any, unit: str | None) -> str:
@@ -184,12 +200,18 @@ class Error(Exception):
 
     @property
     def bound(self) -> str | None:
-        """`limit 1,048,576 rows, actual 1,200,000 rows (mitra-2)`, for an error with a limit."""
+        """`limit 1,048,576 rows, actual 1,200,000 rows (mitra-2)`, for an error with a limit.
+
+        A plan's count reads by what it counts: `limit 1 deployed predictor`.
+        """
         if self.limit is None:
             return None
-        text = f"limit {amount(self.limit, self.unit)}"
+        unit = self.unit
+        if unit == "items" and self.param in COUNTED:
+            unit = COUNTED[self.param]
+        text = f"limit {amount(self.limit, unit)}"
         if self.actual is not None:
-            text += f", actual {amount(self.actual, self.unit)}"
+            text += f", actual {amount(self.actual, unit)}"
         return text + (f" ({self.model})" if self.model else "")
 
     def __str__(self) -> str:
@@ -316,10 +338,31 @@ class Unsupported(Error):
 
 
 class PaymentRequired(Error):
-    """The workspace's plan or credits do not cover the call."""
+    """The workspace's plan or this month's spend does not cover the call.
+
+    `reason` says which: `plan_required`, a feature the plan lacks, which
+    `param` names (`training`, `retrieval` or `licensed_models`), or
+    `spend_limit_reached`, this month's included usage and its overage cap
+    used up, or the included usage alone where no payment method is on
+    file. A plan's counted limit is `PlanLimitReached`. The console's
+    billing settings, `BILLING_PATH` under the server's URL, upgrade the
+    plan.
+    """
 
     code = "PaymentRequired"
     _default_status = 402
+
+
+class PlanLimitReached(PaymentRequired):
+    """A counted limit of the workspace's plan: reason `plan_limit_reached`.
+
+    `param` names the limit: `seats`, `deployed_predictors`,
+    `context_cells` (a context's rows times its columns),
+    `fine_tuning_runs`, `experiment_runs`, `experiments`, `open_uploads` or
+    `storage_bytes`. `limit` is the plan's, `actual` what the request would
+    make it, and `unit` what they count: `items`, `cells` or `bytes`.
+    `hint` says what to do; a larger plan lifts the limit.
+    """
 
 
 class Internal(Error):
@@ -335,6 +378,9 @@ class Timeout(Error):
 
     code = "Timeout"
 
+
+# Where the console upgrades a workspace's plan, under the server's URL.
+BILLING_PATH = "/#/settings/billing"
 
 _BY_CODE: dict[str, type[Error]] = {
     "ValidationError": InvalidInput,
@@ -354,10 +400,21 @@ _BY_CODE: dict[str, type[Error]] = {
     "InternalError": Internal,
     "Timeout": Timeout,
 }
+# The reasons a finer class stands for, whatever the code they come with.
+_BY_REASON: dict[str, type[Error]] = {
+    "plan_limit_reached": PlanLimitReached,
+    "plan_required": PaymentRequired,
+    "spend_limit_reached": PaymentRequired,
+    "concurrency_limit_reached": CapacityExceeded,
+}
 
 
-def category(code: str | None, status: int | None = None) -> type[Error]:
-    """The class an error with this wire code, or else this status, belongs to."""
+def category(
+    code: str | None, status: int | None = None, reason: str | None = None
+) -> type[Error]:
+    """The class an error with this reason, else this wire code, else this status, belongs to."""
+    if reason in _BY_REASON:
+        return _BY_REASON[reason]
     if code in _BY_CODE:
         return _BY_CODE[code]
     if status == 404 or (code or "").endswith("NotFound"):
@@ -390,11 +447,11 @@ def from_wire(
     message = body.get("message")
     if not isinstance(message, str) or not message:
         message = f"the service answered {status}" if status else "the request failed"
-    cls = category(code, status)
     text = {
         key: body[key] if isinstance(body.get(key), str) else None
         for key in ("hint", "reason", "param", "unit", "model", "upload_route", "class")
     }
+    cls = category(code, status, text["reason"])
     note = body.get("note", body.get("because"))
     return cls(
         message[:512],
@@ -443,7 +500,7 @@ def failed(
             request_id=request_id,
             recoverable=False,
         )
-    cls = _BY_CODE.get(str(error.get("code")), Error)
+    cls = _BY_REASON.get(str(cause.reason), _BY_CODE.get(str(error.get("code")), Error))
     return cls(
         what,
         note=cause.message,

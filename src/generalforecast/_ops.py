@@ -34,7 +34,9 @@ from generalforecast.errors import (
     InvalidInput,
     NotFound,
     Timeout,
+    Unauthorized,
     Unavailable,
+    Unsupported,
     failed,
 )
 from generalforecast.types import (
@@ -46,6 +48,7 @@ from generalforecast.types import (
     STANDARD_PERMISSIONS,
     TASKS,
     Batch,
+    Cells,
     Context,
     ContextUse,
     Deploy,
@@ -56,7 +59,6 @@ from generalforecast.types import (
     FineTuneRun,
     Holdout,
     Key,
-    LargeContext,
     Limits,
     Lineage,
     LogEntry,
@@ -64,6 +66,7 @@ from generalforecast.types import (
     Me,
     Model,
     NewKey,
+    Plan,
     Predictions,
     Predictor,
     PredictorInfo,
@@ -270,10 +273,25 @@ def _past(deadline: float | None) -> bool:
     return deadline is not None and time.monotonic() >= deadline
 
 
-def whoami(server: str) -> Op:
-    """Who the credential acts for."""
+def whoami(server: str, plan: bool = False) -> Op:
+    """Who the credential acts for; with `plan`, its workspace's plan beside, where the server has plans."""
     reply = yield _http.auth_status()
-    return me_of(reply.result or {}, server)
+    me = me_of(reply.result or {}, server)
+    if not plan:
+        return me
+    try:
+        found = yield from organization_plan()
+    except (NotFound, Unsupported, Unauthorized):
+        # A server from before plans answers 404, `gf serve` 501, and a key
+        # without the workspace's permission 403: who it acts for still reads.
+        return me
+    return replace(me, plan=found)
+
+
+def organization_plan() -> Op:
+    """The workspace's plan, its limits and what is used of them, and this month's spend."""
+    reply = yield _http.organization_plan()
+    return load(Plan, reply.result or {})
 
 
 def upload_limits(state: State) -> Op:
@@ -1624,7 +1642,7 @@ def predictions_of(reply: _http.Reply) -> Predictions:
 
     context = result.get("context")
     timing = result.get("timing")
-    gpu = used("gpu_seconds", None)
+    cells = usage.get("cells")
     return Predictions(
         predictor=result.get("predictor"),
         revision=result.get("revision"),
@@ -1632,11 +1650,13 @@ def predictions_of(reply: _http.Reply) -> Predictions:
         model=str(result.get("model") or ""),
         task=result.get("task"),
         rows=int(used("rows", table.num_rows)),
-        credits=float(used("credits", 0.0)),
         usd=float(used("usd", 0.0)),
         request_id=reply.request_id,
         table=table,
-        gpu_seconds=float(gpu) if gpu is not None else None,
+        cells=load(Cells, cells) if isinstance(cells, Mapping) else Cells(),
+        fresh_usd=float(usage.get("fresh_usd") or 0.0),
+        cached_usd=float(usage.get("cached_usd") or 0.0),
+        query_usd=float(usage.get("query_usd") or 0.0),
         timing=load(Timing, timing) if isinstance(timing, Mapping) else None,
         context=load(ContextUse, context) if isinstance(context, Mapping) else None,
         notes=tuple(str(n) for n in result.get("notes") or ()),
@@ -1652,15 +1672,16 @@ def combined(parts: Sequence[Predictions]) -> Predictions:
     if len(parts) == 1:
         return parts[0]
     first = parts[0]
-    gpu = [p.gpu_seconds for p in parts if p.gpu_seconds is not None]
     timings = [p.timing for p in parts if p.timing is not None]
     return replace(
         first,
         rows=sum(p.rows for p in parts),
-        credits=round(sum(p.credits for p in parts), 6),
         usd=round(sum(p.usd for p in parts), 9),
         table=pa.concat_tables([p.table for p in parts], promote_options="permissive"),
-        gpu_seconds=sum(gpu) if gpu else None,
+        cells=sum((p.cells for p in parts), Cells()),
+        fresh_usd=round(sum(p.fresh_usd for p in parts), 9),
+        cached_usd=round(sum(p.cached_usd for p in parts), 9),
+        query_usd=round(sum(p.query_usd for p in parts), 9),
         timing=Timing(
             calls=sum(t.calls for t in timings),
             queued_seconds=sum(t.queued_seconds for t in timings),
@@ -2314,12 +2335,8 @@ def key_action(key: Any, verb: str) -> Op:
 
 
 def estimate_of(result: Mapping[str, Any]) -> Estimate:
-    """An `Estimate` with its large-context line, when the price has one."""
-    estimate = load(Estimate, result)
-    large = result.get("large_context")
-    if isinstance(large, Mapping):
-        estimate = replace(estimate, large_context=load(LargeContext, large))
-    return estimate
+    """An `Estimate` from the service's price: dollars, and the cells they are for."""
+    return load(Estimate, result)
 
 
 def predict_estimate(
@@ -2330,10 +2347,11 @@ def predict_estimate(
     inputs: int | None = None,
     precision: str = "fast",
 ) -> Op:
-    """Prices a prediction without making it (3.4), the large-context line included.
+    """Prices a prediction without making it (3.4), in dollars and cells.
 
-    `inputs` is the context's input columns, which with its rows place it
-    against the large-context line; left out, the service takes 32.
+    `inputs` is the context's input columns, which with its rows and its
+    target give its cells, and with the queries' rows theirs; left out, the
+    service takes 32.
     """
     chosen = precision_json(precision)
     payload: dict[str, Any] = {
@@ -2686,6 +2704,36 @@ def _data_items(items: Any, param: str) -> list[Any]:
     return [item if isinstance(item, str) else dict(item) for item in items]
 
 
+def budget_json(budget: Any) -> dict[str, str]:
+    """A run's budget as the service takes it, `{"usd": "50"}`: dollars, from `{"usd": 50}`, `"$50"` or `50`.
+
+    Raises:
+        InvalidInput: For a budget that is not a positive number of
+            dollars, such as one in credits or GPU hours, which the
+            service no longer takes.
+    """
+    import decimal
+
+    value = budget.get("usd") if isinstance(budget, Mapping) else budget
+    if isinstance(budget, Mapping) and set(budget) != {"usd"}:
+        value = None
+    try:
+        if isinstance(value, bool) or not isinstance(
+            value, (int, float, str, decimal.Decimal)
+        ):
+            raise decimal.InvalidOperation
+        amount = decimal.Decimal(str(value).strip().removeprefix("$"))
+        if not amount.is_finite() or amount <= 0:
+            raise decimal.InvalidOperation
+    except decimal.InvalidOperation:
+        raise InvalidInput(
+            'a budget is a positive number of dollars, {"usd": "50"}',
+            hint='pass budget={"usd": "50"}; budgets in credits or GPU hours are gone',
+            param="budget",
+        ) from None
+    return {"usd": format(amount.normalize(), "f")}
+
+
 def run_spec(
     name: str,
     *,
@@ -2697,7 +2745,7 @@ def run_spec(
     phases: Sequence[Mapping[str, Any]] | None = None,
     architecture: Sequence[Mapping[str, Any]] | None = None,
     evaluation: Mapping[str, Any] | None = None,
-    budget: Mapping[str, Any] | None = None,
+    budget: Mapping[str, Any] | float | str | None = None,
     seed: int | None = None,
     tags: Sequence[str] | None = None,
     weighted: bool = False,
@@ -2705,7 +2753,8 @@ def run_spec(
     """A run's `POST /runs` payload, leaving out the settings not given; nothing is sent.
 
     A run trains on `data`, which needs a `plan`, or on `phases`, whose
-    `plan` is optional; `data` beside `phases`, or neither, is refused.
+    `plan` is optional; `data` beside `phases`, or neither, is refused. A
+    `budget` is dollars, sent as `{"usd": "50"}` (`budget_json`).
     """
     _checked_name(name, "fine-tune")
     if not isinstance(base, str) or not base:
@@ -2731,7 +2780,6 @@ def run_spec(
         "method": method,
         "plan": plan,
         "evaluation": evaluation,
-        "budget": budget,
     }
     for key, value in settings.items():
         if value is not None and not isinstance(value, Mapping):
@@ -2756,7 +2804,7 @@ def run_spec(
         "plan": plan,
         "architecture": architecture,
         "evaluation": evaluation,
-        "budget": budget,
+        "budget": None if budget is None else budget_json(budget),
         "seed": seed,
         "tags": tags,
         "target": target,

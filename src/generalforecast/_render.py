@@ -14,11 +14,12 @@ import html
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
-from generalforecast.term import columns, duration
+from generalforecast.term import columns, duration, plural
 from generalforecast.types import money
 
 if TYPE_CHECKING:
     from generalforecast.types import (
+        Cells,
         Context,
         Entry,
         Experiment,
@@ -53,32 +54,15 @@ def metric_name(metric: str) -> str:
     return METRICS.get(key, metric.capitalize() if metric else "Score")
 
 
-def spaced(value: float) -> str:
-    """A long duration with spaces, as a run's line shows it: `2m 10s`."""
-    total = round(value)
-    if total < 60:
-        return f"{total}s"
-    minutes, rest = divmod(total, 60)
-    if minutes < 60:
-        return f"{minutes}m {rest}s"
-    hours, minutes = divmod(minutes, 60)
-    return f"{hours}h {minutes}m"
-
-
 def number(value: float | None, digits: int = 3) -> str:
     """A score to `digits` decimals, or empty."""
     return "" if value is None else f"{value:.{digits}f}"
 
 
-def credits(value: float) -> str:
-    """Credits as results show them: `0.4 credits`, `52.1 credits`, `1,204 credits`, `0.004 credits`."""
-    if value >= 1000:
-        text = f"{value:,.0f}"
-    elif value >= 0.05 or value == 0:
-        text = f"{value:.1f}"
-    else:
-        text = f"{value:.2g}"
-    return f"{text} credits"
+def cost(usd: float, cells: Cells | int | None = None) -> str:
+    """What calls cost as results show it: `390,790 cells, $0.39`, or `$0.39` with no cells counted."""
+    total = cells if isinstance(cells, int) or cells is None else cells.total
+    return f"{plural(total, 'cell')}, {money(usd)}" if total else money(usd)
 
 
 def _ranked(run: Run) -> list[Entry]:
@@ -321,10 +305,8 @@ def _run_parts(run: FineTuneRun) -> list[str]:
         parts.append(f"loss {run.loss:.3f}")
     if run.validation_loss is not None:
         parts.append(f"val {validation(run.validation_loss, run.base_validation_loss)}")
-    if run.seconds:
-        parts.append(spaced(run.seconds))
-    if run.credits:
-        parts.append(credits(run.credits))
+    if run.usd:
+        parts.append(money(run.usd))
     if run.error:
         parts.append(f"error: {run.error}")
     return parts
@@ -341,7 +323,7 @@ def run_name(run: FineTuneRun) -> str:
 
 
 def run_line(run: FineTuneRun) -> str:
-    """`credit-default@ft2  running  step 340/1,000  loss 0.412  val 0.398 (base 0.421)  2m 10s  31.0 credits`."""
+    """`credit-default@ft2  running  step 340/1,000  loss 0.412  val 0.398 (base 0.421)  $0.12`."""
     return "  ".join([run_name(run), run.state, *_run_parts(run)])
 
 

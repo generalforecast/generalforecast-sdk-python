@@ -947,7 +947,7 @@ class Runs(_Sync):
         phases: builtins.list[Mapping[str, Any]] | None = None,
         architecture: builtins.list[Mapping[str, Any]] | None = None,
         evaluation: Mapping[str, Any] | None = None,
-        budget: Mapping[str, Any] | None = None,
+        budget: Mapping[str, Any] | float | str | None = None,
         seed: int | None = None,
         tags: builtins.list[str] | None = None,
         weighted: bool = False,
@@ -969,9 +969,9 @@ class Runs(_Sync):
         run-wide settings. `architecture` lists changes to the base, each
         `{"component", "to", "stages", "init"}`; `evaluation` how rows are
         held out and a step kept, `{"holdout": 0.2}`; `budget` where it
-        stops and publishes its best kept step, `{"credits": 500}` or
-        `{"gpu_hours": 2}`. `target` is the column a context's rows train
-        to predict; a snapshot keeps the target its metadata names.
+        stops and publishes its best kept step, in dollars: `{"usd": "50"}`,
+        or `50`. `target` is the column a context's rows train to predict;
+        a snapshot keeps the target its metadata names.
 
         `weighted=True` weighs the training loss, the held-out loss that
         keeps a step and the report by each snapshot's weight column (its
@@ -983,8 +983,11 @@ class Runs(_Sync):
 
         Raises:
             InvalidInput: Before anything is sent, for `data` and `phases`
-                both or neither, `data` without `plan`, or a context in
-                the data and no `target`.
+                both or neither, `data` without `plan`, a context in the
+                data and no `target`, or a budget that is not dollars.
+            PaymentRequired: When the plan does not include fine-tuning
+                (`plan_required`), or as `PlanLimitReached` past its
+                fine-tuning runs.
         """
         payload = _ops.run_spec(
             name, base=base, method=method, data=data, target=target, plan=plan,
@@ -1733,7 +1736,7 @@ class AsyncRuns(_Async):
         phases: builtins.list[Mapping[str, Any]] | None = None,
         architecture: builtins.list[Mapping[str, Any]] | None = None,
         evaluation: Mapping[str, Any] | None = None,
-        budget: Mapping[str, Any] | None = None,
+        budget: Mapping[str, Any] | float | str | None = None,
         seed: int | None = None,
         tags: builtins.list[str] | None = None,
         weighted: bool = False,

@@ -1,0 +1,84 @@
+--- 100 columns, not a terminal
+$ gf plan
+  Plan       Premium
+  Month      Nov 2026
+  Spent      $12.50 of $200.00 included
+  Available  $187.50
+  Includes   fine-tuning, retrieval
+  Priority   prioritized
+  Support    community
+
+                          Used      Limit
+  Seats                      2         25
+  Deployed predictors        1          5
+  Concurrent requests        0         32
+  Open uploads               0          8
+  Storage              1.29 GB       1 TB
+  Context cells                 1,000,000
+  Experiments                       2,000
+  Experiment runs                      40
+  Fine-tuning runs                     10
+     Upgrade https://app.generalforecast.com/#/settings/billing
+--- 100 columns, a terminal
+$ gf plan
+  Plan       Premium
+  Month      Nov 2026
+  Spent      $12.50 of $200.00 included
+  Available  $187.50
+  Includes   fine-tuning, retrieval
+  Priority   prioritized
+  Support    community
+
+                          Used      Limit
+  Seats                      2         25
+  Deployed predictors        1          5
+  Concurrent requests        0         32
+  Open uploads               0          8
+  Storage              1.29 GB       1 TB
+  Context cells                 1,000,000
+  Experiments                       2,000
+  Experiment runs                      40
+  Fine-tuning runs                     10
+[1;32m     Upgrade[0m ]8;;https://app.generalforecast.com/#/settings/billing\https://app.generalforecast.com/#/settings/billing]8;;\
+--- 44 columns, not a terminal
+$ gf plan
+  Plan       Premium
+  Month      Nov 2026
+  Spent      $12.50 of $200.00 included
+  Available  $187.50
+  Includes   fine-tuning, retrieval
+  Priority   prioritized
+  Support    community
+
+                          Used      Limit
+  Seats                      2         25
+  Deployed predictors        1          5
+  Concurrent requests        0         32
+  Open uploads               0          8
+  Storage              1.29 GB       1 TB
+  Context cells                 1,000,000
+  Experiments                       2,000
+  Experiment runs                      40
+  Fine-tuning runs                     10
+     Upgrade https://app.generalforecast.com/#/settings/billing
+--- 44 columns, a terminal
+$ gf plan
+  Plan       Premium
+  Month      Nov 2026
+  Spent      $12.50 of $200.00 included
+  Available  $187.50
+  Includes   fine-tuning, retrieval
+  Priority   prioritized
+  Support    community
+
+                          Used      Limit
+  Seats                      2         25
+  Deployed predictors        1          5
+  Concurrent requests        0         32
+  Open uploads               0          8
+  Storage              1.29 GB       1 TB
+  Context cells                 1,000,000
+  Experiments                       2,000
+  Experiment runs                      40
+  Fine-tuning runs                     10
+[1;32m     Upgrade[0m ]8;;https://app.generalforecast.com/#/settings/billing\https://app.generalforecast.com/#/settings/billing]8;;\

@@ -5,7 +5,8 @@
 
 `gf.contexts`, `gf.experiments`, `gf.predictors`, `gf.snapshots`,
 `gf.runs`, `gf.sources`, `gf.keys` and `gf.models` are the resources of a
-default `Client`, built on first use; `gf.login()` logs the process in.
+default `Client`, built on first use; `gf.login()` logs the process in, and
+`gf.plan()` reads the workspace's plan and this month's spend.
 `gf.Client` and `gf.AsyncClient` make clients of your own. Everything loads
 on first use, so `import generalforecast` stays cheap.
 """
@@ -24,6 +25,7 @@ from generalforecast.errors import (
     ModelNotReady,
     NotFound,
     PaymentRequired,
+    PlanLimitReached,
     Timeout,
     Unauthorized,
     Unavailable,
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
     from generalforecast.client import Client as Client
     from generalforecast.client import login as login
     from generalforecast.client import logout as logout
+    from generalforecast.client import plan as plan
     from generalforecast.client import whoami as whoami
     from generalforecast.estimators import Classifier as Classifier
     from generalforecast.estimators import Forecaster as Forecaster
@@ -85,6 +88,7 @@ __all__ = [
     "ModelNotReady",
     "NotFound",
     "PaymentRequired",
+    "PlanLimitReached",
     "Predictor",
     "Regressor",
     "Selection",
@@ -100,6 +104,7 @@ __all__ = [
     "login",
     "logout",
     "models",
+    "plan",
     "predictors",
     "runs",
     "snapshots",
@@ -114,6 +119,7 @@ _EXPORTS = {
     "login": ("generalforecast.client", "login"),
     "logout": ("generalforecast.client", "logout"),
     "whoami": ("generalforecast.client", "whoami"),
+    "plan": ("generalforecast.client", "plan"),
     "Classifier": ("generalforecast.estimators", "Classifier"),
     "Regressor": ("generalforecast.estimators", "Regressor"),
     "Forecaster": ("generalforecast.estimators", "Forecaster"),

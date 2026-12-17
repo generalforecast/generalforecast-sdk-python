@@ -9,8 +9,9 @@ Arrow snapshot, or past one request's size a resumable upload), so rows the
 service already holds are never sent again, and refuses at once, with
 `CapacityExceeded`, a context past what an upload holds;
 `predict` sends the queries only. With `verbose`, each call prints one
-line to stderr; `usage_` adds up every call since `fit` and `last_usage_`
-holds the last one's. `estimate` prices a call without making it.
+line to stderr; `usage_` adds up every call since `fit`, in dollars and
+cells, and `last_usage_` holds the last one's. `estimate` prices a call
+without making it.
 
 They follow scikit-learn's conventions (`get_params`, `set_params`,
 `clone`, fitted attributes ending in `_`, `__sklearn_tags__`) without
@@ -34,10 +35,8 @@ from generalforecast.term import duration, plural
 from generalforecast.types import (
     Context,
     Estimate,
-    LargeContext,
     Precision,
     Predictions,
-    money,
 )
 
 __all__ = ["Classifier", "Forecaster", "NotFittedError", "Regressor"]
@@ -48,14 +47,12 @@ class NotFittedError(InvalidInput, AttributeError):
 
 
 def predicted_line(result: Predictions, context_rows: int, seconds: float) -> str:
-    """`Predicted 6,513 rows with tabicl-v2-classifier from 26,048 context rows: 2 calls, 13.0 credits ($0.013) in 9.4s`."""
+    """`Predicted 6,513 rows with tabicl-v2-classifier from 26,048 context rows: 2 calls, 21,180 cells, $0.0021 in 9.4s`."""
     line = (
         f"Predicted {plural(result.rows, 'row')} with {_render.model_name(result.model)} "
         f"from {plural(context_rows, 'context row')}: {plural(result.calls, 'call')}, "
-        f"{_render.credits(result.credits)} ({money(result.usd)}) in {duration(seconds)}"
+        f"{_render.cost(result.usd, result.cells)} in {duration(seconds)}"
     )
-    if result.gpu_seconds:
-        line += f"; {result.gpu_seconds:g} GPU seconds past the large-context line"
     if result.context is not None and result.context.used == "retrieved":
         line += "; the context was too large for the device, so each query read its nearest rows"
     return line
@@ -180,11 +177,14 @@ class _Base:
         )
         if result.table.num_rows != queries.num_rows:
             raise InvalidInput("the service answered a different number of rows")
-        large = (
-            LargeContext(gpu_seconds=result.gpu_seconds) if result.gpu_seconds else None
-        )
         self.last_usage_ = Estimate(
-            result.calls, result.rows, result.credits, result.usd, large
+            calls=result.calls,
+            rows=result.rows,
+            cells=result.cells,
+            usd=result.usd,
+            fresh_usd=result.fresh_usd,
+            cached_usd=result.cached_usd,
+            query_usd=result.query_usd,
         )
         self.usage_ = self.usage_ + self.last_usage_
         if self.verbose:
@@ -194,7 +194,7 @@ class _Base:
         return result
 
     def _estimate(self, queries: int) -> Estimate:
-        """What predicting `queries` rows would cost, the large-context line included."""
+        """What predicting `queries` rows would cost, in dollars and cells."""
         self._require_fitted()
         return self._hosted()._run(
             _ops.predict_estimate(
@@ -254,7 +254,7 @@ class _Tabular(_Base):
         return rows
 
     def estimate(self, X: Any) -> Estimate:
-        """What predicting `X` would cost, priced without calling it, the large-context line included."""
+        """What predicting `X` would cost in dollars, priced without calling it."""
         return self._estimate(self._queries(X).num_rows)
 
     def _queries(self, X: Any) -> pa.Table:
@@ -519,5 +519,5 @@ class Forecaster(_Base):
         return self.predict_quantiles(future)
 
     def estimate(self, future: Any) -> Estimate:
-        """What forecasting `future` would cost, priced without calling it, the large-context line included."""
+        """What forecasting `future` would cost in dollars, priced without calling it."""
         return self._estimate(_data.table(future, what="X").num_rows)

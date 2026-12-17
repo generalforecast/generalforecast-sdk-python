@@ -302,16 +302,21 @@ class Resource(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class Envelope(Payload):
-    """The fields every request and reply carries."""
+    """The fields every request and reply carries.
+
+    A request to a hosted plane may leave `project` out: the route, the API key or the
+    signed-in person's organization names it, and the reply carries it. `gf serve`
+    takes it in every request.
+    """
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
     )
@@ -322,12 +327,13 @@ class ErrorCode(StrEnum):
 
     ValidationError 422, NotFound 404, Unauthorized 401 or 403, CapacityExceeded 413 (a
     request body past one request's bytes), 422 (a request past a model's or the
-    policy's limit) or 429 (a quota or a rate), ModelNotReady 503 (a model, or the pool
-    serving it, is loading, starting or out of room for the call now), Internal 500,
-    502 or 504 (the service failed or did not finish), Conflict 409 (a compare-and-swap
-    on a stale generation), Unsupported 501 (an operation this server does not offer,
-    such as a hosted route on gf serve), PaymentRequired 402 (the workspace's plan or
-    credit does not cover the request), AmbiguousReference 422 (a short model name
+    policy's limit) or 429 (a quota, a rate or the plan's concurrent requests),
+    ModelNotReady 503 (a model, or the pool serving it, is loading, starting or out of
+    room for the call now), Internal 500, 502 or 504 (the service failed or did not
+    finish), Conflict 409 (a compare-and-swap on a stale generation), Unsupported 501
+    (an operation this server does not offer, such as a hosted route on gf serve),
+    PaymentRequired 402 (the workspace's plan does not include or allow the request, or
+    the workspace reached its spend limit), AmbiguousReference 422 (a short model name
     whose task nothing decides: pass `task`, or the full id), Unavailable 503 (a
     service the request needs, such as a database, storage or a control plane, is down
     for now) or 504 (it did not answer in time). Every error has a `class`, which says
@@ -340,21 +346,31 @@ class ErrorCode(StrEnum):
     `CredentialUnavailable` 503 is `Unavailable` with reason `credential_unavailable`.
     `x-reasons` lists every code a General Forecast service raises, with the enum code
     it is sent as, its status, its class and what it means; it is the one table every
-    service and client folds codes by. Hosted fine-tuning's gates, with their `reason`:
-    `PaymentRequired` 402 `plan_required` (fine-tuning, and the training store's
-    uploads and synthetic batches that feed it, need a Pro or Enterprise plan; a
-    context's upload needs no plan) and `credits_exhausted` (an enforced workspace has
-    used its credits, which also refuses predictions); `Unauthorized` 403
-    `fine_tuning_unavailable` (fine-tuning is not turned on for the project);
-    `CapacityExceeded` 429 `run_limit_reached` (the project has as many runs queued or
-    running as it may). No upload, context or snapshot is refused for a quota: a
-    project keeps as many as it likes. That 429 carries `limit` and `actual`, is of
-    class `caller` and lifts only when the caller ends a run; a 429 `rate_limited` is
-    of class `capacity`, passes on its own and carries `Retry-After`. A run's create is
-    refused with `Conflict` 409 `run_active` (another run of the fine-tune is still
-    queued or running) or `base_mismatch` (the fine-tune's versions train from another
-    base), and with `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the
-    base).
+    service and client folds codes by. The hosted plan's gates, with their `reason`;
+    `GET /v1/organization/plan` and `GET /v1/pricing` list a plan's terms:
+    `PaymentRequired` 402 `spend_limit_reached` (the workspace has used the month's
+    included usage and, where it pays as it goes, its overage cap, or it has no payment
+    method on file past the included usage; it refuses predictions and fine-tuning
+    alike); `plan_limit_reached` (a counted limit of the workspace's plan: `param`
+    names it, `seats`, `deployed_predictors`, `context_cells`, `fine_tuning_runs`,
+    `experiment_runs`, `experiments`, `open_uploads` or `storage_bytes`, with `limit`,
+    `actual`, `unit` (`items` for a count, `cells` for `context_cells`, `bytes` for
+    `storage_bytes`) and a `hint` to upgrade or contact sales); `plan_required` (a
+    feature the workspace's plan does not include: `param` names it, `training` for
+    fine-tuning and the training store's uploads and synthetic batches that feed it,
+    `retrieval` or `licensed_models`, with a `hint`; a context's upload needs no plan);
+    `CapacityExceeded` 429 `concurrency_limit_reached` (the workspace has as many
+    predictions in flight as its plan allows: `param` `concurrent_requests`, `limit`,
+    `actual` and `unit` `items`, of class `capacity` with `Retry-After`). Hosted
+    fine-tuning's other gates: `Unauthorized` 403 `fine_tuning_unavailable`
+    (fine-tuning is not turned on for the project); `CapacityExceeded` 429
+    `run_limit_reached` (the project has as many runs queued or running as it may).
+    That 429 carries `limit` and `actual`, is of class `caller` and lifts only when the
+    caller ends a run; a 429 `rate_limited` is of class `capacity`, passes on its own
+    and carries `Retry-After`. A run's create is refused with `Conflict` 409
+    `run_active` (another run of the fine-tune is still queued or running) or
+    `base_mismatch` (the fine-tune's versions train from another base), and with
+    `ValidationError` 422 `base_is_fine_tune` (a fine-tune sent as the base).
     """
 
     ValidationError = "ValidationError"
@@ -382,7 +398,10 @@ class Error(Payload):
     the table is the way past the limit, where it goes (`upload_route`). Its status is
     413 for a request body past one request's bytes (reason `body_too_large`), 422 for
     a request past a model's or the policy's limit, and 429 for a quota that lifts when
-    the caller acts.
+    the caller acts. A request past a limit of the workspace's plan is the same record
+    as `PaymentRequired` 402 with reason `plan_limit_reached` and `param` naming the
+    limit, and one past the plan's concurrent requests is `CapacityExceeded` 429
+    `concurrency_limit_reached` of class `capacity`.
     """
 
     code: ErrorCode
@@ -422,14 +441,14 @@ class ErrorReply(Payload):
     """The ErrorReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     error: Error
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("error", "error", True, _record(Error)),
@@ -458,7 +477,9 @@ class Inputs(Payload):
 
     inputs by rule rather than by list: `exclude` removes columns from the inferred
     set, `types` overrides inferred types; a forecaster's `past` and `future` are
-    inputs whatever else is, and its other inputs are past covariates
+    inputs whatever else is, and its other inputs are past covariates. An excluded
+    column may still key each query's context, as `selection.group_by` or
+    `selection.match`
     """
 
     exclude: tuple[str, ...] | None = None
@@ -538,38 +559,42 @@ class Selection(Payload):
     no_key_rows`, answers every other query as though it were not asked, and counts it
     in `context.key.skipped` and the warnings. `unkeyed` goes with `group_by` or
     `match`. `match` and `group_by` both key a query's context, so a selection gives
-    one; gf serve and a predictor read in process refuse `match`. `before: time` reads,
-    for each query, only the context rows strictly before its own time, in the
-    predictor's time column: a query without one is refused, a context whose labeled
-    rows include some without a time is refused, naming how many, at deploy and again
-    when a call binds it, as a live context's rows change, and an ad hoc call, which
-    names no time column, refuses `before`. Times compare in UTC: a time with a zone is
-    read as its UTC instant, and one without a zone is read as though it were UTC, so
-    give the context's and the queries' times the same way. `bucket` rounds each
-    query's time down to its bucket's start, so every query of a bucket reads one
-    window, encoded once: a span such as `1d`, `7d`, `12h` or `30min` for a column of
-    dates and times, or a whole number of a numeric column's units. Buckets are counted
-    from time 0, 1970-01-01 at midnight UTC for dates and times: `1d` starts at each
-    UTC midnight, and `7d` or `1w` on a Thursday, the weekday of 1970-01-01. A span is
-    at most about 292,000 years, what times in microseconds hold. Without `core` or
-    `neighbors`, each distinct window is a context read whole and encoded on its own,
-    so a call reads at most 64 of them (`CapacityExceeded`, `unit: items`); a `bucket`
-    its queries share, or a core and neighbors, keeps a call within that. Under
-    `before`, each query's nearest rows are searched on the server that holds the
-    context rather than by the shared search, so calls on a large context take longer.
-    `before` reads with a context by key: under `group_by` a query reads the core drawn
-    from the rows before its time and up to `neighbors` of its key's rows before its
-    time, filled with the rows before its time nearest them, one context a key and
-    window; under `match` it reads its nearest rows among its key's rows before its
-    time. A key with no row before a query's time reads as a key the context does not
-    hold, as `unkeyed` says: the whole context's rows before its time nearest it, or no
-    prediction. A query no context row comes before, as one at or before the context's
-    earliest time, has no rows to read, and no model predicts from none: `empty` says
-    what it gets. `skip`, the default, answers it with no prediction, its row holding
-    its id and `skipped: no_earlier_rows`, answers every other query as though it were
-    not asked, and counts it in `context.window.skipped` and the answer's warnings;
-    `refuse` refuses the whole call (`EmptyContext`, `param: selection.empty`). `empty`
-    goes with `before` alone. A predictor read in process refuses `before`
+    one; gf serve and a predictor read in process refuse `match`. Either names columns
+    of the context, inputs or not: a column `exclude` leaves out of the inputs, or a
+    list of `inputs` does not name, still keys each query's context under either, and
+    is never a feature the model reads. Queries carry the key, or are refused naming
+    it. `before: time` reads, for each query, only the context rows strictly before its
+    own time, in the predictor's time column: a query without one is refused, a context
+    whose labeled rows include some without a time is refused, naming how many, at
+    deploy and again when a call binds it, as a live context's rows change, and an ad
+    hoc call, which names no time column, refuses `before`. Times compare in UTC: a
+    time with a zone is read as its UTC instant, and one without a zone is read as
+    though it were UTC, so give the context's and the queries' times the same way.
+    `bucket` rounds each query's time down to its bucket's start, so every query of a
+    bucket reads one window, encoded once: a span such as `1d`, `7d`, `12h` or `30min`
+    for a column of dates and times, or a whole number of a numeric column's units.
+    Buckets are counted from time 0, 1970-01-01 at midnight UTC for dates and times:
+    `1d` starts at each UTC midnight, and `7d` or `1w` on a Thursday, the weekday of
+    1970-01-01. A span is at most about 292,000 years, what times in microseconds hold.
+    Without `core` or `neighbors`, each distinct window is a context read whole and
+    encoded on its own, so a call reads at most 64 of them (`CapacityExceeded`, `unit:
+    items`); a `bucket` its queries share, or a core and neighbors, keeps a call within
+    that. Under `before`, each query's nearest rows are searched on the server that
+    holds the context rather than by the shared search, so calls on a large context
+    take longer. `before` reads with a context by key: under `group_by` a query reads
+    the core drawn from the rows before its time and up to `neighbors` of its key's
+    rows before its time, filled with the rows before its time nearest them, one
+    context a key and window; under `match` it reads its nearest rows among its key's
+    rows before its time. A key with no row before a query's time reads as a key the
+    context does not hold, as `unkeyed` says: the whole context's rows before its time
+    nearest it, or no prediction. A query no context row comes before, as one at or
+    before the context's earliest time, has no rows to read, and no model predicts from
+    none: `empty` says what it gets. `skip`, the default, answers it with no
+    prediction, its row holding its id and `skipped: no_earlier_rows`, answers every
+    other query as though it were not asked, and counts it in `context.window.skipped`
+    and the answer's warnings; `refuse` refuses the whole call (`EmptyContext`, `param:
+    selection.empty`). `empty` goes with `before` alone. A predictor read in process
+    refuses `before`
     """
 
     strategy: Literal["exact"] | None = None
@@ -620,8 +645,18 @@ class Selection(Payload):
     }
 
 
-ModelField = ModelId | ModelName
-_decode_ModelField: Decoder = _union(_decode_ModelId, _decode_ModelName)
+ModelBlend = str
+_decode_ModelBlend: Decoder = _pattern(
+    "^(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?(?:\\+(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?)*$",
+)
+
+
+ModelField = ModelId | ModelName | ModelBlend
+_decode_ModelField: Decoder = _union(
+    _decode_ModelId,
+    _decode_ModelName,
+    _decode_ModelBlend,
+)
 
 
 Precision = Literal["fast", "exact", "fast_half"]
@@ -648,7 +683,8 @@ class Manifest(Payload):
     /snapshots?digest=`), and `queries` as rows, or as the Arrow stream the request is.
     `exclude`, `types`, `past` and `future` take a predictor spec's forms beside
     `inputs`, or sit in `inputs` as `Inputs`, once. The target column decides a short
-    model name's entry; there is no `task`
+    model name's entry; there is no `task`. `model` is a catalog model's: a fine-tune
+    is served through a predictor, never ad hoc
     """
 
     model: ModelField
@@ -713,26 +749,24 @@ class Manifest(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PricedContexts(Payload):
-    """The PricedContexts schema.
+class Cells(Payload):
+    """The Cells schema.
 
-    the contexts a call's queries read: `count` contexts of `read` rows each (R', the
-    context's `read`), as many as the engine encoded for the call (the context's
-    `contexts`) or one they share, `paid` of them charged in this call (0 for a
-    predictor revision's context its first call paid for), and the `queries` that read
-    them
+    cells, one row of one column each, by the part of a call they are priced as: the
+    context cells the engine encoded (`fresh`), those it read already encoded
+    (`cached`), and the query rows times their input columns (`queries`). Each model of
+    a call reads them all, so its price multiplies them by its members; a total of
+    several calls is the sum of theirs
     """
 
-    read: int
-    count: int
-    paid: int
-    queries: int
+    fresh: float
+    cached: float
+    queries: float
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("read", "read", True, _integer),
-        Field("count", "count", True, _integer),
-        Field("paid", "paid", True, _integer),
-        Field("queries", "queries", True, _integer),
+        Field("fresh", "fresh", True, _number),
+        Field("cached", "cached", True, _number),
+        Field("queries", "queries", True, _number),
     )
 
 
@@ -740,8 +774,9 @@ class PricedContexts(Payload):
 class PricedModel(Payload):
     """The PricedModel schema.
 
-    one model of a call as its price reads it, its price book key and its members
-    (estimators times codes)
+    one model of a call as the price book reads it: its key there, the catalog name
+    less its task, such as `tabicl-v2` (a fine-tune's is its base's), and its members
+    (estimators times codes), each of which reads the call's cells
     """
 
     model: str
@@ -754,60 +789,44 @@ class PricedModel(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
-class PriceBookVersion(Payload):
-    """The price book versions a price was computed in, its rates' and its models'."""
-
-    rates: int
-    models: str
-
-    FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("rates", "rates", True, _integer),
-        Field("models", "models", True, _text),
-    )
-
-
-@dataclass(frozen=True, kw_only=True)
 class Usage(Payload):
-    """What a call is billed.
+    """What a call is billed, in US dollars.
 
     `calls` is the model calls the engine made to answer it, its result's
-    `timing.calls`. Where the call price meters the workspace, a call is billed its
-    price, the context charge and the query charge, shown with what they were computed
-    from: each size of context its queries read (`contexts`, R' each), F (`width`), Q
-    (`queries`), its precision, each model's members and the price books' versions.
-    Elsewhere it is billed its scored rows, and past the large-context line
-    (`large_context_cells` in the price book) the GPU seconds of its own execution
-    (`gpu_seconds`)
+    `timing.calls`, and `rows` its query rows. A call is priced by its cells, one row
+    of one column each, in three parts (`cells`): `fresh`, the context cells the engine
+    encoded for the call (a predictor revision's own context is fresh on its first
+    answered call only); `cached`, the context cells it read already encoded; and
+    `queries`, its query rows times their input columns. A context's columns are its
+    input columns plus its target. Each part, times each model's `members`, is priced
+    at the price book's dollars per million cells for the model, a fine-tune at its
+    base model's price: `fresh_usd`, `cached_usd` and `query_usd`, which `usd` sums.
+    `exact` precision costs the same as `fast`. `price_book` is the version of the
+    price book the call was priced in. Dollars are rounded to 6 decimals
     """
 
+    calls: int
     rows: int
-    credits: float
+    precision: Precision
+    cells: Cells
+    models: tuple[PricedModel, ...]
     usd: float
-    calls: int | None = None
-    gpu_seconds: float | None = None
-    context_credits: float | None = None
-    query_credits: float | None = None
-    contexts: tuple[PricedContexts, ...] | None = None
-    width: int | None = None
-    queries: int | None = None
-    precision: Precision | None = None
-    models: tuple[PricedModel, ...] | None = None
-    price_book: PriceBookVersion | None = None
+    fresh_usd: float
+    cached_usd: float
+    query_usd: float
+    price_book: int
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("calls", "calls", False, _integer),
+        Field("calls", "calls", True, _integer),
         Field("rows", "rows", True, _integer),
-        Field("credits", "credits", True, _number),
+        Field("precision", "precision", True, _decode_Precision),
+        Field("cells", "cells", True, _record(Cells)),
+        Field("models", "models", True, _items(_record(PricedModel))),
         Field("usd", "usd", True, _number),
-        Field("gpu_seconds", "gpu_seconds", False, _union(_number, _null)),
-        Field("context_credits", "context_credits", False, _number),
-        Field("query_credits", "query_credits", False, _number),
-        Field("contexts", "contexts", False, _items(_record(PricedContexts))),
-        Field("width", "width", False, _integer),
-        Field("queries", "queries", False, _integer),
-        Field("precision", "precision", False, _decode_Precision),
-        Field("models", "models", False, _items(_record(PricedModel))),
-        Field("price_book", "price_book", False, _record(PriceBookVersion)),
+        Field("fresh_usd", "fresh_usd", True, _number),
+        Field("cached_usd", "cached_usd", True, _number),
+        Field("query_usd", "query_usd", True, _number),
+        Field("price_book", "price_book", True, _integer),
     )
 
 
@@ -853,14 +872,14 @@ class HeldSnapshotReply(Payload):
     """The HeldSnapshotReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: HeldSnapshot
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(HeldSnapshot)),
@@ -872,14 +891,14 @@ class ManifestRequest(Payload):
     """The ManifestRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: Manifest
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(Manifest)),
@@ -926,14 +945,14 @@ class QueriesRequest(Payload):
     """The QueriesRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: Queries
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(Queries)),
@@ -1047,7 +1066,9 @@ class ContextInfo(Payload):
     how: ReadHow | None = None
     why: ReadWhy | None = None
     contexts: int | None = None
+    held: int | None = None
     width: int | None = None
+    inputs: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("source", "source", True, _decode_ContextKind),
@@ -1074,7 +1095,9 @@ class ContextInfo(Payload):
         Field("how", "how", False, _decode_ReadHow),
         Field("why", "why", False, _decode_ReadWhy),
         Field("contexts", "contexts", False, _integer),
+        Field("held", "held", False, _integer),
         Field("width", "width", False, _integer),
+        Field("inputs", "inputs", False, _integer),
     )
 
 
@@ -1168,14 +1191,14 @@ class ResultReply(Payload):
     """The ResultReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Result
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Result)),
@@ -1197,7 +1220,8 @@ class PredictionProgress(Payload):
     current run, or its rows where it counts no items; its query rows answered; its
     share done, `percent`, and the seconds its phase has left at the rate it has moved
     (`eta_seconds`); when the plane stops waiting for it (`deadline`), which each
-    report that moves on extends; and when it last reported (`updated`)
+    report that moves on extends, a queued one's only as its `position` nears the
+    front; and when it last reported (`updated`)
     """
 
     phase: Literal["queued", "loading", "fit", "encode", "decode"] | None
@@ -1265,14 +1289,14 @@ class PredictionAccepted(Payload):
     """The PredictionAccepted schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: PredictionStatus
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(PredictionStatus)),
@@ -1922,14 +1946,14 @@ class ModelReply(Payload):
     """The ModelReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Model
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Model)),
@@ -1941,14 +1965,14 @@ class ModelListReply(Payload):
     """The ModelListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ModelList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(ModelList)),
@@ -1961,14 +1985,16 @@ class Build(Payload):
 
     commit: str | None
     version: str | None
-    gf_commit: str | None
     gf_version: str | None
+    gf_commit: str | None = None
+    journal: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("commit", "commit", True, _union(_text, _null)),
         Field("version", "version", True, _union(_text, _null)),
-        Field("gf_commit", "gf_commit", True, _union(_text, _null)),
+        Field("gf_commit", "gf_commit", False, _union(_text, _null)),
         Field("gf_version", "gf_version", True, _union(_text, _null)),
+        Field("journal", "journal", False, _integer),
     )
 
 
@@ -2008,14 +2034,14 @@ class EmptyRequest(Payload):
     """The EmptyRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: Empty
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(Empty)),
@@ -2040,14 +2066,14 @@ class ProjectReply(Payload):
     """The ProjectReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Project
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Project)),
@@ -2083,14 +2109,14 @@ class ProjectsReply(Payload):
     """The ProjectsReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Projects
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Projects)),
@@ -2102,14 +2128,14 @@ class ProjectListReply(Payload):
     """The ProjectListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ProjectList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(ProjectList)),
@@ -2134,14 +2160,14 @@ class ProjectCreateRequest(Payload):
     """The ProjectCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: ProjectCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(ProjectCreate)),
@@ -2279,14 +2305,14 @@ class KeyReply(Payload):
     """The KeyReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Key
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Key)),
@@ -2309,14 +2335,14 @@ class KeyListReply(Payload):
     """The KeyListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: KeyList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(KeyList)),
@@ -2344,14 +2370,14 @@ class KeyCreateRequest(Payload):
     """The KeyCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: KeyCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(KeyCreate)),
@@ -2374,14 +2400,14 @@ class KeyRefRequest(Payload):
     """The KeyRefRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: KeyRef
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(KeyRef)),
@@ -2406,14 +2432,14 @@ class KeyRevokedReply(Payload):
     """The KeyRevokedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: KeyRevoked
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(KeyRevoked)),
@@ -2444,14 +2470,14 @@ class SecretReply(Payload):
     """The SecretReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Secret
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Secret)),
@@ -2474,14 +2500,14 @@ class SecretListReply(Payload):
     """The SecretListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SecretList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SecretList)),
@@ -2506,14 +2532,14 @@ class SecretCreateRequest(Payload):
     """The SecretCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SecretCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SecretCreate)),
@@ -2540,14 +2566,14 @@ class SecretRotateRequest(Payload):
     """The SecretRotateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SecretRotate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SecretRotate)),
@@ -2568,14 +2594,14 @@ class SecretRefRequest(Payload):
     """The SecretRefRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SecretRef
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SecretRef)),
@@ -2600,14 +2626,14 @@ class SecretDeletedReply(Payload):
     """The SecretDeletedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SecretDeleted
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SecretDeleted)),
@@ -2981,6 +3007,27 @@ class RunEvaluation(Payload):
     )
 
 
+Dollars = str
+_decode_Dollars: Decoder = _pattern("^\\d+(\\.\\d+)?$")
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunBudget(Payload):
+    """The RunBudget schema.
+
+    the most a run may cost, in US dollars: a decimal string, such as `"50"`, or a
+    number. The run finishes with reason `budget` at its next report once its `usage`
+    reaches it, publishing the weights trained so far, as it does when its workspace
+    reaches its spend limit
+    """
+
+    usd: Dollars | float
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("usd", "usd", True, _union(_decode_Dollars, _number)),
+    )
+
+
 @dataclass(frozen=True, kw_only=True)
 class RunPlan(Payload):
     """The RunPlan schema.
@@ -3071,18 +3118,24 @@ class RunCurriculumPlan(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class RunUsage(Payload):
-    """The RunUsage schema."""
+    """The RunUsage schema.
 
-    gpu_seconds: float
-    charged_gpu_seconds: float
-    voided_gpu_seconds: float
-    credits: float
+    the cells a run trained, its steps times each step's rows (its episodes' context
+    and query rows) times the table's input columns plus its target, priced at the base
+    model's `train` dollars per million cells. An attempt's cells are charged once it
+    ends, and voided when it failed on the service's side
+    """
+
+    cells: float
+    usd: float
+    charged_cells: float
+    voided_cells: float
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("gpu_seconds", "gpu_seconds", True, _number),
-        Field("charged_gpu_seconds", "charged_gpu_seconds", True, _number),
-        Field("voided_gpu_seconds", "voided_gpu_seconds", True, _number),
-        Field("credits", "credits", True, _number),
+        Field("cells", "cells", True, _number),
+        Field("usd", "usd", True, _number),
+        Field("charged_cells", "charged_cells", True, _number),
+        Field("voided_cells", "voided_cells", True, _number),
     )
 
 
@@ -3090,26 +3143,26 @@ class RunUsage(Payload):
 class FineTuneEstimate(Payload):
     """The FineTuneEstimate schema.
 
-    what a fine-tune is estimated to cost: rate x (compile_seconds + steps x
-    step_seconds), the rate the price book's training rate
+    what a fine-tune is estimated to cost: the cells it trains, `steps` times
+    `rows_per_step` (each step's episodes' context and query rows) times `columns` (the
+    table's input columns plus its target), priced at the base model's `train` dollars
+    per million cells in the price book of version `price_book`
     """
 
-    credits: float
+    cells: float
     usd: float
     steps: int
-    compile_seconds: float
-    step_seconds: float
-    rate: float
-    price_book: PriceBookVersion
+    rows_per_step: int
+    columns: int
+    price_book: int
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("credits", "credits", True, _number),
+        Field("cells", "cells", True, _number),
         Field("usd", "usd", True, _number),
         Field("steps", "steps", True, _integer),
-        Field("compile_seconds", "compile_seconds", True, _number),
-        Field("step_seconds", "step_seconds", True, _number),
-        Field("rate", "rate", True, _number),
-        Field("price_book", "price_book", True, _record(PriceBookVersion)),
+        Field("rows_per_step", "rows_per_step", True, _integer),
+        Field("columns", "columns", True, _integer),
+        Field("price_book", "price_book", True, _integer),
     )
 
 
@@ -3263,7 +3316,7 @@ class Run(Payload):
     progress: RunProgress | None
     method: RunMethod
     evaluation: RunEvaluation
-    budget: dict[str, Any] | None
+    budget: RunBudget | None
     seed: int
     tags: tuple[RunTag, ...]
     plan: RunPlan | RunCurriculumPlan
@@ -3305,7 +3358,7 @@ class Run(Payload):
         Field("progress", "progress", True, _union(_record(RunProgress), _null)),
         Field("method", "method", True, _record(RunMethod)),
         Field("evaluation", "evaluation", True, _record(RunEvaluation)),
-        Field("budget", "budget", True, _union(_mapping(_any), _null)),
+        Field("budget", "budget", True, _union(_record(RunBudget), _null)),
         Field("seed", "seed", True, _integer),
         Field("tags", "tags", True, _items(_decode_RunTag)),
         Field(
@@ -3386,14 +3439,14 @@ class RunReply(Payload):
     """The RunReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Run | RunEstimate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _union(_record(Run), _record(RunEstimate))),
@@ -3416,14 +3469,14 @@ class RunListReply(Payload):
     """The RunListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: RunList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(RunList)),
@@ -3454,7 +3507,7 @@ class RunCreate(Payload):
     phases: tuple[RunPhase, ...] | None = None
     architecture: tuple[RunArchitectureChange, ...] | None = None
     evaluation: RunEvaluationRequest | None = None
-    budget: dict[str, Any] | None = None
+    budget: RunBudget | None = None
     seed: int | None = None
     tags: tuple[RunTag, ...] | None = None
 
@@ -3480,7 +3533,7 @@ class RunCreate(Payload):
             _items(_record(RunArchitectureChange)),
         ),
         Field("evaluation", "evaluation", False, _record(RunEvaluationRequest)),
-        Field("budget", "budget", False, _mapping(_any)),
+        Field("budget", "budget", False, _union(_record(RunBudget), _null)),
         Field("seed", "seed", False, _integer),
         Field("tags", "tags", False, _items(_decode_RunTag)),
     )
@@ -3492,14 +3545,14 @@ class RunCreateRequest(Payload):
     """The RunCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: RunCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(RunCreate)),
@@ -3521,14 +3574,14 @@ class RunCancelRequest(Payload):
     """The RunCancelRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: RunCancel
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(RunCancel)),
@@ -3568,14 +3621,14 @@ class RunLineageReply(Payload):
     """The RunLineageReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: RunLineage
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(RunLineage)),
@@ -3756,14 +3809,14 @@ class SnapshotReply(Payload):
     """The SnapshotReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Snapshot
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Snapshot)),
@@ -3786,14 +3839,14 @@ class SnapshotListReply(Payload):
     """The SnapshotListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SnapshotList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SnapshotList)),
@@ -3824,14 +3877,14 @@ class SnapshotCreateRequest(Payload):
     """The SnapshotCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SnapshotCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SnapshotCreate)),
@@ -3860,14 +3913,14 @@ class SnapshotUpdateRequest(Payload):
     """The SnapshotUpdateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SnapshotUpdate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SnapshotUpdate)),
@@ -4310,14 +4363,14 @@ class SyntheticBatchCreateRequest(Payload):
     """The SyntheticBatchCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SyntheticBatchCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SyntheticBatchCreate)),
@@ -4425,14 +4478,14 @@ class SyntheticBatchCreatedReply(Payload):
     """The SyntheticBatchCreatedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SyntheticBatchCreated
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SyntheticBatchCreated)),
@@ -4444,14 +4497,14 @@ class SyntheticBatchReply(Payload):
     """The SyntheticBatchReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SyntheticBatch
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SyntheticBatch)),
@@ -4584,14 +4637,14 @@ class RevisionReply(Payload):
     """The RevisionReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Revision
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Revision)),
@@ -4614,14 +4667,14 @@ class RevisionListReply(Payload):
     """The RevisionListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: RevisionList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(RevisionList)),
@@ -4687,14 +4740,14 @@ class EnvironmentReply(Payload):
     """The EnvironmentReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Environment
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Environment)),
@@ -4717,14 +4770,14 @@ class EnvironmentListReply(Payload):
     """The EnvironmentListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: EnvironmentList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(EnvironmentList)),
@@ -4755,14 +4808,14 @@ class PromoteRequest(Payload):
     """The PromoteRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: Promote
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(Promote)),
@@ -4868,14 +4921,14 @@ class MetricsReply(Payload):
     """The MetricsReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Metrics
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Metrics)),
@@ -4945,14 +4998,14 @@ class LogsReply(Payload):
     """The LogsReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Logs
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Logs)),
@@ -4998,14 +5051,14 @@ class LogHistogramReply(Payload):
     """The LogHistogramReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: LogHistogram
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(LogHistogram)),
@@ -5030,14 +5083,14 @@ class PredictorDeletedReply(Payload):
     """The PredictorDeletedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: PredictorDeleted
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(PredictorDeleted)),
@@ -5062,14 +5115,14 @@ class LiveContextAppendRequest(Payload):
     """The LiveContextAppendRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: LiveContextAppend
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(LiveContextAppend)),
@@ -5109,14 +5162,14 @@ class LiveContextLabelRequest(Payload):
     """The LiveContextLabelRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: LiveContextLabel
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(LiveContextLabel)),
@@ -5151,14 +5204,14 @@ class ReceiptReply(Payload):
     """The ReceiptReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Receipt
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Receipt)),
@@ -5187,14 +5240,14 @@ class PredictorCreateRequest(Payload):
     """The PredictorCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: PredictorCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(PredictorCreate)),
@@ -5217,14 +5270,14 @@ class SourcePrepareRequest(Payload):
     """The SourcePrepareRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SourcePrepare
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SourcePrepare)),
@@ -5297,14 +5350,14 @@ class SourcePreparedReply(Payload):
     """The SourcePreparedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SourcePrepared
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SourcePrepared)),
@@ -5394,14 +5447,14 @@ class SourceListReply(Payload):
     """The SourceListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SourceList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SourceList)),
@@ -5422,19 +5475,14 @@ class PermissionGrant(Payload):
     description: str
     enforced: bool
     key_grantable: bool
-    roles: tuple[Literal["admin", "editor", "viewer", "scorer"], ...]
+    roles: tuple[Literal["admin", "member"], ...]
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("name", "name", True, _decode_Permission),
         Field("description", "description", True, _text),
         Field("enforced", "enforced", True, _boolean),
         Field("key_grantable", "key_grantable", True, _boolean),
-        Field(
-            "roles",
-            "roles",
-            True,
-            _items(_literal("admin", "editor", "viewer", "scorer")),
-        ),
+        Field("roles", "roles", True, _items(_literal("admin", "member"))),
     )
 
 
@@ -5454,6 +5502,19 @@ class KeyIdentity(Payload):
         Field("project", "project", True, _decode_Name),
         Field("expires_at", "expires_at", True, _union(_number, _null)),
         Field("ephemeral", "ephemeral", False, _boolean),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class OrganizationIdentity(Payload):
+    """An organization, by its id and its name."""
+
+    id: str
+    display_name: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("id", "id", True, _text),
+        Field("display_name", "display_name", True, _text),
     )
 
 
@@ -5496,7 +5557,9 @@ class UploadLimits(Payload):
     resumable upload of up to `upload_bytes` (`csv_bytes` for a CSV, the same), sent in
     chunks of `chunk_bytes` unless the upload names its own. A table holds at most
     `upload_rows` rows (`snapshot_rows` the same); a JSON request body at most
-    `request_bytes`. No quota bounds what a project keeps
+    `request_bytes`, 32 MiB. What a workspace keeps, and the uploads it has open at
+    once, are bounded by its plan (`storage_bytes` and `open_uploads`, `GET
+    /v1/organization/plan`)
     """
 
     snapshot_bytes: int
@@ -5534,6 +5597,7 @@ class AuthStatus(Payload):
     key: KeyIdentity | None = None
     email: str | None = None
     machine: str | None = None
+    organization: OrganizationIdentity | None = None
     workspace: WorkspaceIdentity | None = None
     url: str | None = None
 
@@ -5566,6 +5630,12 @@ class AuthStatus(Payload):
         Field("email", "email", False, _union(_text, _null)),
         Field("machine", "machine", False, _union(_text, _null)),
         Field(
+            "organization",
+            "organization",
+            False,
+            _union(_record(OrganizationIdentity), _null),
+        ),
+        Field(
             "workspace",
             "workspace",
             False,
@@ -5580,14 +5650,14 @@ class AuthStatusReply(Payload):
     """The AuthStatusReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: AuthStatus
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(AuthStatus)),
@@ -5610,14 +5680,14 @@ class LoggedOutReply(Payload):
     """The LoggedOutReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: LoggedOut
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(LoggedOut)),
@@ -5642,14 +5712,14 @@ class OrganizationReply(Payload):
     """The OrganizationReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Organization
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Organization)),
@@ -5661,14 +5731,14 @@ class OrganizationCreateRequest(Payload):
     """The OrganizationCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: Organization
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(Organization)),
@@ -5691,17 +5761,279 @@ class OrganizationListReply(Payload):
     """The OrganizationListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: OrganizationList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(OrganizationList)),
+    )
+
+
+Plan = Literal["starter", "premium", "enterprise"]
+_decode_Plan: Decoder = _literal("starter", "premium", "enterprise")
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlanLimits(Payload):
+    """The PlanLimits schema.
+
+    a plan's counted limits, each a whole number or null for unlimited: `seats`, people
+    in the organization, invitations still open included; `deployed_predictors`,
+    predictors with an environment serving; `context_cells`, the cells a context may
+    hold, its rows times its columns, which it must hold fewer than;
+    `concurrent_requests`, predictions in flight at once; `fine_tuning_runs` and
+    `experiment_runs`, runs queued or running at once; `experiments`, experiments kept;
+    `open_uploads`, uploads open at once; `storage_bytes`, bytes of uploads and
+    training data kept. A request past one is refused with 402 `plan_limit_reached`,
+    its `param` the limit's key, and one past `concurrent_requests` with 429
+    `concurrency_limit_reached`
+    """
+
+    seats: int | None
+    deployed_predictors: int | None
+    context_cells: int | None
+    concurrent_requests: int | None
+    fine_tuning_runs: int | None
+    experiment_runs: int | None
+    experiments: int | None
+    open_uploads: int | None
+    storage_bytes: int | None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("seats", "seats", True, _union(_integer, _null)),
+        Field(
+            "deployed_predictors",
+            "deployed_predictors",
+            True,
+            _union(_integer, _null),
+        ),
+        Field("context_cells", "context_cells", True, _union(_integer, _null)),
+        Field(
+            "concurrent_requests",
+            "concurrent_requests",
+            True,
+            _union(_integer, _null),
+        ),
+        Field("fine_tuning_runs", "fine_tuning_runs", True, _union(_integer, _null)),
+        Field("experiment_runs", "experiment_runs", True, _union(_integer, _null)),
+        Field("experiments", "experiments", True, _union(_integer, _null)),
+        Field("open_uploads", "open_uploads", True, _union(_integer, _null)),
+        Field("storage_bytes", "storage_bytes", True, _union(_integer, _null)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlanFeatures(Payload):
+    """The PlanFeatures schema.
+
+    what a plan includes: `training`, fine-tuning and the training store's uploads and
+    synthetic batches that feed it; `retrieval`; `licensed_models`; `audit_logs`, the
+    organization's audit log; `hipaa`; where its calls queue (`priority`); and its
+    support (`support`). A request for a feature the plan does not include is refused
+    with 402 `plan_required`, its `param` the feature's key
+    """
+
+    training: bool
+    retrieval: bool
+    licensed_models: bool
+    audit_logs: bool
+    hipaa: bool
+    priority: Literal["standard", "prioritized", "dedicated"]
+    support: Literal["community", "private"]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("training", "training", True, _boolean),
+        Field("retrieval", "retrieval", True, _boolean),
+        Field("licensed_models", "licensed_models", True, _boolean),
+        Field("audit_logs", "audit_logs", True, _boolean),
+        Field("hipaa", "hipaa", True, _boolean),
+        Field(
+            "priority",
+            "priority",
+            True,
+            _literal("standard", "prioritized", "dedicated"),
+        ),
+        Field("support", "support", True, _literal("community", "private")),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlanEntitlements(Payload):
+    """The PlanEntitlements schema.
+
+    what a workspace may do, its plan's limits and features with the workspace's own
+    terms applied
+    """
+
+    limits: PlanLimits
+    features: PlanFeatures
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("limits", "limits", True, _record(PlanLimits)),
+        Field("features", "features", True, _record(PlanFeatures)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PlanUsed(Payload):
+    """What the workspace uses now of the limits it counts, by the limits' keys."""
+
+    seats: int
+    deployed_predictors: int
+    concurrent_requests: int
+    storage_bytes: int
+    open_uploads: int
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("seats", "seats", True, _integer),
+        Field("deployed_predictors", "deployed_predictors", True, _integer),
+        Field("concurrent_requests", "concurrent_requests", True, _integer),
+        Field("storage_bytes", "storage_bytes", True, _integer),
+        Field("open_uploads", "open_uploads", True, _integer),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class OrganizationPlan(Payload):
+    """The OrganizationPlan schema.
+
+    the organization's plan and this month's spend, in US dollars, as JSON numbers
+    rounded to 6 decimals: `period` is the calendar month (UTC), `included_usd` the
+    usage it includes, `spent_usd` the usage so far, and `available_usd` what may still
+    be spent before requests are refused with 402 `spend_limit_reached` (null where
+    nothing caps it). `upgrade_url` is the console's billing page
+    """
+
+    plan: Plan
+    plan_name: str
+    period: str
+    included_usd: float
+    spent_usd: float
+    available_usd: float | None
+    entitlements: PlanEntitlements
+    used: PlanUsed
+    upgrade_url: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("plan", "plan", True, _decode_Plan),
+        Field("plan_name", "plan_name", True, _text),
+        Field("period", "period", True, _pattern("^\\d{4}-\\d{2}$")),
+        Field("included_usd", "included_usd", True, _number),
+        Field("spent_usd", "spent_usd", True, _number),
+        Field("available_usd", "available_usd", True, _union(_number, _null)),
+        Field("entitlements", "entitlements", True, _record(PlanEntitlements)),
+        Field("used", "used", True, _record(PlanUsed)),
+        Field("upgrade_url", "upgrade_url", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class OrganizationPlanReply(Payload):
+    """The OrganizationPlanReply schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    request_id: str
+    resource: Resource
+    result: OrganizationPlan
+    project: Name | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", False, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("result", "result", True, _record(OrganizationPlan)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PricePlan(Payload):
+    """The PricePlan schema.
+
+    one plan's terms: its monthly price (null for one priced by contract), the usage
+    each calendar month (UTC) includes, which does not roll over, whether usage past it
+    is billed as it goes (`overage`) and up to how far past it (`overage_cap_usd`, null
+    uncapped), whether the console subscribes an organization to it on its own
+    (`self_serve`), and its limits and features
+    """
+
+    plan: Plan
+    name: str
+    monthly_usd: Dollars | None
+    included_usd: Dollars
+    overage: bool
+    overage_cap_usd: Dollars | None
+    self_serve: bool
+    limits: PlanLimits
+    features: PlanFeatures
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("plan", "plan", True, _decode_Plan),
+        Field("name", "name", True, _text),
+        Field("monthly_usd", "monthly_usd", True, _union(_decode_Dollars, _null)),
+        Field("included_usd", "included_usd", True, _decode_Dollars),
+        Field("overage", "overage", True, _boolean),
+        Field(
+            "overage_cap_usd",
+            "overage_cap_usd",
+            True,
+            _union(_decode_Dollars, _null),
+        ),
+        Field("self_serve", "self_serve", True, _boolean),
+        Field("limits", "limits", True, _record(PlanLimits)),
+        Field("features", "features", True, _record(PlanFeatures)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class PriceModel(Payload):
+    """The PriceModel schema.
+
+    one model's prices, in US dollars per million cells, by its key in the price book,
+    the catalog name less its task: `fresh` context the engine encodes, `cached`
+    context it reads already encoded, `queries` and fine-tuning (`train`). A fine-tune
+    is priced as its base
+    """
+
+    model: str
+    name: str
+    fresh: Dollars
+    cached: Dollars
+    queries: Dollars
+    train: Dollars
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("model", "model", True, _text),
+        Field("name", "name", True, _text),
+        Field("fresh", "fresh", True, _decode_Dollars),
+        Field("cached", "cached", True, _decode_Dollars),
+        Field("queries", "queries", True, _decode_Dollars),
+        Field("train", "train", True, _decode_Dollars),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Pricing(Payload):
+    """The Pricing schema.
+
+    the live price book's public terms, its plans, the models it lists and storage's
+    dollars per gigabyte-month
+    """
+
+    plans: tuple[PricePlan, ...]
+    models: tuple[PriceModel, ...]
+    storage_gb_month: Dollars
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("plans", "plans", True, _items(_record(PricePlan))),
+        Field("models", "models", True, _items(_record(PriceModel))),
+        Field("storage_gb_month", "storage_gb_month", True, _decode_Dollars),
     )
 
 
@@ -5734,14 +6066,14 @@ class SsoReply(Payload):
     """The SsoReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Sso
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Sso)),
@@ -5762,14 +6094,14 @@ class SsoConfigureRequest(Payload):
     """The SsoConfigureRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SsoConfigure
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SsoConfigure)),
@@ -5815,14 +6147,14 @@ class AuditLogReply(Payload):
     """The AuditLogReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: AuditLog
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(AuditLog)),
@@ -5893,6 +6225,7 @@ class DeviceLoginToken(Payload):
     expires_at: float | None
     key: KeyIdentity
     email: str
+    organization: OrganizationIdentity
     workspace: WorkspaceIdentity
     project: Name
     url: str
@@ -5903,6 +6236,7 @@ class DeviceLoginToken(Payload):
         Field("expires_at", "expires_at", True, _union(_number, _null)),
         Field("key", "key", True, _record(KeyIdentity)),
         Field("email", "email", True, _text),
+        Field("organization", "organization", True, _record(OrganizationIdentity)),
         Field("workspace", "workspace", True, _record(WorkspaceIdentity)),
         Field("project", "project", True, _decode_Name),
         Field("url", "url", True, _text),
@@ -5926,8 +6260,12 @@ class LoginErrorReply(Payload):
     )
 
 
-WorkspaceRole = Literal["admin", "editor", "viewer", "scorer"]
-_decode_WorkspaceRole: Decoder = _literal("admin", "editor", "viewer", "scorer")
+WorkspaceRole = Literal["admin", "member"]
+_decode_WorkspaceRole: Decoder = _literal("admin", "member")
+
+
+GrantableRole = Literal["member", "admin"]
+_decode_GrantableRole: Decoder = _literal("member", "admin")
 
 
 JoinRequestId = str
@@ -6098,6 +6436,108 @@ class DiscoveredWorkspace(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class SignupSuggestion(Payload):
+    """The SignupSuggestion schema.
+
+    the organization that claimed the person's email domain; `joins` is `now` with
+    auto-join on and a managed sign-in, else `request`
+    """
+
+    workspace: Name
+    display_name: str
+    domain: str
+    joins: Literal["now", "request"]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("workspace", "workspace", True, _decode_Name),
+        Field("display_name", "display_name", True, _text),
+        Field("domain", "domain", True, _text),
+        Field("joins", "joins", True, _literal("now", "request")),
+    )
+
+
+SignupJobRole = str
+_decode_SignupJobRole: Decoder = _pattern("^[a-z][a-z0-9_]{0,40}$")
+
+
+SignupUseCase = str
+_decode_SignupUseCase: Decoder = _pattern("^[a-z][a-z0-9_]{0,40}$")
+
+
+SignupSource = str
+_decode_SignupSource: Decoder = _pattern("^[a-z][a-z0-9_]{0,40}$")
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupAnswers(Payload):
+    """What the person answered on the signup form."""
+
+    display_name: str | None
+    job_role: SignupJobRole | None
+    company: str | None
+    organization: str | None
+    use_cases: tuple[SignupUseCase, ...]
+    use_case_other: str | None
+    heard_from: SignupSource | None
+    org_choice: Literal["create", "join", "request", "personal", "invited"] | None
+    sign_in_class: Literal["managed", "verified", "personal"]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("display_name", "display_name", True, _union(_text, _null)),
+        Field("job_role", "job_role", True, _union(_decode_SignupJobRole, _null)),
+        Field("company", "company", True, _union(_text, _null)),
+        Field("organization", "organization", True, _union(_text, _null)),
+        Field("use_cases", "use_cases", True, _items(_decode_SignupUseCase)),
+        Field("use_case_other", "use_case_other", True, _union(_text, _null)),
+        Field("heard_from", "heard_from", True, _union(_decode_SignupSource, _null)),
+        Field(
+            "org_choice",
+            "org_choice",
+            True,
+            _union(_literal("create", "join", "request", "personal", "invited"), _null),
+        ),
+        Field(
+            "sign_in_class",
+            "sign_in_class",
+            True,
+            _literal("managed", "verified", "personal"),
+        ),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupChoice(Payload):
+    """The SignupChoice schema."""
+
+    value: str
+    label: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("value", "value", True, _pattern("^[a-z][a-z0-9_]{0,40}$")),
+        Field("label", "label", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupChoices(Payload):
+    """The SignupChoices schema.
+
+    the signup form's fixed choices, each list in the order the form shows it; the
+    plane refuses any other value
+    """
+
+    job_roles: tuple[SignupChoice, ...]
+    use_cases: tuple[SignupChoice, ...]
+    heard_from: tuple[SignupChoice, ...]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("job_roles", "job_roles", True, _items(_record(SignupChoice))),
+        Field("use_cases", "use_cases", True, _items(_record(SignupChoice))),
+        Field("heard_from", "heard_from", True, _items(_record(SignupChoice))),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class Onboarding(Payload):
     """The Onboarding schema.
 
@@ -6105,6 +6545,11 @@ class Onboarding(Payload):
     whether they may create one
     """
 
+    step: Literal["form", "waitlist", "request", "approved", "member", "reauthenticate"]
+    sign_in_class: Literal["managed", "verified", "personal"] | None
+    suggestion: SignupSuggestion | None
+    answers: SignupAnswers | None
+    suggested_name: str | None
     state: Literal["member", "onboarding", "reauthentication_required"]
     profile: OnboardingProfile
     workspaces: tuple[WorkspaceSummary, ...]
@@ -6114,8 +6559,37 @@ class Onboarding(Payload):
     signup: Literal["open", "waitlist", "pending"]
     workspace_name: str | None
     sign_in_url: str
+    choices: SignupChoices | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field(
+            "step",
+            "step",
+            True,
+            _literal(
+                "form",
+                "waitlist",
+                "request",
+                "approved",
+                "member",
+                "reauthenticate",
+            ),
+        ),
+        Field(
+            "sign_in_class",
+            "sign_in_class",
+            True,
+            _union(_literal("managed", "verified", "personal"), _null),
+        ),
+        Field(
+            "suggestion",
+            "suggestion",
+            True,
+            _union(_record(SignupSuggestion), _null),
+        ),
+        Field("answers", "answers", True, _union(_record(SignupAnswers), _null)),
+        Field("suggested_name", "suggested_name", True, _union(_text, _null)),
+        Field("choices", "choices", False, _record(SignupChoices)),
         Field(
             "state",
             "state",
@@ -6130,6 +6604,37 @@ class Onboarding(Payload):
         Field("signup", "signup", True, _literal("open", "waitlist", "pending")),
         Field("workspace_name", "workspace_name", True, _union(_text, _null)),
         Field("sign_in_url", "sign_in_url", True, _text),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupSubmit(Payload):
+    """The SignupSubmit schema.
+
+    the signup form; one of `join`, `organization` or `invitation`, none for a personal
+    email address; `{}` carries out an approved signup
+    """
+
+    display_name: str | None = None
+    job_role: SignupJobRole | None = None
+    company: str | None = None
+    join: Name | None = None
+    organization: WorkspaceName | None = None
+    invitation: str | None = None
+    use_cases: tuple[SignupUseCase, ...] | None = None
+    use_case_other: str | None = None
+    heard_from: SignupSource | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("display_name", "display_name", False, _text),
+        Field("job_role", "job_role", False, _decode_SignupJobRole),
+        Field("company", "company", False, _text),
+        Field("join", "join", False, _decode_Name),
+        Field("organization", "organization", False, _decode_WorkspaceName),
+        Field("invitation", "invitation", False, _text),
+        Field("use_cases", "use_cases", False, _items(_decode_SignupUseCase)),
+        Field("use_case_other", "use_case_other", False, _text),
+        Field("heard_from", "heard_from", False, _decode_SignupSource),
     )
 
 
@@ -6183,13 +6688,17 @@ class WorkspaceRef(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class WorkspaceRename(Payload):
-    """The WorkspaceRename schema."""
+    """The WorkspaceRename schema.
 
-    workspace: Name
+    `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+    left out on `/v1/organization`, which acts on the caller's own
+    """
+
     display_name: WorkspaceName
+    workspace: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("display_name", "display_name", True, _decode_WorkspaceName),
     )
 
@@ -6259,18 +6768,22 @@ class WorkspaceMemberList(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class MemberRoleChange(Payload):
-    """The MemberRoleChange schema."""
+    """The MemberRoleChange schema.
 
-    workspace: Name
+    `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+    left out on `/v1/organization`, which acts on the caller's own
+    """
+
     issuer: str
     subject: str
-    role: WorkspaceRole
+    role: GrantableRole
+    workspace: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("issuer", "issuer", True, _text),
         Field("subject", "subject", True, _text),
-        Field("role", "role", True, _decode_WorkspaceRole),
+        Field("role", "role", True, _decode_GrantableRole),
     )
 
 
@@ -6302,14 +6815,18 @@ class MemberRoleChanged(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class MemberRemove(Payload):
-    """The MemberRemove schema."""
+    """The MemberRemove schema.
 
-    workspace: Name
+    `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+    left out on `/v1/organization`, which acts on the caller's own
+    """
+
     issuer: str
     subject: str
+    workspace: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("issuer", "issuer", True, _text),
         Field("subject", "subject", True, _text),
     )
@@ -6388,17 +6905,17 @@ class InvitationList(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class InvitationCreate(Payload):
-    """`role` is `viewer` and `expires_in` a week unless given."""
+    """`role` is `member` and `expires_in` a week unless given."""
 
-    workspace: Name
     email: str
-    role: WorkspaceRole | None = None
+    workspace: Name | None = None
+    role: GrantableRole | None = None
     expires_in: float | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("email", "email", True, _text),
-        Field("role", "role", False, _decode_WorkspaceRole),
+        Field("role", "role", False, _decode_GrantableRole),
         Field("expires_in", "expires_in", False, _number),
     )
 
@@ -6428,13 +6945,17 @@ class InvitationCreated(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class InvitationRevoke(Payload):
-    """The InvitationRevoke schema."""
+    """The InvitationRevoke schema.
 
-    workspace: Name
+    `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+    left out on `/v1/organization`, which acts on the caller's own
+    """
+
     id: InvitationId
+    workspace: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("id", "id", True, _decode_InvitationId),
     )
 
@@ -6526,28 +7047,32 @@ class JoinRequestList(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class JoinRequestApprove(Payload):
-    """`role` is `viewer` unless given."""
+    """`role` is `member` unless given."""
 
-    workspace: Name
     id: JoinRequestId
-    role: WorkspaceRole | None = None
+    workspace: Name | None = None
+    role: GrantableRole | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("id", "id", True, _decode_JoinRequestId),
-        Field("role", "role", False, _decode_WorkspaceRole),
+        Field("role", "role", False, _decode_GrantableRole),
     )
 
 
 @dataclass(frozen=True, kw_only=True)
 class JoinRequestDeny(Payload):
-    """The JoinRequestDeny schema."""
+    """The JoinRequestDeny schema.
 
-    workspace: Name
+    `workspace` is required on the deprecated `/v1/workspaces/{workspace}` routes, and
+    left out on `/v1/organization`, which acts on the caller's own
+    """
+
     id: JoinRequestId
+    workspace: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("id", "id", True, _decode_JoinRequestId),
     )
 
@@ -6600,18 +7125,24 @@ class JoinRequestDenied(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class JoinDomain(Payload):
-    """An email domain whose people may ask to join the workspace."""
+    """The JoinDomain schema.
+
+    an email domain the organization claimed; with `auto_join`, a managed sign-in at it
+    joins at once, else it asks an owner
+    """
 
     workspace: Name
     domain: str
     enabled_by: str
     enabled_at: float
+    auto_join: bool
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("domain", "domain", True, _text),
         Field("enabled_by", "enabled_by", True, _text),
         Field("enabled_at", "enabled_at", True, _number),
+        Field("auto_join", "auto_join", True, _boolean),
     )
 
 
@@ -6634,16 +7165,22 @@ class JoinDomainList(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class JoinDomainConfigure(Payload):
-    """Enabling takes only the domain of the admin's own verified email."""
+    """The JoinDomainConfigure schema.
 
-    workspace: Name
+    enabling takes only the domain of the admin's own verified email; `auto_join` is on
+    by default for a new claim and kept for an existing one
+    """
+
     domain: str
     enabled: bool
+    workspace: Name | None = None
+    auto_join: bool | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("workspace", "workspace", True, _decode_Name),
+        Field("workspace", "workspace", False, _decode_Name),
         Field("domain", "domain", True, _text),
         Field("enabled", "enabled", True, _boolean),
+        Field("auto_join", "auto_join", False, _boolean),
     )
 
 
@@ -6654,11 +7191,13 @@ class JoinDomainConfigured(Payload):
     workspace: Name
     domain: str
     enabled: bool
+    auto_join: bool
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("workspace", "workspace", True, _decode_Name),
         Field("domain", "domain", True, _text),
         Field("enabled", "enabled", True, _boolean),
+        Field("auto_join", "auto_join", True, _boolean),
     )
 
 
@@ -6860,14 +7399,14 @@ class DeviceLoginApproveRequest(Payload):
     """The DeviceLoginApproveRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: DeviceLoginApprove
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(DeviceLoginApprove)),
@@ -6879,14 +7418,14 @@ class DeviceLoginCodeRequest(Payload):
     """The DeviceLoginCodeRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: DeviceLoginCode
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(DeviceLoginCode)),
@@ -6898,14 +7437,14 @@ class InvitationCreateRequest(Payload):
     """The InvitationCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: InvitationCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(InvitationCreate)),
@@ -6917,14 +7456,14 @@ class InvitationRevokeRequest(Payload):
     """The InvitationRevokeRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: InvitationRevoke
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(InvitationRevoke)),
@@ -6936,14 +7475,14 @@ class InvitationTokenRequest(Payload):
     """The InvitationTokenRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: InvitationToken
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(InvitationToken)),
@@ -6955,14 +7494,14 @@ class JoinDomainConfigureRequest(Payload):
     """The JoinDomainConfigureRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: JoinDomainConfigure
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(JoinDomainConfigure)),
@@ -6974,14 +7513,14 @@ class JoinRequestApproveRequest(Payload):
     """The JoinRequestApproveRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: JoinRequestApprove
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(JoinRequestApprove)),
@@ -6993,14 +7532,14 @@ class JoinRequestDenyRequest(Payload):
     """The JoinRequestDenyRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: JoinRequestDeny
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(JoinRequestDeny)),
@@ -7012,14 +7551,14 @@ class JoinRequestRefRequest(Payload):
     """The JoinRequestRefRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: JoinRequestRef
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(JoinRequestRef)),
@@ -7031,14 +7570,14 @@ class MemberRemoveRequest(Payload):
     """The MemberRemoveRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: MemberRemove
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(MemberRemove)),
@@ -7050,14 +7589,14 @@ class MemberRoleChangeRequest(Payload):
     """The MemberRoleChangeRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: MemberRoleChange
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(MemberRoleChange)),
@@ -7069,17 +7608,36 @@ class WaitlistJoinRequest(Payload):
     """The WaitlistJoinRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: WaitlistJoin
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(WaitlistJoin)),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SignupSubmitRequest(Payload):
+    """The SignupSubmitRequest schema."""
+
+    api_version: Literal["gf/v1"] = "gf/v1"
+    request_id: str
+    resource: Resource
+    payload: SignupSubmit
+    project: Name | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("api_version", "api_version", True, _literal("gf/v1")),
+        Field("project", "project", False, _decode_Name),
+        Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
+        Field("resource", "resource", True, _record(Resource)),
+        Field("payload", "payload", True, _record(SignupSubmit)),
     )
 
 
@@ -7088,14 +7646,14 @@ class WaitlistRefRequest(Payload):
     """The WaitlistRefRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: WaitlistRef
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(WaitlistRef)),
@@ -7107,14 +7665,14 @@ class WorkspaceCreateRequest(Payload):
     """The WorkspaceCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: WorkspaceCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(WorkspaceCreate)),
@@ -7126,14 +7684,14 @@ class WorkspaceRefRequest(Payload):
     """The WorkspaceRefRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: WorkspaceRef
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(WorkspaceRef)),
@@ -7145,14 +7703,14 @@ class WorkspaceRenameRequest(Payload):
     """The WorkspaceRenameRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: WorkspaceRename
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(WorkspaceRename)),
@@ -7164,14 +7722,14 @@ class DeviceLoginApprovedReply(Payload):
     """The DeviceLoginApprovedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: DeviceLoginApproved
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(DeviceLoginApproved)),
@@ -7183,14 +7741,14 @@ class DeviceLoginDeniedReply(Payload):
     """The DeviceLoginDeniedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: DeviceLoginDenied
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(DeviceLoginDenied)),
@@ -7202,14 +7760,14 @@ class DeviceLoginPreviewReply(Payload):
     """The DeviceLoginPreviewReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: DeviceLoginPreview
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(DeviceLoginPreview)),
@@ -7221,14 +7779,14 @@ class InvitationAcceptedReply(Payload):
     """The InvitationAcceptedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: InvitationAccepted
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(InvitationAccepted)),
@@ -7240,14 +7798,14 @@ class InvitationCreatedReply(Payload):
     """The InvitationCreatedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: InvitationCreated
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(InvitationCreated)),
@@ -7259,14 +7817,14 @@ class InvitationListReply(Payload):
     """The InvitationListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: InvitationList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(InvitationList)),
@@ -7278,14 +7836,14 @@ class InvitationPreviewReply(Payload):
     """The InvitationPreviewReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: InvitationPreview
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(InvitationPreview)),
@@ -7297,14 +7855,14 @@ class InvitationViewReply(Payload):
     """The InvitationViewReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: InvitationView
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(InvitationView)),
@@ -7316,14 +7874,14 @@ class JoinDomainConfiguredReply(Payload):
     """The JoinDomainConfiguredReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: JoinDomainConfigured
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(JoinDomainConfigured)),
@@ -7335,14 +7893,14 @@ class JoinDomainListReply(Payload):
     """The JoinDomainListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: JoinDomainList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(JoinDomainList)),
@@ -7354,14 +7912,14 @@ class JoinRequestApprovedReply(Payload):
     """The JoinRequestApprovedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: JoinRequestApproved
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(JoinRequestApproved)),
@@ -7373,14 +7931,14 @@ class JoinRequestDeniedReply(Payload):
     """The JoinRequestDeniedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: JoinRequestDenied
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(JoinRequestDenied)),
@@ -7392,14 +7950,14 @@ class JoinRequestListReply(Payload):
     """The JoinRequestListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: JoinRequestList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(JoinRequestList)),
@@ -7411,14 +7969,14 @@ class JoinRequestViewReply(Payload):
     """The JoinRequestViewReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: JoinRequestView
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(JoinRequestView)),
@@ -7430,14 +7988,14 @@ class MemberRemovedReply(Payload):
     """The MemberRemovedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: MemberRemoved
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(MemberRemoved)),
@@ -7449,14 +8007,14 @@ class MemberRoleChangedReply(Payload):
     """The MemberRoleChangedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: MemberRoleChanged
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(MemberRoleChanged)),
@@ -7468,14 +8026,14 @@ class OnboardingReply(Payload):
     """The OnboardingReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Onboarding
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Onboarding)),
@@ -7487,14 +8045,14 @@ class WaitlistEntryViewReply(Payload):
     """The WaitlistEntryViewReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WaitlistEntryView
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WaitlistEntryView)),
@@ -7506,14 +8064,14 @@ class WaitlistStatusReply(Payload):
     """The WaitlistStatusReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WaitlistStatus
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WaitlistStatus)),
@@ -7525,14 +8083,14 @@ class WorkspaceCreatedReply(Payload):
     """The WorkspaceCreatedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WorkspaceCreated
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WorkspaceCreated)),
@@ -7544,14 +8102,14 @@ class WorkspaceDetailsReply(Payload):
     """The WorkspaceDetailsReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WorkspaceDetails
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WorkspaceDetails)),
@@ -7563,14 +8121,14 @@ class WorkspaceJoinReply(Payload):
     """The WorkspaceJoinReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WorkspaceJoin
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WorkspaceJoin)),
@@ -7582,14 +8140,14 @@ class WorkspaceListReply(Payload):
     """The WorkspaceListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WorkspaceList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WorkspaceList)),
@@ -7601,14 +8159,14 @@ class WorkspaceMemberListReply(Payload):
     """The WorkspaceMemberListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WorkspaceMemberList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WorkspaceMemberList)),
@@ -7620,14 +8178,14 @@ class WorkspaceSummaryReply(Payload):
     """The WorkspaceSummaryReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: WorkspaceSummary
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(WorkspaceSummary)),
@@ -7666,67 +8224,42 @@ class Deleted(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
-class LargeContext(Payload):
-    """The LargeContext schema.
-
-    the large-context line: GPU seconds past `large_context_cells` in the price book,
-    and their cost
-    """
-
-    gpu_seconds: float
-    credits: float
-    usd: float
-
-    FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("gpu_seconds", "gpu_seconds", True, _number),
-        Field("credits", "credits", True, _number),
-        Field("usd", "usd", True, _number),
-    )
-
-
-@dataclass(frozen=True, kw_only=True)
 class Estimate(Payload):
     """The Estimate schema.
 
-    what a call or a run would cost from the project's price book: model calls, scored
-    rows, credits (1 credit is $0.001) and dollars. Where the call price meters the
-    workspace, also a call's context and query charges with what they were computed
-    from, as its answer's `usage` will show them; elsewhere, past the large-context
-    line, `large_context`. `calls` is the model calls the queries of each call decode
-    in, as the engine's worker splits them by its shape buckets (the engine's
-    `gf_engine.hosting.estimate_calls`); no model bounds the queries of a call, and an
-    answered call's `timing.calls` says what it took
+    what a call, or an experiment run's calls, would cost from the project's price
+    book, as an answer's `usage` shows it: model calls, query rows, cells by part and
+    dollars, and for one call (`POST /v1/estimate`) its precision, each model's
+    members, each part's dollars, the price book's version and `warnings`. `calls` is
+    the model calls the queries of each call decode in, as the engine's worker splits
+    them by its shape buckets (the engine's `gf_engine.hosting.estimate_calls`); no
+    model bounds the queries of a call, and an answered call's `timing.calls` says what
+    it took
     """
 
     calls: int
     rows: int
-    credits: float
+    cells: Cells
     usd: float
-    large_context: LargeContext | None = None
-    context_credits: float | None = None
-    query_credits: float | None = None
-    contexts: tuple[PricedContexts, ...] | None = None
-    width: int | None = None
-    queries: int | None = None
     precision: Precision | None = None
     models: tuple[PricedModel, ...] | None = None
-    price_book: PriceBookVersion | None = None
+    fresh_usd: float | None = None
+    cached_usd: float | None = None
+    query_usd: float | None = None
+    price_book: int | None = None
     warnings: tuple[str, ...] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("calls", "calls", True, _integer),
         Field("rows", "rows", True, _integer),
-        Field("credits", "credits", True, _number),
-        Field("usd", "usd", True, _number),
-        Field("large_context", "large_context", False, _record(LargeContext)),
-        Field("context_credits", "context_credits", False, _number),
-        Field("query_credits", "query_credits", False, _number),
-        Field("contexts", "contexts", False, _items(_record(PricedContexts))),
-        Field("width", "width", False, _integer),
-        Field("queries", "queries", False, _integer),
         Field("precision", "precision", False, _decode_Precision),
+        Field("cells", "cells", True, _record(Cells)),
         Field("models", "models", False, _items(_record(PricedModel))),
-        Field("price_book", "price_book", False, _record(PriceBookVersion)),
+        Field("usd", "usd", True, _number),
+        Field("fresh_usd", "fresh_usd", False, _number),
+        Field("cached_usd", "cached_usd", False, _number),
+        Field("query_usd", "query_usd", False, _number),
+        Field("price_book", "price_book", False, _integer),
         Field("warnings", "warnings", False, _items(_text)),
     )
 
@@ -8142,7 +8675,11 @@ class ExperimentUpdate(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class Entry(Payload):
-    """The Entry schema."""
+    """The Entry schema.
+
+    one model's place in a run: its score on the held-out rows, the rows it scored, and
+    the cells and dollars its calls were billed, as their `usage` sums them
+    """
 
     model: ModelField
     short: str | None
@@ -8152,12 +8689,14 @@ class Entry(Payload):
     metrics: dict[str, float]
     seconds: float
     rows: int
-    credits: float
+    cells: Cells
     usd: float
     error: str | None
+    backend: Literal["XLA", "GFIR"] | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
+        Field("backend", "backend", False, _literal("XLA", "GFIR")),
         Field("short", "short", True, _union(_text, _null)),
         Field(
             "state",
@@ -8170,7 +8709,7 @@ class Entry(Payload):
         Field("metrics", "metrics", True, _mapping(_number)),
         Field("seconds", "seconds", True, _number),
         Field("rows", "rows", True, _integer),
-        Field("credits", "credits", True, _number),
+        Field("cells", "cells", True, _record(Cells)),
         Field("usd", "usd", True, _number),
         Field("error", "error", True, _union(_text, _null)),
     )
@@ -8242,14 +8781,14 @@ class BatchCreateRequest(Payload):
     """The BatchCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: BatchCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(BatchCreate)),
@@ -8324,14 +8863,18 @@ class BatchProgress(Payload):
 
 @dataclass(frozen=True, kw_only=True)
 class BatchCost(Payload):
-    """What the batch's answered chunks were metered."""
+    """The BatchCost schema.
 
-    credits: float
+    what the batch's answered chunks were billed, each as a call: the dollars and cells
+    their `usage` sums
+    """
+
     usd: float
+    cells: Cells
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
-        Field("credits", "credits", True, _number),
         Field("usd", "usd", True, _number),
+        Field("cells", "cells", True, _record(Cells)),
     )
 
 
@@ -8438,14 +8981,14 @@ class BatchReply(Payload):
     """The BatchReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Batch
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Batch)),
@@ -8468,14 +9011,14 @@ class BatchListReply(Payload):
     """The BatchListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: BatchList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(BatchList)),
@@ -8487,7 +9030,8 @@ class ExperimentRun(Payload):
     """The ExperimentRun schema.
 
     a run: its models scored on the held-out rows, best first; it pins the context
-    digest, setup digest and model digests, and is `stale` once the setup moved
+    digest, setup digest and model digests, and is `stale` once the setup moved.
+    `rows`, `cells` and `usd` sum its entries'
     """
 
     experiment: Name
@@ -8503,7 +9047,7 @@ class ExperimentRun(Payload):
     repeats: int
     leaderboard: tuple[Entry, ...]
     rows: int
-    credits: float
+    cells: Cells
     usd: float
     created: str
     started: str | None
@@ -8531,7 +9075,7 @@ class ExperimentRun(Payload):
         Field("repeats", "repeats", True, _integer),
         Field("leaderboard", "leaderboard", True, _items(_record(Entry))),
         Field("rows", "rows", True, _integer),
-        Field("credits", "credits", True, _number),
+        Field("cells", "cells", True, _record(Cells)),
         Field("usd", "usd", True, _number),
         Field("created", "created", True, _text),
         Field("started", "started", True, _union(_text, _null)),
@@ -8829,11 +9373,7 @@ _decode_FallbackCode: Decoder = _literal(
 
 @dataclass(frozen=True, kw_only=True)
 class TelemetryBackend(Payload):
-    """The TelemetryBackend schema.
-
-    one stage's calls by the backend that ran them: gfir, xla, or mixed where some ran
-    on each, and why a gfir model's ran on XLA
-    """
+    """Backend call counts for one stage of an inference request or experiment lane."""
 
     backend: Literal["gfir", "xla", "mixed"]
     gfir_calls: int
@@ -9087,6 +9627,19 @@ class RowBack(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RequestServed(Payload):
+    """The upstream that answered a request.
+
+    The standalone TabICLv2 replica reports modal-tabicl. XLA pools report modal or
+    gfc, with -lanes for experiment lanes.
+    """
+
+    upstream: str
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (Field("upstream", "upstream", True, _text),)
+
+
+@dataclass(frozen=True, kw_only=True)
 class RequestTelemetry(Payload):
     """The RequestTelemetry schema."""
 
@@ -9117,6 +9670,7 @@ class RequestTelemetry(Payload):
     rows_back: tuple[RowBack, ...] | None
     message: str | None = None
     progress: PredictionProgress | None = None
+    served: RequestServed | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("request_id", "request_id", True, _text),
@@ -9151,6 +9705,7 @@ class RequestTelemetry(Payload):
             _union(_record(PredictionProgress), _null),
         ),
         Field("rows_back", "rows_back", True, _union(_items(_record(RowBack)), _null)),
+        Field("served", "served", False, _union(_record(RequestServed), _null)),
     )
 
 
@@ -9361,11 +9916,15 @@ class FineTuneEstimateQuery(Payload):
     model: ModelField
     steps: int
     task: Task | None = None
+    rows_per_step: int | None = None
+    columns: int | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("model", "model", True, _decode_ModelField),
         Field("task", "task", False, _decode_Task),
         Field("steps", "steps", True, _integer),
+        Field("rows_per_step", "rows_per_step", False, _integer),
+        Field("columns", "columns", False, _integer),
     )
 
 
@@ -9453,14 +10012,14 @@ class ContextReply(Payload):
     """The ContextReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Context
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Context)),
@@ -9472,14 +10031,14 @@ class ContextListReply(Payload):
     """The ContextListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ContextList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(ContextList)),
@@ -9491,14 +10050,14 @@ class ContextVersionsReply(Payload):
     """The ContextVersionsReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ContextVersions
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(ContextVersions)),
@@ -9510,14 +10069,14 @@ class RowsReply(Payload):
     """The RowsReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Rows
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Rows)),
@@ -9529,14 +10088,14 @@ class ReceivedReply(Payload):
     """The ReceivedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Received
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Received)),
@@ -9566,14 +10125,14 @@ class SnapshotReceivedReply(Payload):
     """The SnapshotReceivedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SnapshotReceived
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SnapshotReceived)),
@@ -9585,14 +10144,14 @@ class DeletedReply(Payload):
     """The DeletedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Deleted
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Deleted)),
@@ -9604,14 +10163,14 @@ class CodeReply(Payload):
     """The CodeReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Code
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Code)),
@@ -9623,14 +10182,14 @@ class ExperimentReply(Payload):
     """The ExperimentReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Experiment
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Experiment)),
@@ -9642,14 +10201,14 @@ class ExperimentCreatedReply(Payload):
     """The ExperimentCreatedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ExperimentCreated
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _decode_ExperimentCreated),
@@ -9661,14 +10220,14 @@ class ExperimentListReply(Payload):
     """The ExperimentListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ExperimentList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(ExperimentList)),
@@ -9680,14 +10239,14 @@ class ExperimentRunReply(Payload):
     """The ExperimentRunReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ExperimentRun
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(ExperimentRun)),
@@ -9699,14 +10258,14 @@ class ExperimentRunCreatedReply(Payload):
     """The ExperimentRunCreatedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ExperimentRunCreated
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _decode_ExperimentRunCreated),
@@ -9718,14 +10277,14 @@ class ExperimentRunListReply(Payload):
     """The ExperimentRunListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: ExperimentRunList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(ExperimentRunList)),
@@ -9737,14 +10296,14 @@ class SliceListReply(Payload):
     """The SliceListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SliceList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SliceList)),
@@ -9756,14 +10315,14 @@ class RunTelemetryReply(Payload):
     """The RunTelemetryReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: RunTelemetry
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(RunTelemetry)),
@@ -9775,14 +10334,14 @@ class RequestsTodayReply(Payload):
     """The RequestsTodayReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: RequestsToday
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(RequestsToday)),
@@ -9794,14 +10353,14 @@ class RequestTelemetryReply(Payload):
     """The RequestTelemetryReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: RequestTelemetry
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(RequestTelemetry)),
@@ -9813,14 +10372,14 @@ class HeldRowsReply(Payload):
     """The HeldRowsReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: HeldRows
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(HeldRows)),
@@ -9832,14 +10391,14 @@ class DeployReply(Payload):
     """The DeployReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Deploy
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Deploy)),
@@ -9851,14 +10410,14 @@ class PredictorInfoReply(Payload):
     """The PredictorInfoReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: PredictorInfo
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(PredictorInfo)),
@@ -9870,14 +10429,14 @@ class PredictorInfoListReply(Payload):
     """The PredictorInfoListReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: PredictorInfoList
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(PredictorInfoList)),
@@ -9889,14 +10448,14 @@ class EstimateReply(Payload):
     """The EstimateReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Estimate | FineTuneEstimate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field(
@@ -9913,14 +10472,14 @@ class SourceReply(Payload):
     """The SourceReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: Source
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(Source)),
@@ -9932,14 +10491,14 @@ class SourceTablesReply(Payload):
     """The SourceTablesReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: SourceTables
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(SourceTables)),
@@ -9951,14 +10510,14 @@ class KeyDeletedReply(Payload):
     """The KeyDeletedReply schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     result: KeyDeleted
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("result", "result", True, _record(KeyDeleted)),
@@ -9970,14 +10529,14 @@ class ContextCreateRequest(Payload):
     """The ContextCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: ContextCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(ContextCreate)),
@@ -9989,14 +10548,14 @@ class ContextUploadRequest(Payload):
     """The ContextUploadRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: ContextUpload
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(ContextUpload)),
@@ -10008,14 +10567,14 @@ class ExperimentCreateRequest(Payload):
     """The ExperimentCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: ExperimentCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(ExperimentCreate)),
@@ -10027,14 +10586,14 @@ class ExperimentUpdateRequest(Payload):
     """The ExperimentUpdateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: ExperimentUpdate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(ExperimentUpdate)),
@@ -10046,14 +10605,14 @@ class ExperimentRunCreateRequest(Payload):
     """The ExperimentRunCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: ExperimentRunCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(ExperimentRunCreate)),
@@ -10065,14 +10624,14 @@ class PredictorUpdateRequest(Payload):
     """The PredictorUpdateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: PredictorUpdate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(PredictorUpdate)),
@@ -10084,14 +10643,14 @@ class PredictorDeployRequest(Payload):
     """The PredictorDeployRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: PredictorDeploy
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(PredictorDeploy)),
@@ -10103,14 +10662,14 @@ class EstimateQueryRequest(Payload):
     """The EstimateQueryRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: EstimateQuery | FineTuneEstimateQuery
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field(
@@ -10127,14 +10686,14 @@ class SourceCreateRequest(Payload):
     """The SourceCreateRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SourceCreate
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SourceCreate)),
@@ -10146,14 +10705,14 @@ class SourcePreviewRequest(Payload):
     """The SourcePreviewRequest schema."""
 
     api_version: Literal["gf/v1"] = "gf/v1"
-    project: Name
     request_id: str
     resource: Resource
     payload: SourcePreview
+    project: Name | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("api_version", "api_version", True, _literal("gf/v1")),
-        Field("project", "project", True, _decode_Name),
+        Field("project", "project", False, _decode_Name),
         Field("request_id", "request_id", True, _pattern("^[\\x20-\\x7e]+$")),
         Field("resource", "resource", True, _record(Resource)),
         Field("payload", "payload", True, _record(SourcePreview)),
@@ -10162,10 +10721,26 @@ class SourcePreviewRequest(Payload):
 
 ROUTES: tuple[Route, ...] = (
     Route(
+        "org.predictors.predict",
+        "POST",
+        "/v1/predictors/{name}/predict",
+        QueriesRequest,
+        ResultReply,
+        "application/json",
+    ),
+    Route(
         "predictors.predict",
         "POST",
         "/v1/projects/{project}/predictors/{name}/predict",
         QueriesRequest,
+        ResultReply,
+        "application/json",
+    ),
+    Route(
+        "org.predict",
+        "POST",
+        "/v1/predict",
+        ManifestRequest,
         ResultReply,
         "application/json",
     ),
@@ -10178,11 +10753,27 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.predictions.get",
+        "GET",
+        "/v1/predictions/{id}",
+        None,
+        ResultReply,
+        None,
+    ),
+    Route(
         "predictions.get",
         "GET",
         "/v1/projects/{project}/predictions/{id}",
         None,
         ResultReply,
+        None,
+    ),
+    Route(
+        "org.environments.list",
+        "GET",
+        "/v1/predictors/{name}/environments",
+        None,
+        EnvironmentListReply,
         None,
     ),
     Route(
@@ -10194,6 +10785,14 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.environments.get",
+        "GET",
+        "/v1/predictors/{name}/environments/{environment}",
+        None,
+        EnvironmentReply,
+        None,
+    ),
+    Route(
         "environments.get",
         "GET",
         "/v1/projects/{project}/predictors/{name}/environments/{environment}",
@@ -10202,9 +10801,25 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.environments.promote",
+        "POST",
+        "/v1/predictors/{name}/environments/{environment}/promote",
+        PromoteRequest,
+        EnvironmentReply,
+        "application/json",
+    ),
+    Route(
         "environments.promote",
         "POST",
         "/v1/projects/{project}/predictors/{name}/environments/{environment}/promote",
+        PromoteRequest,
+        EnvironmentReply,
+        "application/json",
+    ),
+    Route(
+        "org.environments.rollback",
+        "POST",
+        "/v1/predictors/{name}/environments/{environment}/rollback",
         PromoteRequest,
         EnvironmentReply,
         "application/json",
@@ -10218,11 +10833,27 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.environments.metrics",
+        "GET",
+        "/v1/predictors/{name}/environments/{environment}/metrics",
+        None,
+        MetricsReply,
+        None,
+    ),
+    Route(
         "environments.metrics",
         "GET",
         "/v1/projects/{project}/predictors/{name}/environments/{environment}/metrics",
         None,
         MetricsReply,
+        None,
+    ),
+    Route(
+        "org.environments.logs",
+        "GET",
+        "/v1/predictors/{name}/environments/{environment}/logs",
+        None,
+        LogsReply,
         None,
     ),
     Route(
@@ -10234,11 +10865,27 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.environments.logs.histogram",
+        "GET",
+        "/v1/predictors/{name}/environments/{environment}/logs/histogram",
+        None,
+        LogHistogramReply,
+        None,
+    ),
+    Route(
         "environments.logs.histogram",
         "GET",
         "/v1/projects/{project}/predictors/{name}/environments/{environment}/logs/histogram",
         None,
         LogHistogramReply,
+        None,
+    ),
+    Route(
+        "org.environments.requests",
+        "GET",
+        "/v1/predictors/{name}/environments/{environment}/requests",
+        None,
+        RequestsTodayReply,
         None,
     ),
     Route(
@@ -10250,6 +10897,14 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.environments.request",
+        "GET",
+        "/v1/predictors/{name}/environments/{environment}/requests/{request_id}",
+        None,
+        RequestTelemetryReply,
+        None,
+    ),
+    Route(
         "environments.request",
         "GET",
         "/v1/projects/{project}/predictors/{name}/environments/{environment}/requests/{request_id}",
@@ -10258,11 +10913,28 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.predictors.delete",
+        "POST",
+        "/v1/predictors/{name}/delete",
+        EmptyRequest,
+        PredictorDeletedReply,
+        "application/json",
+    ),
+    Route(
         "predictors.delete",
         "POST",
         "/v1/projects/{project}/predictors/{name}/delete",
         EmptyRequest,
         PredictorDeletedReply,
+        "application/json",
+    ),
+    Route("org.contexts.list", "GET", "/v1/contexts", None, ContextListReply, None),
+    Route(
+        "org.contexts.create",
+        "POST",
+        "/v1/contexts",
+        ContextCreateRequest,
+        ContextReply,
         "application/json",
     ),
     Route(
@@ -10281,6 +10953,7 @@ ROUTES: tuple[Route, ...] = (
         ContextReply,
         "application/json",
     ),
+    Route("org.contexts.get", "GET", "/v1/contexts/{name}", None, ContextReply, None),
     Route(
         "contexts.get",
         "GET",
@@ -10288,6 +10961,22 @@ ROUTES: tuple[Route, ...] = (
         None,
         ContextReply,
         None,
+    ),
+    Route(
+        "org.contexts.versions",
+        "GET",
+        "/v1/contexts/{name}/versions",
+        None,
+        ContextVersionsReply,
+        None,
+    ),
+    Route(
+        "org.contexts.upload",
+        "POST",
+        "/v1/contexts/{name}/versions",
+        ContextUploadRequest,
+        ContextReply,
+        "application/json",
     ),
     Route(
         "contexts.versions",
@@ -10306,12 +10995,28 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.contexts.bytes",
+        "POST",
+        "/v1/contexts/{name}/versions/{version}/bytes",
+        None,
+        ReceivedReply,
+        "application/octet-stream",
+    ),
+    Route(
         "contexts.bytes",
         "POST",
         "/v1/projects/{project}/contexts/{name}/versions/{version}/bytes",
         None,
         ReceivedReply,
         "application/octet-stream",
+    ),
+    Route(
+        "org.contexts.refresh",
+        "POST",
+        "/v1/contexts/{name}/refresh",
+        EmptyRequest,
+        ContextReply,
+        "application/json",
     ),
     Route(
         "contexts.refresh",
@@ -10322,10 +11027,26 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.contexts.append",
+        "POST",
+        "/v1/contexts/{name}/append",
+        LiveContextAppendRequest,
+        ReceiptReply,
+        "application/json",
+    ),
+    Route(
         "contexts.append",
         "POST",
         "/v1/projects/{project}/contexts/{name}/append",
         LiveContextAppendRequest,
+        ReceiptReply,
+        "application/json",
+    ),
+    Route(
+        "org.contexts.label",
+        "POST",
+        "/v1/contexts/{name}/label",
+        LiveContextLabelRequest,
         ReceiptReply,
         "application/json",
     ),
@@ -10338,12 +11059,28 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.contexts.rows",
+        "GET",
+        "/v1/contexts/{name}/rows",
+        None,
+        RowsReply,
+        None,
+    ),
+    Route(
         "contexts.rows",
         "GET",
         "/v1/projects/{project}/contexts/{name}/rows",
         None,
         RowsReply,
         None,
+    ),
+    Route(
+        "org.contexts.delete",
+        "POST",
+        "/v1/contexts/{name}/delete",
+        EmptyRequest,
+        DeletedReply,
+        "application/json",
     ),
     Route(
         "contexts.delete",
@@ -10354,12 +11091,36 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.contexts.code",
+        "GET",
+        "/v1/contexts/{name}/code",
+        None,
+        CodeReply,
+        None,
+    ),
+    Route(
         "contexts.code",
         "GET",
         "/v1/projects/{project}/contexts/{name}/code",
         None,
         CodeReply,
         None,
+    ),
+    Route(
+        "org.experiments.list",
+        "GET",
+        "/v1/experiments",
+        None,
+        ExperimentListReply,
+        None,
+    ),
+    Route(
+        "org.experiments.create",
+        "POST",
+        "/v1/experiments",
+        ExperimentCreateRequest,
+        ExperimentCreatedReply,
+        "application/json",
     ),
     Route(
         "experiments.list",
@@ -10378,6 +11139,14 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.experiments.get",
+        "GET",
+        "/v1/experiments/{name}",
+        None,
+        ExperimentReply,
+        None,
+    ),
+    Route(
         "experiments.get",
         "GET",
         "/v1/projects/{project}/experiments/{name}",
@@ -10386,11 +11155,35 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.experiments.update",
+        "POST",
+        "/v1/experiments/{name}/update",
+        ExperimentUpdateRequest,
+        ExperimentReply,
+        "application/json",
+    ),
+    Route(
         "experiments.update",
         "POST",
         "/v1/projects/{project}/experiments/{name}/update",
         ExperimentUpdateRequest,
         ExperimentReply,
+        "application/json",
+    ),
+    Route(
+        "org.experiments.runs",
+        "GET",
+        "/v1/experiments/{name}/runs",
+        None,
+        ExperimentRunListReply,
+        None,
+    ),
+    Route(
+        "org.experiments.run",
+        "POST",
+        "/v1/experiments/{name}/runs",
+        ExperimentRunCreateRequest,
+        ExperimentRunCreatedReply,
         "application/json",
     ),
     Route(
@@ -10410,12 +11203,28 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.experiments.runs.get",
+        "GET",
+        "/v1/experiments/{name}/runs/{number}",
+        None,
+        ExperimentRunReply,
+        None,
+    ),
+    Route(
         "experiments.runs.get",
         "GET",
         "/v1/projects/{project}/experiments/{name}/runs/{number}",
         None,
         ExperimentRunReply,
         None,
+    ),
+    Route(
+        "org.experiments.cancel",
+        "POST",
+        "/v1/experiments/{name}/runs/{number}/cancel",
+        EmptyRequest,
+        ExperimentRunReply,
+        "application/json",
     ),
     Route(
         "experiments.cancel",
@@ -10426,11 +11235,27 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.experiments.rows",
+        "GET",
+        "/v1/experiments/{name}/runs/{number}/rows",
+        None,
+        HeldRowsReply,
+        None,
+    ),
+    Route(
         "experiments.rows",
         "GET",
         "/v1/projects/{project}/experiments/{name}/runs/{number}/rows",
         None,
         HeldRowsReply,
+        None,
+    ),
+    Route(
+        "org.experiments.slices",
+        "GET",
+        "/v1/experiments/{name}/runs/{number}/slices",
+        None,
+        SliceListReply,
         None,
     ),
     Route(
@@ -10442,12 +11267,28 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.experiments.telemetry",
+        "GET",
+        "/v1/experiments/{name}/runs/{number}/telemetry",
+        None,
+        RunTelemetryReply,
+        None,
+    ),
+    Route(
         "experiments.telemetry",
         "GET",
         "/v1/projects/{project}/experiments/{name}/runs/{number}/telemetry",
         None,
         RunTelemetryReply,
         None,
+    ),
+    Route(
+        "org.experiments.delete",
+        "POST",
+        "/v1/experiments/{name}/delete",
+        EmptyRequest,
+        DeletedReply,
+        "application/json",
     ),
     Route(
         "experiments.delete",
@@ -10458,12 +11299,36 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.experiments.code",
+        "GET",
+        "/v1/experiments/{name}/code",
+        None,
+        CodeReply,
+        None,
+    ),
+    Route(
         "experiments.code",
         "GET",
         "/v1/projects/{project}/experiments/{name}/code",
         None,
         CodeReply,
         None,
+    ),
+    Route(
+        "org.predictors.list",
+        "GET",
+        "/v1/predictors",
+        None,
+        PredictorInfoListReply,
+        None,
+    ),
+    Route(
+        "org.predictors.create",
+        "POST",
+        "/v1/predictors",
+        PredictorCreateRequest,
+        DeployReply,
+        "application/json",
     ),
     Route(
         "predictors.list",
@@ -10482,6 +11347,14 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.predictors.get",
+        "GET",
+        "/v1/predictors/{name}",
+        None,
+        PredictorInfoReply,
+        None,
+    ),
+    Route(
         "predictors.get",
         "GET",
         "/v1/projects/{project}/predictors/{name}",
@@ -10490,10 +11363,26 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.predictors.update",
+        "POST",
+        "/v1/predictors/{name}/update",
+        PredictorUpdateRequest,
+        DeployReply,
+        "application/json",
+    ),
+    Route(
         "predictors.update",
         "POST",
         "/v1/projects/{project}/predictors/{name}/update",
         PredictorUpdateRequest,
+        DeployReply,
+        "application/json",
+    ),
+    Route(
+        "org.predictors.deploy",
+        "POST",
+        "/v1/predictors/{name}/deploy",
+        PredictorDeployRequest,
         DeployReply,
         "application/json",
     ),
@@ -10506,11 +11395,27 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.revisions.list",
+        "GET",
+        "/v1/predictors/{name}/revisions",
+        None,
+        RevisionListReply,
+        None,
+    ),
+    Route(
         "revisions.list",
         "GET",
         "/v1/projects/{project}/predictors/{name}/revisions",
         None,
         RevisionListReply,
+        None,
+    ),
+    Route(
+        "org.revisions.get",
+        "GET",
+        "/v1/predictors/{name}/revisions/{number}",
+        None,
+        RevisionReply,
         None,
     ),
     Route(
@@ -10522,11 +11427,35 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.predictors.code",
+        "GET",
+        "/v1/predictors/{name}/code",
+        None,
+        CodeReply,
+        None,
+    ),
+    Route(
         "predictors.code",
         "GET",
         "/v1/projects/{project}/predictors/{name}/code",
         None,
         CodeReply,
+        None,
+    ),
+    Route(
+        "org.predictors.batch",
+        "POST",
+        "/v1/predictors/{name}/batches",
+        BatchCreateRequest,
+        BatchReply,
+        "application/json",
+    ),
+    Route(
+        "org.predictors.batches",
+        "GET",
+        "/v1/predictors/{name}/batches",
+        None,
+        BatchListReply,
         None,
     ),
     Route(
@@ -10546,12 +11475,28 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.predictors.batch_get",
+        "GET",
+        "/v1/predictors/{name}/batches/{batch}",
+        None,
+        BatchReply,
+        None,
+    ),
+    Route(
         "predictors.batch_get",
         "GET",
         "/v1/projects/{project}/predictors/{name}/batches/{batch}",
         None,
         BatchReply,
         None,
+    ),
+    Route(
+        "org.predictors.batch_cancel",
+        "POST",
+        "/v1/predictors/{name}/batches/{batch}/cancel",
+        EmptyRequest,
+        BatchReply,
+        "application/json",
     ),
     Route(
         "predictors.batch_cancel",
@@ -10562,11 +11507,28 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.estimate",
+        "POST",
+        "/v1/estimate",
+        EstimateQueryRequest,
+        EstimateReply,
+        "application/json",
+    ),
+    Route(
         "estimate",
         "POST",
         "/v1/projects/{project}/estimate",
         EstimateQueryRequest,
         EstimateReply,
+        "application/json",
+    ),
+    Route("org.sources.list", "GET", "/v1/sources", None, SourceListReply, None),
+    Route(
+        "org.sources.create",
+        "POST",
+        "/v1/sources",
+        SourceCreateRequest,
+        SourceReply,
         "application/json",
     ),
     Route(
@@ -10585,12 +11547,21 @@ ROUTES: tuple[Route, ...] = (
         SourceReply,
         "application/json",
     ),
+    Route("org.sources.get", "GET", "/v1/sources/{source}", None, SourceReply, None),
     Route(
         "sources.get",
         "GET",
         "/v1/projects/{project}/sources/{source}",
         None,
         SourceReply,
+        None,
+    ),
+    Route(
+        "org.sources.tables",
+        "GET",
+        "/v1/sources/{source}/tables",
+        None,
+        SourceTablesReply,
         None,
     ),
     Route(
@@ -10602,11 +11573,27 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.sources.preview",
+        "POST",
+        "/v1/sources/{source}/preview",
+        SourcePreviewRequest,
+        RowsReply,
+        "application/json",
+    ),
+    Route(
         "sources.preview",
         "POST",
         "/v1/projects/{project}/sources/{source}/preview",
         SourcePreviewRequest,
         RowsReply,
+        "application/json",
+    ),
+    Route(
+        "org.sources.test",
+        "POST",
+        "/v1/sources/{source}/test",
+        EmptyRequest,
+        SourceReply,
         "application/json",
     ),
     Route(
@@ -10618,11 +11605,27 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.sources.delete",
+        "POST",
+        "/v1/sources/{source}/delete",
+        EmptyRequest,
+        DeletedReply,
+        "application/json",
+    ),
+    Route(
         "sources.delete",
         "POST",
         "/v1/projects/{project}/sources/{source}/delete",
         EmptyRequest,
         DeletedReply,
+        "application/json",
+    ),
+    Route(
+        "org.keys.delete",
+        "POST",
+        "/v1/keys/{key}/delete",
+        KeyRefRequest,
+        KeyDeletedReply,
         "application/json",
     ),
     Route(
@@ -10633,6 +11636,7 @@ ROUTES: tuple[Route, ...] = (
         KeyDeletedReply,
         "application/json",
     ),
+    Route("org.models.list", "GET", "/v1/models", None, ModelListReply, None),
     Route(
         "models.list",
         "GET",
@@ -10641,6 +11645,7 @@ ROUTES: tuple[Route, ...] = (
         ModelListReply,
         None,
     ),
+    Route("org.models.get", "GET", "/v1/models/{model}", None, ModelReply, None),
     Route(
         "models.get",
         "GET",
@@ -10660,6 +11665,15 @@ ROUTES: tuple[Route, ...] = (
         ProjectReply,
         "application/json",
     ),
+    Route("org.keys.list", "GET", "/v1/keys", None, KeyListReply, None),
+    Route(
+        "org.keys.create",
+        "POST",
+        "/v1/keys",
+        KeyCreateRequest,
+        KeyReply,
+        "application/json",
+    ),
     Route("keys.list", "GET", "/v1/projects/{project}/keys", None, KeyListReply, None),
     Route(
         "keys.create",
@@ -10667,6 +11681,14 @@ ROUTES: tuple[Route, ...] = (
         "/v1/projects/{project}/keys",
         KeyCreateRequest,
         KeyReply,
+        "application/json",
+    ),
+    Route(
+        "org.keys.revoke",
+        "POST",
+        "/v1/keys/{key}/revoke",
+        KeyRefRequest,
+        KeyRevokedReply,
         "application/json",
     ),
     Route(
@@ -10678,11 +11700,28 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.keys.rotate",
+        "POST",
+        "/v1/keys/{key}/rotate",
+        KeyRefRequest,
+        KeyReply,
+        "application/json",
+    ),
+    Route(
         "keys.rotate",
         "POST",
         "/v1/projects/{project}/keys/{key}/rotate",
         KeyRefRequest,
         KeyReply,
+        "application/json",
+    ),
+    Route("org.secrets.list", "GET", "/v1/secrets", None, SecretListReply, None),
+    Route(
+        "org.secrets.create",
+        "POST",
+        "/v1/secrets",
+        SecretCreateRequest,
+        SecretReply,
         "application/json",
     ),
     Route(
@@ -10701,6 +11740,7 @@ ROUTES: tuple[Route, ...] = (
         SecretReply,
         "application/json",
     ),
+    Route("org.secrets.get", "GET", "/v1/secrets/{secret}", None, SecretReply, None),
     Route(
         "secrets.get",
         "GET",
@@ -10710,11 +11750,27 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.secrets.rotate",
+        "POST",
+        "/v1/secrets/{secret}/rotate",
+        SecretRotateRequest,
+        SecretReply,
+        "application/json",
+    ),
+    Route(
         "secrets.rotate",
         "POST",
         "/v1/projects/{project}/secrets/{secret}/rotate",
         SecretRotateRequest,
         SecretReply,
+        "application/json",
+    ),
+    Route(
+        "org.secrets.delete",
+        "POST",
+        "/v1/secrets/{secret}/delete",
+        SecretRefRequest,
+        SecretDeletedReply,
         "application/json",
     ),
     Route(
@@ -10726,12 +11782,37 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.sources.prepare",
+        "POST",
+        "/v1/sources:prepare",
+        SourcePrepareRequest,
+        SourcePreparedReply,
+        "application/json",
+    ),
+    Route(
         "sources.prepare",
         "POST",
         "/v1/projects/{project}/sources:prepare",
         SourcePrepareRequest,
         SourcePreparedReply,
         "application/json",
+    ),
+    Route("org.snapshots.list", "GET", "/v1/snapshots", None, SnapshotListReply, None),
+    Route(
+        "org.snapshots.create",
+        "POST",
+        "/v1/snapshots",
+        SnapshotCreateRequest,
+        SnapshotReply,
+        "application/json",
+    ),
+    Route(
+        "org.snapshots.put",
+        "PUT",
+        "/v1/snapshots",
+        None,
+        HeldSnapshotReply,
+        "application/vnd.apache.arrow.stream",
     ),
     Route(
         "snapshots.list",
@@ -10758,6 +11839,14 @@ ROUTES: tuple[Route, ...] = (
         "application/vnd.apache.arrow.stream",
     ),
     Route(
+        "org.snapshots.create_synthetic",
+        "POST",
+        "/v1/snapshots/synthetic",
+        SyntheticBatchCreateRequest,
+        SyntheticBatchCreatedReply,
+        "application/json",
+    ),
+    Route(
         "snapshots.create_synthetic",
         "POST",
         "/v1/projects/{project}/snapshots/synthetic",
@@ -10766,11 +11855,27 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.snapshots.synthetic",
+        "GET",
+        "/v1/snapshots/synthetic/{name}",
+        None,
+        SyntheticBatchReply,
+        None,
+    ),
+    Route(
         "snapshots.synthetic",
         "GET",
         "/v1/projects/{project}/snapshots/synthetic/{name}",
         None,
         SyntheticBatchReply,
+        None,
+    ),
+    Route(
+        "org.snapshots.get",
+        "GET",
+        "/v1/snapshots/{snapshot}",
+        None,
+        SnapshotReply,
         None,
     ),
     Route(
@@ -10782,10 +11887,26 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "org.snapshots.update",
+        "POST",
+        "/v1/snapshots/{snapshot}/update",
+        SnapshotUpdateRequest,
+        SnapshotReply,
+        "application/json",
+    ),
+    Route(
         "snapshots.update",
         "POST",
         "/v1/projects/{project}/snapshots/{snapshot}/update",
         SnapshotUpdateRequest,
+        SnapshotReply,
+        "application/json",
+    ),
+    Route(
+        "org.snapshots.delete",
+        "POST",
+        "/v1/snapshots/{snapshot}/delete",
+        EmptyRequest,
         SnapshotReply,
         "application/json",
     ),
@@ -10798,12 +11919,29 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "org.snapshots.bytes",
+        "POST",
+        "/v1/snapshots/{snapshot}/bytes",
+        None,
+        SnapshotReceivedReply,
+        "application/octet-stream",
+    ),
+    Route(
         "snapshots.bytes",
         "POST",
         "/v1/projects/{project}/snapshots/{snapshot}/bytes",
         None,
         SnapshotReceivedReply,
         "application/octet-stream",
+    ),
+    Route("org.runs.list", "GET", "/v1/runs", None, RunListReply, None),
+    Route(
+        "org.runs.create",
+        "POST",
+        "/v1/runs",
+        RunCreateRequest,
+        RunReply,
+        "application/json",
     ),
     Route("runs.list", "GET", "/v1/projects/{project}/runs", None, RunListReply, None),
     Route(
@@ -10814,7 +11952,16 @@ ROUTES: tuple[Route, ...] = (
         RunReply,
         "application/json",
     ),
+    Route("org.runs.get", "GET", "/v1/runs/{run}", None, RunReply, None),
     Route("runs.get", "GET", "/v1/projects/{project}/runs/{run}", None, RunReply, None),
+    Route(
+        "org.runs.cancel",
+        "POST",
+        "/v1/runs/{run}/cancel",
+        RunCancelRequest,
+        RunReply,
+        "application/json",
+    ),
     Route(
         "runs.cancel",
         "POST",
@@ -10822,6 +11969,14 @@ ROUTES: tuple[Route, ...] = (
         RunCancelRequest,
         RunReply,
         "application/json",
+    ),
+    Route(
+        "org.runs.lineage",
+        "GET",
+        "/v1/runs/{run}/lineage",
+        None,
+        RunLineageReply,
+        None,
     ),
     Route(
         "runs.lineage",
@@ -10857,6 +12012,15 @@ ROUTES: tuple[Route, ...] = (
         OrganizationReply,
         "application/json",
     ),
+    Route("org.sso.get", "GET", "/v1/sso", None, SsoReply, None),
+    Route(
+        "org.sso.configure",
+        "POST",
+        "/v1/sso",
+        SsoConfigureRequest,
+        SsoReply,
+        "application/json",
+    ),
     Route("sso.get", "GET", "/v1/projects/{project}/sso", None, SsoReply, None),
     Route(
         "sso.configure",
@@ -10866,6 +12030,7 @@ ROUTES: tuple[Route, ...] = (
         SsoReply,
         "application/json",
     ),
+    Route("org.audit.list", "GET", "/v1/audit", None, AuditLogReply, None),
     Route(
         "audit.list",
         "GET",
@@ -10891,6 +12056,14 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route("onboarding.get", "GET", "/v1/onboarding", None, OnboardingReply, None),
+    Route(
+        "signup.submit",
+        "POST",
+        "/v1/signup",
+        SignupSubmitRequest,
+        OnboardingReply,
+        "application/json",
+    ),
     Route("workspaces.list", "GET", "/v1/workspaces", None, WorkspaceListReply, None),
     Route(
         "workspaces.create",
@@ -10900,6 +12073,31 @@ ROUTES: tuple[Route, ...] = (
         WorkspaceCreatedReply,
         "application/json",
     ),
+    Route(
+        "organization.get",
+        "GET",
+        "/v1/organization",
+        None,
+        WorkspaceDetailsReply,
+        None,
+    ),
+    Route(
+        "organization.update",
+        "POST",
+        "/v1/organization",
+        WorkspaceRenameRequest,
+        WorkspaceSummaryReply,
+        "application/json",
+    ),
+    Route(
+        "organization.plan",
+        "GET",
+        "/v1/organization/plan",
+        None,
+        OrganizationPlanReply,
+        None,
+    ),
+    Route("pricing.get", "GET", "/v1/pricing", None, Pricing, None),
     Route(
         "workspaces.get",
         "GET",
@@ -10925,12 +12123,28 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "organization.members.list",
+        "GET",
+        "/v1/organization/members",
+        None,
+        WorkspaceMemberListReply,
+        None,
+    ),
+    Route(
         "workspaces.members",
         "GET",
         "/v1/workspaces/{workspace}/members",
         None,
         WorkspaceMemberListReply,
         None,
+    ),
+    Route(
+        "organization.members.role",
+        "POST",
+        "/v1/organization/members/role",
+        MemberRoleChangeRequest,
+        MemberRoleChangedReply,
+        "application/json",
     ),
     Route(
         "members.update",
@@ -10941,11 +12155,35 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "organization.members.remove",
+        "POST",
+        "/v1/organization/members/remove",
+        MemberRemoveRequest,
+        MemberRemovedReply,
+        "application/json",
+    ),
+    Route(
         "members.remove",
         "POST",
         "/v1/workspaces/{workspace}/members/remove",
         MemberRemoveRequest,
         MemberRemovedReply,
+        "application/json",
+    ),
+    Route(
+        "organization.invitations.list",
+        "GET",
+        "/v1/organization/invitations",
+        None,
+        InvitationListReply,
+        None,
+    ),
+    Route(
+        "organization.invitations.create",
+        "POST",
+        "/v1/organization/invitations",
+        InvitationCreateRequest,
+        InvitationCreatedReply,
         "application/json",
     ),
     Route(
@@ -10965,12 +12203,28 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "organization.invitations.revoke",
+        "POST",
+        "/v1/organization/invitations/{id}/revoke",
+        InvitationRevokeRequest,
+        InvitationViewReply,
+        "application/json",
+    ),
+    Route(
         "invitations.revoke",
         "POST",
         "/v1/workspaces/{workspace}/invitations/{id}/revoke",
         InvitationRevokeRequest,
         InvitationViewReply,
         "application/json",
+    ),
+    Route(
+        "organization.join_requests.list",
+        "GET",
+        "/v1/organization/join-requests",
+        None,
+        JoinRequestListReply,
+        None,
     ),
     Route(
         "requests.list",
@@ -10981,6 +12235,14 @@ ROUTES: tuple[Route, ...] = (
         None,
     ),
     Route(
+        "organization.join_requests.approve",
+        "POST",
+        "/v1/organization/join-requests/{id}/approve",
+        JoinRequestApproveRequest,
+        JoinRequestApprovedReply,
+        "application/json",
+    ),
+    Route(
         "requests.approve",
         "POST",
         "/v1/workspaces/{workspace}/join-requests/{id}/approve",
@@ -10989,11 +12251,35 @@ ROUTES: tuple[Route, ...] = (
         "application/json",
     ),
     Route(
+        "organization.join_requests.deny",
+        "POST",
+        "/v1/organization/join-requests/{id}/deny",
+        JoinRequestDenyRequest,
+        JoinRequestDeniedReply,
+        "application/json",
+    ),
+    Route(
         "requests.deny",
         "POST",
         "/v1/workspaces/{workspace}/join-requests/{id}/deny",
         JoinRequestDenyRequest,
         JoinRequestDeniedReply,
+        "application/json",
+    ),
+    Route(
+        "organization.domains.list",
+        "GET",
+        "/v1/organization/domains",
+        None,
+        JoinDomainListReply,
+        None,
+    ),
+    Route(
+        "organization.domains.configure",
+        "POST",
+        "/v1/organization/domains",
+        JoinDomainConfigureRequest,
+        JoinDomainConfiguredReply,
         "application/json",
     ),
     Route(

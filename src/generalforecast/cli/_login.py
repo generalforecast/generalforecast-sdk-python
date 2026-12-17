@@ -185,13 +185,13 @@ def logged_out(call: Call, stored: _auth.Stored | None) -> None:
 
 
 def whoami(call: Call) -> Me:
-    """Who the login acts for, as the service says."""
-    return call.client._run(_ops.whoami(call.client.url))
+    """Who the login acts for, as the service says, and its workspace's plan where the server has plans."""
+    return call.client._run(_ops.whoami(call.client.url, plan=True))
 
 
 def whoami_view(call: Call, me: Me) -> None:
-    """Email, workspace, project, key, and whether the service fine-tunes."""
-    from generalforecast.cli._views import day
+    """Email, workspace, project, key, plan and this month's spend, and whether the service fine-tunes."""
+    from generalforecast.cli._views import day, spent
 
     key = ""
     if me.key is not None:
@@ -200,11 +200,14 @@ def whoami_view(call: Call, me: Me) -> None:
     fine_tuning = None
     if me.trains is not None:
         fine_tuning = "offered" if me.trains else "not offered by this service"
+    plan = me.plan
     fields = [
         ("Email", me.email),
         ("Workspace", me.workspace),
         ("Project", me.project),
         ("Key", key),
+        ("Plan", (plan.plan_name or plan.plan) if plan else None),
+        ("This month", spent(plan) if plan else None),
         ("Fine-tuning", fine_tuning),
     ]
     call.out.details([(k, v or "", "") for k, v in fields if v], stream=call.out.out)

@@ -64,14 +64,12 @@ def test_formats():
         "1m12s",
         "1h05m",
     ]
-    assert [_render.credits(v) for v in (0.4, 13, 52.06, 1204, 0.004, 0)] == [
-        "0.4 credits",
-        "13.0 credits",
-        "52.1 credits",
-        "1,204 credits",
-        "0.004 credits",
-        "0.0 credits",
-    ]
+    assert [
+        _render.cost(0.39079, types.Cells(fresh=390790)),
+        _render.cost(0.0391, types.Cells(fresh=36000, queries=31000)),
+        _render.cost(12.5),
+        _render.cost(0, types.Cells()),
+    ] == ["390,790 cells, $0.39", "67,000 cells, $0.039", "$12.50", "$0"]
     assert [types.money(v) for v in (0.013, 0.0391, 12.5, 0)] == [
         "$0.013",
         "$0.039",
