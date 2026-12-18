@@ -323,22 +323,21 @@ run = gf.runs.wait(run)
 run        # credit-default@ft1  finished  step 1,000/1,000  loss 0.410  ...
 ```
 
-`run.published.model` serves the automatic selection. To compare retained
+`run.model` serves the automatic selection. To compare retained
 steps on your own validation data, pass a checkpoint's model ID to a predictor.
 
 ```python
-published = run.published
-for checkpoint in published.checkpoints:
+for checkpoint in run.checkpoints:
     print(checkpoint.step, checkpoint.model)
 
 # If the run retained step 980
-selected = published.checkpoint(980)
+selected = run.checkpoint(980)
 gf.predictors.create("credit-980", context="credit",
                      model=selected.model, target="defaulted")
 ```
 
-By default, the trainer saves a recovery checkpoint after every intermediate
-chunk and retains the last two. Set `plan={"steps": 200, "eval_steps": 20,
+To cap the number of recovery checkpoints, set `save_total_limit` in the
+training plan. Use `plan={"steps": 200, "eval_steps": 20,
 "save_steps": 20, "save_total_limit": 10}` to keep every 20-step
 checkpoint in a 200-step run. With saving enabled, a completed run also
 exports its final finite step. Set `save_total_limit=0` to keep only the

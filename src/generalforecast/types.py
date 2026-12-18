@@ -2273,7 +2273,7 @@ class Published:
         raise InvalidInput(
             f"{self.model} has no checkpoint at step {step}",
             param="step",
-            hint="Choose a step in published.checkpoints or use published.model for the automatic selection.",
+            hint="Choose a step in run.checkpoints or use run.model for the automatic selection.",
         )
 
 
@@ -2419,6 +2419,25 @@ class FineTuneRun:
     url: str | None = None
     curve: tuple[tuple[int, float, float | None], ...] = ()
     unweighted_curve: tuple[tuple[int, float | None], ...] = ()
+
+    @property
+    def checkpoints(self) -> tuple[Checkpoint, ...]:
+        """Retained steps for serving, empty until the run publishes."""
+        return self.published.checkpoints if self.published else ()
+
+    def checkpoint(self, step: int) -> Checkpoint:
+        """Get a retained step or the automatic selection for a predictor.
+
+        Raises:
+            InvalidInput: If the run has not published or did not retain this step.
+        """
+        if self.published is None:
+            raise InvalidInput(
+                f"{self.model} has no published checkpoints",
+                param="step",
+                hint="Check the run state with gf.runs.get(run) before choosing a step.",
+            )
+        return self.published.checkpoint(step)
 
     @property
     def done(self) -> bool:
