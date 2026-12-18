@@ -685,8 +685,9 @@ class Manifest(Payload):
     /snapshots?digest=`), and `queries` as rows, or as the Arrow stream the request is.
     `exclude`, `types`, `past` and `future` take a predictor spec's forms beside
     `inputs`, or sit in `inputs` as `Inputs`, once. The target column decides a short
-    model name's entry; there is no `task`. `model` is a catalog model's: a fine-tune
-    is served through a predictor, never ad hoc
+    model name's entry; there is no `task`. `model` is a catalog model's, or one
+    version of the project's fine-tune alone, as `credit@ft3` or `credit@ft3*2`, which
+    runs as its base with its own weights
     """
 
     model: ModelField

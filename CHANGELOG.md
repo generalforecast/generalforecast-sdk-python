@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.2
+
+- List retained fine-tuning steps with `run.published.checkpoints`. Pass
+  `run.published.checkpoint(180).model` to a predictor to serve step 180.
+  `run.published.model` serves the automatic selection.
+
 ## 0.3.1
 
 The organization is the tenant, as on the plane since gfi#1009: a key acts

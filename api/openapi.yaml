@@ -17322,8 +17322,9 @@ components:
         `exclude`, `types`, `past` and `future` take a predictor spec's
         forms beside `inputs`, or sit in `inputs` as `Inputs`, once. The
         target column decides a short model name's entry; there is no `task`.
-        `model` is a catalog model's: a fine-tune is served through a
-        predictor, never ad hoc
+        `model` is a catalog model's, or one version of the project's
+        fine-tune alone, as `credit@ft3` or `credit@ft3*2`, which runs as
+        its base with its own weights
       required: [model, target, context, queries]
       additionalProperties: false
       properties:
@@ -22864,7 +22865,7 @@ components:
           description: "the caller's email, or its key's id"
 
     ModelField:
-      description: "a model by its short name, such as `tabicl-v2`, or its full id, or a variant or blend of either, such as `kumo-large*4` or `kumo-large+tabicl-v2`; a short name resolves to its family's entry for the task given, else the task its members share, else the task inferred from the target column, else the family's only task. A predictor's spec and an estimate also take one version of the project's fine-tune, as `acme/credit@ft3` or, the calling project's, `credit@ft3`, which the spec keeps as `acme/credit@ft3`; one the project does not publish, another project's alike, is 404 `NotFound` naming it, and the fine-tune's name without a version is 422 naming its latest. An ad hoc call takes catalog models only: a fine-tune is served through a predictor"
+      description: "a model by its short name, such as `tabicl-v2`, or its full id, or a variant or blend of either, such as `kumo-large*4` or `kumo-large+tabicl-v2`; a short name resolves to its family's entry for the task given, else the task its members share, else the task inferred from the target column, else the family's only task. A predictor's spec, an estimate and an ad hoc call also take one version of the project's fine-tune, as `acme/credit@ft3` or, the calling project's, `credit@ft3`, which the spec keeps as `acme/credit@ft3`; one the project does not publish, another project's alike, is 404 `NotFound` naming it, and the fine-tune's name without a version is 422 naming its latest. An ad hoc call takes a fine-tune alone, never in a blend."
       anyOf:
       - $ref: "#/components/schemas/ModelId"
       - $ref: "#/components/schemas/ModelName"
