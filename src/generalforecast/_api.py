@@ -238,12 +238,14 @@ _decode_RunRef: Decoder = _pattern("^[a-z][a-z0-9-]{0,62}(?:@ft[1-9]\\d*)?$")
 
 
 FineTuneName = str
-_decode_FineTuneName: Decoder = _pattern("^[a-z][a-z0-9-]{0,62}@ft[1-9]\\d*$")
+_decode_FineTuneName: Decoder = _pattern(
+    "^[a-z][a-z0-9-]{0,62}@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?$",
+)
 
 
 ModelId = str
 _decode_ModelId: Decoder = _pattern(
-    "^[a-z][a-z0-9-]{0,62}/[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?$",
+    "^[a-z][a-z0-9-]{0,62}/[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?$",
 )
 
 
@@ -647,7 +649,7 @@ class Selection(Payload):
 
 ModelBlend = str
 _decode_ModelBlend: Decoder = _pattern(
-    "^(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?(?:\\+(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?)*$",
+    "^(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?(?:\\+(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?)*$",
 )
 
 
@@ -683,8 +685,9 @@ class Manifest(Payload):
     /snapshots?digest=`), and `queries` as rows, or as the Arrow stream the request is.
     `exclude`, `types`, `past` and `future` take a predictor spec's forms beside
     `inputs`, or sit in `inputs` as `Inputs`, once. The target column decides a short
-    model name's entry; there is no `task`. `model` is a catalog model's: a fine-tune
-    is served through a predictor, never ad hoc
+    model name's entry; there is no `task`. `model` is a catalog model's, or one
+    version of the project's fine-tune alone, as `credit@ft3` or `credit@ft3*2`, which
+    runs as its base with its own weights
     """
 
     model: ModelField
@@ -3167,6 +3170,21 @@ class FineTuneEstimate(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RunCheckpoint(Payload):
+    """A step from a published run that a predictor can serve."""
+
+    step: int
+    model: ModelId
+    digest: Digest
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("step", "step", True, _integer),
+        Field("model", "model", True, _decode_ModelId),
+        Field("digest", "digest", True, _decode_Digest),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunReportMetrics(Payload):
     """The RunReportMetrics schema.
 
@@ -3261,6 +3279,7 @@ class RunPublished(Payload):
     kept_step: KeptStep
     validation_loss: float | None
     base_validation_loss: float | None
+    checkpoints: tuple[RunCheckpoint, ...] | None = None
     unweighted_validation_loss: float | None = None
     base_unweighted_validation_loss: float | None = None
     diverged_at_step: int | None = None
@@ -3272,6 +3291,7 @@ class RunPublished(Payload):
         Field("model", "model", True, _decode_ModelId),
         Field("digest", "digest", True, _decode_Digest),
         Field("kept_step", "kept_step", True, _decode_KeptStep),
+        Field("checkpoints", "checkpoints", False, _items(_record(RunCheckpoint))),
         Field("validation_loss", "validation_loss", True, _union(_number, _null)),
         Field(
             "base_validation_loss",

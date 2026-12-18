@@ -16799,17 +16799,19 @@ components:
 
     FineTuneName:
       type: string
-      pattern: "^[a-z][a-z0-9-]{0,62}@ft[1-9]\\d*$"
+      pattern: "^[a-z][a-z0-9-]{0,62}@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?$"
       description: |
-        a project's fine-tune version by its name and version, as
+        a project's fine-tune version, optionally with a retained step such as
+        `credit-default@ft3@step40`. The default
         `credit-default@ft3` names `<project>/credit-default@ft3`
 
     ModelId:
       type: string
-      pattern: "^[a-z][a-z0-9-]{0,62}/[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?$"
+      pattern: "^[a-z][a-z0-9-]{0,62}/[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?$"
       description: |
         a catalog model id, `general-forecast/<name>`, or a derived model's,
-        `<owner>/<name>@ft<version>`; then an optional digest pin
+        `<owner>/<name>@ft<version>` with an optional `@step<number>` for a
+        retained checkpoint, then an optional digest pin
         (`@sha256:<digest>`) and variant suffix (`@4*2`)
 
     Digest:
@@ -17320,8 +17322,9 @@ components:
         `exclude`, `types`, `past` and `future` take a predictor spec's
         forms beside `inputs`, or sit in `inputs` as `Inputs`, once. The
         target column decides a short model name's entry; there is no `task`.
-        `model` is a catalog model's: a fine-tune is served through a
-        predictor, never ad hoc
+        `model` is a catalog model's, or one version of the project's
+        fine-tune alone, as `credit@ft3` or `credit@ft3*2`, which runs as
+        its base with its own weights
       required: [model, target, context, queries]
       additionalProperties: false
       properties:
@@ -19276,7 +19279,7 @@ components:
           type: integer
           minimum: 0
           maximum: 100
-          description: the checkpoints kept besides the best
+          description: recovery checkpoints retained besides the best (default 2). A positive limit also exports the final finite step for serving.
         save_only_model:
           type: boolean
           description: whether a checkpoint keeps the trained weights alone, without the optimizer's state
@@ -19425,7 +19428,7 @@ components:
           type: integer
           minimum: 0
           maximum: 100
-          description: the checkpoints kept besides the best
+          description: recovery checkpoints retained besides the best (default 2). A positive limit also exports the final finite step for serving.
         save_only_model:
           type: boolean
           description: whether a checkpoint keeps the trained weights alone, without the optimizer's state
@@ -19447,6 +19450,22 @@ components:
           minimum: 0.5
           maximum: 0.95
           description: the share of an episode's rows that are its context, 0.8 when left out
+    RunCheckpoint:
+      type: object
+      description: A step from a published run that a predictor can serve.
+      additionalProperties: false
+      required: [step, model, digest]
+      properties:
+        step:
+          type: integer
+          minimum: 1
+          description: completed training steps across all phases
+        model:
+          $ref: '#/components/schemas/ModelId'
+          description: pass this id as a predictor's model, for example `acme/credit@ft3@step40`
+        digest:
+          $ref: '#/components/schemas/Digest'
+          description: SHA-256 of the serving weights
     RunPublished:
       type: object
       description: |
@@ -19472,6 +19491,15 @@ components:
           description: the digest of the version's weights
         kept_step:
           $ref: '#/components/schemas/KeptStep'
+        checkpoints:
+          type: array
+          description: |
+            Selectable training steps in ascending order, when the run exported
+            alternatives. Includes retained recovery checkpoints, the final
+            finite step and the automatic selection if positive. The report and
+            validation losses describe the automatic selection only.
+          items:
+            $ref: '#/components/schemas/RunCheckpoint'
         validation_loss:
           description: the kept weights' loss on the held-out rows; null without a finite one
           anyOf:
@@ -22837,7 +22865,7 @@ components:
           description: "the caller's email, or its key's id"
 
     ModelField:
-      description: "a model by its short name, such as `tabicl-v2`, or its full id, or a variant or blend of either, such as `kumo-large*4` or `kumo-large+tabicl-v2`; a short name resolves to its family's entry for the task given, else the task its members share, else the task inferred from the target column, else the family's only task. A predictor's spec and an estimate also take one version of the project's fine-tune, as `acme/credit@ft3` or, the calling project's, `credit@ft3`, which the spec keeps as `acme/credit@ft3`; one the project does not publish, another project's alike, is 404 `NotFound` naming it, and the fine-tune's name without a version is 422 naming its latest. An ad hoc call takes catalog models only: a fine-tune is served through a predictor"
+      description: "a model by its short name, such as `tabicl-v2`, or its full id, or a variant or blend of either, such as `kumo-large*4` or `kumo-large+tabicl-v2`; a short name resolves to its family's entry for the task given, else the task its members share, else the task inferred from the target column, else the family's only task. A predictor's spec, an estimate and an ad hoc call also take one version of the project's fine-tune, as `acme/credit@ft3` or, the calling project's, `credit@ft3`, which the spec keeps as `acme/credit@ft3`; one the project does not publish, another project's alike, is 404 `NotFound` naming it, and the fine-tune's name without a version is 422 naming its latest. An ad hoc call takes a fine-tune alone, never in a blend."
       anyOf:
       - $ref: "#/components/schemas/ModelId"
       - $ref: "#/components/schemas/ModelName"
@@ -22845,7 +22873,7 @@ components:
 
     ModelBlend:
       type: string
-      pattern: "^(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?(?:\\+(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?)*$"
+      pattern: "^(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?(?:\\+(?:[a-z][a-z0-9-]{0,62}/)?[a-z0-9][a-z0-9.-]{0,62}(?:@ft[1-9]\\d*(?:@step[1-9][0-9]{0,8})?)?(?:@sha256:[0-9a-f]{64})?(?:@\\d+)?(?:\\*\\d+)?)*$"
       description: |
         short names or full ids, each with an optional pin and variant
         suffix, joined by `+` into a blend: `kumo-large*4`,
