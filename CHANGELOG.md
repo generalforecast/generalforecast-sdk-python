@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.3
+
+- List retained steps with `run.checkpoints` and serve a step with
+  `run.checkpoint(180).model`. The methods on `run.published` still work.
+
 ## 0.3.2
 
 - List retained fine-tuning steps with `run.published.checkpoints`. Pass

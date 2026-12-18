@@ -532,8 +532,9 @@ def test_a_run_lists_retained_steps_and_selects_one_for_a_predictor():
     run = FineTuneRun._load(
         {"model": model, "published": {**published, "checkpoints": [step]}}
     )
-    selected = run.published.checkpoint(180)
-    assert run.published.checkpoints == (selected,)
+    selected = run.checkpoint(180)
+    assert run.checkpoints == run.published.checkpoints == (selected,)
+    assert selected == run.published.checkpoint(180)
     assert selected.digest == step["digest"]
     predictor = gf.Predictor(
         "cards-180", context="sales", model=selected.model, target="price"
@@ -541,10 +542,14 @@ def test_a_run_lists_retained_steps_and_selects_one_for_a_predictor():
     assert predictor.model == step["model"]
     for invalid in (100, True, 180.0):
         with pytest.raises(gf.InvalidInput, match="no checkpoint"):
-            run.published.checkpoint(invalid)
+            run.checkpoint(invalid)
     legacy = FineTuneRun._load({"model": model, "published": published})
-    assert legacy.published.checkpoints == ()
-    assert legacy.published.checkpoint(120).model == model
+    assert legacy.checkpoints == ()
+    assert legacy.checkpoint(120).model == model
+    pending = FineTuneRun._load({"model": model, "state": "running"})
+    assert pending.checkpoints == ()
+    with pytest.raises(gf.InvalidInput, match="no published checkpoints"):
+        pending.checkpoint(180)
 
 
 def test_a_weighted_runs_plain_losses_and_curve_load():
