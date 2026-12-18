@@ -30,15 +30,17 @@ export type RunModel = string;
 export type RunRef = string;
 
 /**
- * a project's fine-tune version by its name and version, as `credit-default@ft3` names
+ * a project's fine-tune version, optionally with a retained step such as
+ * `credit-default@ft3@step40`. The default `credit-default@ft3` names
  * `<project>/credit-default@ft3`
  */
 export type FineTuneName = string;
 
 /**
  * a catalog model id, `general-forecast/<name>`, or a derived model's,
- * `<owner>/<name>@ft<version>`; then an optional digest pin (`@sha256:<digest>`) and
- * variant suffix (`@4*2`)
+ * `<owner>/<name>@ft<version>` with an optional `@step<number>` for a retained
+ * checkpoint, then an optional digest pin (`@sha256:<digest>`) and variant suffix
+ * (`@4*2`)
  */
 export type ModelId = string;
 
@@ -1444,6 +1446,13 @@ export interface FineTuneEstimate {
   price_book: number;
 }
 
+/** A step from a published run that a predictor can serve. */
+export interface RunCheckpoint {
+  step: number;
+  model: ModelId;
+  digest: Digest;
+}
+
 /**
  * the task metrics of the base's and the kept step's predictions on the report rows
  */
@@ -1497,6 +1506,7 @@ export interface RunPublished {
   model: ModelId;
   digest: Digest;
   kept_step: KeptStep;
+  checkpoints?: RunCheckpoint[];
   validation_loss: number | null;
   base_validation_loss: number | null;
   unweighted_validation_loss?: number | null;

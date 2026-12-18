@@ -39,6 +39,7 @@ __all__ = [
     "BatchTable",
     "Cells",
     "Change",
+    "Checkpoint",
     "Column",
     "ColumnType",
     "Context",
@@ -2235,6 +2236,15 @@ class Report:
 
 
 @dataclass(frozen=True)
+class Checkpoint:
+    """A retained training step. Pass `model` to a predictor to serve this step."""
+
+    step: int
+    model: str
+    digest: str
+
+
+@dataclass(frozen=True)
 class Published:
     """The version a run published: its model, weights' digest, kept step and report."""
 
@@ -2246,6 +2256,25 @@ class Published:
     report: Report | None = None
     unweighted_validation_loss: float | None = None
     base_unweighted_validation_loss: float | None = None
+    checkpoints: tuple[Checkpoint, ...] = ()
+
+    def checkpoint(self, step: int) -> Checkpoint:
+        """Look up a step on this publication, including the automatic selection.
+
+        Raises:
+            InvalidInput: If the run did not retain this step.
+        """
+        if type(step) is int:
+            for saved in self.checkpoints:
+                if saved.step == step:
+                    return saved
+            if step == self.kept_step and self.digest:
+                return Checkpoint(step, self.model, self.digest)
+        raise InvalidInput(
+            f"{self.model} has no checkpoint at step {step}",
+            param="step",
+            hint="Choose a step in published.checkpoints or use published.model for the automatic selection.",
+        )
 
 
 @dataclass(frozen=True)

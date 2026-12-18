@@ -523,6 +523,30 @@ def test_a_weighted_run_sends_weighted_and_reads_its_plain_losses(fake):
     assert error.value.param == "weighted"
 
 
+def test_a_run_lists_retained_steps_and_selects_one_for_a_predictor():
+    from generalforecast.types import FineTuneRun
+
+    model = "acme/cards@ft1"
+    step = {"step": 180, "model": model + "@step180", "digest": "sha256:" + "c" * 64}
+    published = {"model": model, "kept_step": 120, "digest": "sha256:" + "a" * 64}
+    run = FineTuneRun._load(
+        {"model": model, "published": {**published, "checkpoints": [step]}}
+    )
+    selected = run.published.checkpoint(180)
+    assert run.published.checkpoints == (selected,)
+    assert selected.digest == step["digest"]
+    predictor = gf.Predictor(
+        "cards-180", context="sales", model=selected.model, target="price"
+    )
+    assert predictor.model == step["model"]
+    for invalid in (100, True, 180.0):
+        with pytest.raises(gf.InvalidInput, match="no checkpoint"):
+            run.published.checkpoint(invalid)
+    legacy = FineTuneRun._load({"model": model, "published": published})
+    assert legacy.published.checkpoints == ()
+    assert legacy.published.checkpoint(120).model == model
+
+
 def test_a_weighted_runs_plain_losses_and_curve_load():
     from generalforecast import _ops
     from generalforecast.types import FineTuneRun, RunEvent
