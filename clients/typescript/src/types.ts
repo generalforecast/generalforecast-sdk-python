@@ -1371,6 +1371,32 @@ export interface RunBudget {
   usd: Dollars | number;
 }
 
+export interface AucUniform {
+  kind: "uniform";
+}
+
+export interface AucPartial {
+  kind: "partial";
+  max_fpr: number;
+}
+
+export interface AucExponential {
+  kind: "exponential";
+  half_life: number;
+}
+
+/**
+ * With a positive auc_loss_weight, compare each positive query with each negative query
+ * in a binary episode. Normalize each class separately and multiply their shares to
+ * weight each pair. An episode with no usable mass on either side contributes zero
+ * ranking loss. These settings are independent of weighted and apply only during
+ * training.
+ */
+export interface AucWeighting {
+  basis?: "equal" | "row_weight";
+  distribution?: AucUniform | AucPartial | AucExponential;
+}
+
 /**
  * How a run trains: its `steps`, how it samples episodes, the optimizer's settings and
  * its checkpoint settings, `{"steps": 200, "learning_rate": 5e-5, "episode_sampling":
@@ -1379,6 +1405,9 @@ export interface RunBudget {
 export interface RunPlan {
   steps: number;
   episode_sampling?: EpisodeSampling;
+  auc_loss_weight?: number;
+  auc_loss_tau?: number;
+  auc_weighting?: AucWeighting;
   learning_rate?: number;
   optimizer?: "adamw";
   schedule?: "cosine";
@@ -1405,6 +1434,9 @@ export interface RunPlan {
  * (`RunPhasePlan`) and are refused here with 422.
  */
 export interface RunCurriculumPlan {
+  auc_loss_weight?: number;
+  auc_loss_tau?: number;
+  auc_weighting?: AucWeighting;
   learning_rate?: number;
   optimizer?: "adamw";
   schedule?: "cosine";

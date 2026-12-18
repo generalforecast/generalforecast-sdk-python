@@ -3032,6 +3032,68 @@ class RunBudget(Payload):
 
 
 @dataclass(frozen=True, kw_only=True)
+class AucUniform(Payload):
+    """The AucUniform schema."""
+
+    kind: Literal["uniform"]
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("kind", "kind", True, _literal("uniform")),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class AucPartial(Payload):
+    """The AucPartial schema."""
+
+    kind: Literal["partial"]
+    max_fpr: float
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("kind", "kind", True, _literal("partial")),
+        Field("max_fpr", "max_fpr", True, _number),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class AucExponential(Payload):
+    """The AucExponential schema."""
+
+    kind: Literal["exponential"]
+    half_life: float
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("kind", "kind", True, _literal("exponential")),
+        Field("half_life", "half_life", True, _number),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class AucWeighting(Payload):
+    """The AucWeighting schema.
+
+    With a positive auc_loss_weight, compare each positive query with each negative
+    query in a binary episode. Normalize each class separately and multiply their
+    shares to weight each pair. An episode with no usable mass on either side
+    contributes zero ranking loss. These settings are independent of weighted and apply
+    only during training.
+    """
+
+    basis: Literal["equal", "row_weight"] | None = None
+    distribution: AucUniform | AucPartial | AucExponential | None = None
+
+    FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("basis", "basis", False, _literal("equal", "row_weight")),
+        Field(
+            "distribution",
+            "distribution",
+            False,
+            _union(_record(AucUniform), _record(AucPartial), _record(AucExponential)),
+        ),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
 class RunPlan(Payload):
     """The RunPlan schema.
 
@@ -3043,6 +3105,9 @@ class RunPlan(Payload):
 
     steps: int
     episode_sampling: EpisodeSampling | None = None
+    auc_loss_weight: float | None = None
+    auc_loss_tau: float | None = None
+    auc_weighting: AucWeighting | None = None
     learning_rate: float | None = None
     optimizer: Literal["adamw"] | None = None
     schedule: Literal["cosine"] | None = None
@@ -3060,6 +3125,9 @@ class RunPlan(Payload):
     FIELDS: ClassVar[tuple[Field, ...]] = (
         Field("steps", "steps", True, _integer),
         Field("episode_sampling", "episode_sampling", False, _record(EpisodeSampling)),
+        Field("auc_loss_weight", "auc_loss_weight", False, _number),
+        Field("auc_loss_tau", "auc_loss_tau", False, _number),
+        Field("auc_weighting", "auc_weighting", False, _record(AucWeighting)),
         Field("learning_rate", "learning_rate", False, _number),
         Field("optimizer", "optimizer", False, _literal("adamw")),
         Field("schedule", "schedule", False, _literal("cosine")),
@@ -3090,6 +3158,9 @@ class RunCurriculumPlan(Payload):
     per phase (`RunPhasePlan`) and are refused here with 422.
     """
 
+    auc_loss_weight: float | None = None
+    auc_loss_tau: float | None = None
+    auc_weighting: AucWeighting | None = None
     learning_rate: float | None = None
     optimizer: Literal["adamw"] | None = None
     schedule: Literal["cosine"] | None = None
@@ -3104,6 +3175,9 @@ class RunCurriculumPlan(Payload):
     save_only_model: bool | None = None
 
     FIELDS: ClassVar[tuple[Field, ...]] = (
+        Field("auc_loss_weight", "auc_loss_weight", False, _number),
+        Field("auc_loss_tau", "auc_loss_tau", False, _number),
+        Field("auc_weighting", "auc_weighting", False, _record(AucWeighting)),
         Field("learning_rate", "learning_rate", False, _number),
         Field("optimizer", "optimizer", False, _literal("adamw")),
         Field("schedule", "schedule", False, _literal("cosine")),
