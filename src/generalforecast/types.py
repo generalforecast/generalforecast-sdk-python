@@ -1223,6 +1223,7 @@ class Drift:
     max_target_z: float = 0.08
 
     def __post_init__(self) -> None:
+        """Validate drift thresholds."""
         set_ = object.__setattr__
         for key in DRIFT_FIELDS:
             raw = getattr(self, key)

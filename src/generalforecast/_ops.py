@@ -2118,10 +2118,23 @@ def model_predict(
     # Refused before anything is sent, the context's upload included.
     chosen = precision_json(precision)
     for key in fields:
-        if key not in PREDICTOR_FIELDS or key in ("context", "model", "target", "task"):
+        if key not in PREDICTOR_FIELDS or key in (
+            "context",
+            "model",
+            "target",
+            "task",
+            "drift",
+        ):
             raise InvalidInput(
                 f"models.predict() has no argument `{key}`",
-                hint=_suggest(key, PREDICTOR_FIELDS),
+                hint=_suggest(
+                    key,
+                    tuple(
+                        f
+                        for f in PREDICTOR_FIELDS
+                        if f not in ("context", "model", "target", "task", "drift")
+                    ),
+                ),
                 param=key,
             )
     if fields.get("selection") is not None:

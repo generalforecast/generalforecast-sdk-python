@@ -79,3 +79,21 @@ def test_predictor_drift_validation() -> None:
     with pytest.raises(InvalidInput) as bad_field:
         Drift.of({"unknown": 0.5})
     assert bad_field.value.param == "drift.unknown"
+
+
+def test_models_predict_rejects_drift_locally() -> None:
+    from generalforecast import _ops
+
+    op = _ops.model_predict(
+        object(),  # type: ignore[arg-type]
+        "causilo-1.5",
+        context=[],
+        queries=[],
+        target="y",
+        task=None,
+        request_id=None,
+        fields={"drift": "auto"},
+    )
+    with pytest.raises(InvalidInput) as exc:
+        next(op)
+    assert exc.value.param == "drift"
