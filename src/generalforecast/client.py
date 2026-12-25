@@ -494,7 +494,15 @@ class AsyncClient(_Base):
                     req = item() if callable(item) else item
                     return await self._send(req)
 
-            return list(await asyncio.gather(*(_run_one(r) for r in step.requests)))
+            tasks = [asyncio.create_task(_run_one(r)) for r in step.requests]
+            try:
+                return list(await asyncio.gather(*tasks))
+            except BaseException:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
         if isinstance(step, _ops.Exclusive):
             await self._hold(step, held if held is not None else [])
         elif isinstance(step, _ops.Sleep):
