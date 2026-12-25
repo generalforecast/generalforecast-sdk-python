@@ -158,10 +158,10 @@ def test_a_failed_part_keeps_the_answered_ones_and_a_resend_reuses_them(
 
 
 def test_query_parts_stay_under_the_query_rows_a_call_takes(adult):
-    out = gf.predictors.predict("adult-income", pd.DataFrame({"age": [1] * 100_001}))
+    out = gf.predictors.predict("adult-income", pd.DataFrame({"age": [1] * 16_385}))
     posts = adult.calls_to("POST", r".*/predictors/adult-income/predict")
-    assert [c.table.num_rows for c in posts] == [100_000, 1]
-    assert out.rows == 100_001
+    assert [c.table.num_rows for c in posts] == [16_384, 1]
+    assert out.rows == 16_385
 
 
 def test_a_refusal_past_a_limit_renders_as_cargo_does(monkeypatch, fake):
