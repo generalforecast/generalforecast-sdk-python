@@ -2522,7 +2522,18 @@ def _snapshot_upload(
         (lambda: _ask_held(name, target, len(parquet))) if target["url"] else None,
         compose=lambda count: _http.snapshots_compose(name, count),
     )
-    found = load(Snapshot, composed if isinstance(composed, Mapping) else opened)
+    composed_data = (
+        composed["snapshot"]
+        if isinstance(composed, Mapping)
+        and isinstance(composed.get("snapshot"), Mapping)
+        else composed
+    )
+    found = load(
+        Snapshot,
+        composed_data
+        if isinstance(composed_data, Mapping) and "name" in composed_data
+        else opened,
+    )
     attempt = 0
     while wait and found.state not in UPLOAD_DONE:
         yield Say(f"Verifying {name}")
