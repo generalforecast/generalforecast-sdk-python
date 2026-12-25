@@ -14,6 +14,7 @@ or the object itself, whose `name` is used.
 from __future__ import annotations
 
 import builtins
+import math
 import re
 import types as _types
 import typing
@@ -47,6 +48,8 @@ __all__ = [
     "ContextUse",
     "DataPin",
     "Deploy",
+    "Drift",
+    "DriftMode",
     "Entitlements",
     "Entry",
     "Environment",
@@ -111,10 +114,12 @@ Task = Literal["classification", "regression", "forecast"]
 # it becomes `fast` or goes. A context holds as many rows at each: the
 # service caches it in half precision at all of them.
 Precision = Literal["fast", "exact", "fast_half"]
+DriftMode = Literal["off", "auto", "allow"]
 ColumnType = Literal["number", "category", "text", "boolean", "date", "timestamp"]
 SourceKind = Literal["bigquery", "gcs", "snowflake", "databricks", "s3", "postgres"]
 TASKS: tuple[str, ...] = typing.get_args(Task)
 PRECISIONS: tuple[str, ...] = typing.get_args(Precision)
+DRIFT_MODES: tuple[str, ...] = typing.get_args(DriftMode)
 COLUMN_TYPES: tuple[str, ...] = typing.get_args(ColumnType)
 SOURCE_KINDS: tuple[str, ...] = typing.get_args(SourceKind)
 
@@ -1192,7 +1197,85 @@ PREDICTOR_FIELDS = (
     "past",
     "future",
     "selection",
+    "drift",
 )
+
+DRIFT_FIELDS: tuple[str, ...] = (
+    "max_append_ratio",
+    "max_feature_z",
+    "max_target_z",
+)
+
+
+@dataclass(frozen=True)
+class Drift:
+    """Incremental KV-cache append drift policy for updated contexts.
+
+    Pass `"off"`, `"auto"`, `"allow"`, or `gf.Drift(...)` as `drift=` on a
+    `gf.Predictor`. When enabled and a new context version (or live append)
+    is an append-only superset of the prior cached context within these
+    thresholds, the service incrementally appends only the new rows to the
+    GPU KV cache instead of re-prefilling the full table.
+    """
+
+    max_append_ratio: float = 0.10
+    max_feature_z: float = 0.10
+    max_target_z: float = 0.08
+
+    def __post_init__(self) -> None:
+        """Validate drift thresholds."""
+        set_ = object.__setattr__
+        for key in DRIFT_FIELDS:
+            raw = getattr(self, key)
+            if (
+                isinstance(raw, bool)
+                or not isinstance(raw, (int, float))
+                or not math.isfinite(raw)
+                or raw < 0.0
+            ):
+                raise InvalidInput(
+                    f"`drift.{key}` must be a non-negative finite number",
+                    param=f"drift.{key}",
+                )
+            set_(self, key, float(raw))
+
+    @classmethod
+    def of(cls, value: DriftMode | Drift | Mapping[str, Any]) -> DriftMode | Drift:
+        """Normalizes a drift preset (`off`, `auto`, `allow`), `gf.Drift`, or mapping."""
+        if isinstance(value, cls):
+            return value
+        if isinstance(value, str):
+            if value not in DRIFT_MODES:
+                raise InvalidInput(
+                    f"`drift` must be one of {', '.join(DRIFT_MODES)} or a gf.Drift object",
+                    param="drift",
+                )
+            return typing.cast(DriftMode, value)
+        if isinstance(value, Mapping):
+            unknown = [k for k in value if k not in DRIFT_FIELDS]
+            if unknown:
+                raise InvalidInput(
+                    f"`drift` has no field `{unknown[0]}`",
+                    hint=f"drift takes {', '.join(DRIFT_FIELDS)}",
+                    param=f"drift.{unknown[0]}",
+                )
+            return cls(
+                max_append_ratio=value.get("max_append_ratio", 0.10),
+                max_feature_z=value.get("max_feature_z", 0.10),
+                max_target_z=value.get("max_target_z", 0.08),
+            )
+        raise InvalidInput(
+            f"`drift` must be one of {', '.join(DRIFT_MODES)} or a gf.Drift object",
+            param="drift",
+        )
+
+    def to_json(self) -> dict[str, float]:
+        """The drift thresholds as JSON."""
+        return {
+            "max_append_ratio": self.max_append_ratio,
+            "max_feature_z": self.max_feature_z,
+            "max_target_z": self.max_target_z,
+        }
 
 
 def _names(value: Any, what: str) -> tuple[str, ...]:
@@ -1250,6 +1333,7 @@ class Predictor:
     past: Sequence[str] = ()
     future: Sequence[str] = ()
     selection: Selection | None = None
+    drift: DriftMode | Drift | None = None
 
     def __post_init__(self) -> None:
         """Checks every field and freezes the sequences as tuples.
@@ -1294,6 +1378,8 @@ class Predictor:
             )
         if self.selection is not None:
             set_(self, "selection", Selection.of(self.selection))
+        if self.drift is not None:
+            set_(self, "drift", Drift.of(self.drift))
 
     def __hash__(self) -> int:
         """Hashes by name and spec."""
@@ -1314,6 +1400,8 @@ class Predictor:
                 continue
             if key == "selection":
                 value = load(Selection, value)
+            elif key == "drift" and isinstance(value, Mapping):
+                value = Drift.of(value)
             values[key] = value
         values.setdefault("context", "")
         values.setdefault("model", "")
@@ -1347,6 +1435,9 @@ def spec_json(values: Mapping[str, Any], *, partial: bool) -> dict[str, Any]:
             value = ref_of(value)
         elif key == "selection" and value is not None:
             value = Selection.of(value).to_json()
+        elif key == "drift" and value is not None:
+            normalized = Drift.of(value)
+            value = normalized if isinstance(normalized, str) else normalized.to_json()
         elif key == "quantiles" and value is not None:
             value = list(quantile_levels(value))
         elif isinstance(value, tuple):
