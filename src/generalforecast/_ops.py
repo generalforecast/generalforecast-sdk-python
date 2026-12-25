@@ -97,7 +97,7 @@ from generalforecast.types import (
 class Parallel:
     """Execute independent HTTP requests concurrently (e.g. GCS composite upload parts)."""
 
-    requests: tuple[_http.Request, ...]
+    requests: tuple[_http.Request | Callable[[], _http.Request], ...]
     concurrency: int = 8
 
 
@@ -746,13 +746,10 @@ def _send(
         and len(parts) >= 2
     ):
         reqs = tuple(
-            _http.upload_part(
-                part["url"],
-                bytes(
-                    upload.body[
-                        int(part["offset"]) : int(part["offset"]) + int(part["size"])
-                    ]
-                ),
+            (
+                lambda u=part["url"], o=int(part["offset"]), s=int(part["size"]): (
+                    _http.upload_part(u, bytes(upload.body[o : o + s]))
+                )
             )
             for part in parts
         )

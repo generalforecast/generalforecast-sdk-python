@@ -317,7 +317,12 @@ class Client(_Base):
 
             workers = min(max(1, step.concurrency), max(1, len(step.requests)))
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-                return list(pool.map(self._send, step.requests))
+                return list(
+                    pool.map(
+                        lambda item: self._send(item() if callable(item) else item),
+                        step.requests,
+                    )
+                )
         if isinstance(step, _ops.Exclusive):
             self._hold(step, held if held is not None else [])
         elif isinstance(step, _ops.Sleep):
@@ -484,8 +489,9 @@ class AsyncClient(_Base):
         if isinstance(step, _ops.Parallel):
             sem = asyncio.Semaphore(max(1, step.concurrency))
 
-            async def _run_one(req: _http.Request) -> Any:
+            async def _run_one(item: Any) -> Any:
                 async with sem:
+                    req = item() if callable(item) else item
                     return await self._send(req)
 
             return list(await asyncio.gather(*(_run_one(r) for r in step.requests)))
@@ -591,7 +597,14 @@ def _drive(
                     with concurrent.futures.ThreadPoolExecutor(
                         max_workers=workers
                     ) as pool:
-                        result = list(pool.map(transport.send, step.requests))
+                        result = list(
+                            pool.map(
+                                lambda item: transport.send(
+                                    item() if callable(item) else item
+                                ),
+                                step.requests,
+                            )
+                        )
                 elif isinstance(step, _ops.Sleep):
                     time.sleep(step.seconds)
                 elif isinstance(step, _ops.Say):

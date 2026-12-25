@@ -40,10 +40,12 @@ def test_parallel_composite_upload_sends_parts_and_composes() -> None:
     step = next(gen)
     assert isinstance(step, _ops.Parallel)
     assert len(step.requests) == 2
-    assert step.requests[0].url == "https://gcs.example/part0"
-    assert step.requests[0].body == body[:32]
-    assert step.requests[1].url == "https://gcs.example/part1"
-    assert step.requests[1].body == body[32:]
+    req0 = step.requests[0]() if callable(step.requests[0]) else step.requests[0]
+    req1 = step.requests[1]() if callable(step.requests[1]) else step.requests[1]
+    assert req0.url == "https://gcs.example/part0"
+    assert req0.body == body[:32]
+    assert req1.url == "https://gcs.example/part1"
+    assert req1.body == body[32:]
 
     compose_req = gen.send(None)
     assert isinstance(compose_req, _http.Request)
