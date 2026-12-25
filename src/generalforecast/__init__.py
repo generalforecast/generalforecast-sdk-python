@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     )
     from generalforecast.types import STANDARD_PERMISSIONS as STANDARD_PERMISSIONS
     from generalforecast.types import Batch as Batch
+    from generalforecast.types import Drift as Drift
     from generalforecast.types import Holdout as Holdout
     from generalforecast.types import Predictor as Predictor
     from generalforecast.types import Selection as Selection
@@ -80,6 +81,7 @@ __all__ = [
     "Client",
     "Conflict",
     "ContextWarning",
+    "Drift",
     "Error",
     "Forecaster",
     "Holdout",
@@ -125,6 +127,7 @@ _EXPORTS = {
     "Forecaster": ("generalforecast.estimators", "Forecaster"),
     "Predictor": ("generalforecast.types", "Predictor"),
     "Holdout": ("generalforecast.types", "Holdout"),
+    "Drift": ("generalforecast.types", "Drift"),
     "Selection": ("generalforecast.types", "Selection"),
     "Batch": ("generalforecast.types", "Batch"),
     "STANDARD_PERMISSIONS": ("generalforecast.types", "STANDARD_PERMISSIONS"),
