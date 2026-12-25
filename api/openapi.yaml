@@ -19215,6 +19215,68 @@ components:
           type: integer
           minimum: 1
           maximum: 64
+    AucWeighting:
+      type: object
+      additionalProperties: false
+      description: |
+        With a positive auc_loss_weight, compare each positive query with each
+        negative query in a binary episode. Normalize each class separately
+        and multiply their shares to weight each pair. An episode with no
+        usable mass on either side contributes zero ranking loss. These
+        settings are independent of weighted and apply only during training.
+      properties:
+        basis:
+          type: string
+          enum: [equal, row_weight]
+          description: |
+            Each query counts once by default (equal). With row_weight, each
+            class uses the snapshot weight column. At least one snapshot must
+            name a weight column. Others use one per row.
+        distribution:
+          description: |
+            Allocate weight across negative queries ordered by current predicted
+            positive probability, highest first. Ties split their combined
+            share in proportion to the basis. Defaults to uniform.
+          oneOf:
+          - $ref: '#/components/schemas/AucUniform'
+          - $ref: '#/components/schemas/AucPartial'
+          - $ref: '#/components/schemas/AucExponential'
+    AucUniform:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [uniform]
+    AucPartial:
+      type: object
+      additionalProperties: false
+      required: [kind, max_fpr]
+      properties:
+        kind:
+          type: string
+          enum: [partial]
+        max_fpr:
+          type: number
+          minimum: 1.0e-08
+          maximum: 1
+          description: |
+            Fraction of negative count or weight to include, taking a
+            fractional share at the boundary. Use 0.01 for the first 1%.
+    AucExponential:
+      type: object
+      additionalProperties: false
+      required: [kind, half_life]
+      properties:
+        kind:
+          type: string
+          enum: [exponential]
+        half_life:
+          type: number
+          minimum: 1.0e-08
+          maximum: 1
+          description: Fraction of negative count or weight over which ranking density halves.
     RunCurriculumPlan:
       type: object
       description: |
@@ -19230,6 +19292,18 @@ components:
         per phase (`RunPhasePlan`) and are refused here with 422.
       additionalProperties: false
       properties:
+        auc_loss_weight:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Multiplier for the binary ranking loss added to training log loss. Defaults to 0 (disabled).
+        auc_loss_tau:
+          type: number
+          minimum: 0.001
+          maximum: 100
+          description: Temperature dividing the difference in log odds for each pair. Defaults to 1.
+        auc_weighting:
+          $ref: '#/components/schemas/AucWeighting'
         learning_rate:
           type: number
           minimum: 1.0e-08
@@ -19376,6 +19450,18 @@ components:
           description: how many steps the run trains
         episode_sampling:
           $ref: '#/components/schemas/EpisodeSampling'
+        auc_loss_weight:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: Multiplier for the binary ranking loss added to training log loss. Defaults to 0 (disabled).
+        auc_loss_tau:
+          type: number
+          minimum: 0.001
+          maximum: 100
+          description: Temperature dividing the difference in log odds for each pair. Defaults to 1.
+        auc_weighting:
+          $ref: '#/components/schemas/AucWeighting'
         learning_rate:
           type: number
           minimum: 1.0e-08
@@ -19883,7 +19969,8 @@ components:
             `weighted`). Context rows are drawn alike whatever their weight.
             A weight column is never an input, weighted or not, so a run
             without `weighted` on the same snapshots and seed trains on the
-            same columns and rows.
+            same columns and rows. The binary ranking term uses its own
+            plan.auc_weighting.basis independently of this setting.
         method:
           $ref: '#/components/schemas/RunMethod'
         plan:

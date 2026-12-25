@@ -963,6 +963,17 @@ class Runs(_Sync):
         `version` is left out. `plan` holds the steps and the trainer's
         settings, `{"steps": 1000, "learning_rate": 5e-5}`.
 
+        For binary classification, `plan["auc_loss_weight"]` adds a pairwise
+        ranking penalty to training. By default all positive-negative query
+        pairs count equally. To focus on the highest-scoring 1% of negative
+        weight, use `{"steps": 200, "auc_loss_weight": 1.0, "auc_weighting":
+        {"basis": "row_weight", "distribution": {"kind": "partial",
+        "max_fpr": 0.01}}}`. Use `{"kind": "exponential", "half_life": 0.01}`
+        for a gradual taper, or `{"kind": "uniform"}` for the full range.
+        The basis is `"equal"` for counts or `"row_weight"` for the snapshot
+        weight column on both sides. Each episode normalizes each class
+        separately. The ranking term is independent of `weighted`.
+
         `phases` in place of `data` trains a curriculum: 1 to 16 phases,
         each `{"name", "data", "plan"}` with a plan of its `steps`,
         `episode_sampling` and `episodes_per_step`; `plan` then holds the
