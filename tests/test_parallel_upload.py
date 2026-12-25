@@ -55,7 +55,7 @@ def test_parallel_composite_upload_sends_parts_and_composes() -> None:
     try:
         gen.send({"snapshot": {"name": "snap-1"}})
     except StopIteration as stop:
-        assert stop.value is True
+        assert stop.value == {"snapshot": {"name": "snap-1"}}
     else:
         raise AssertionError("expected StopIteration")
 

@@ -755,8 +755,8 @@ def _send(
         )
         try:
             yield Parallel(reqs, concurrency=min(8, len(reqs)))
-            yield compose(len(reqs))
-            return True
+            reply = yield compose(len(reqs))
+            return getattr(reply, "result", reply)
         except Error:
             # Fall back to single-stream resumable upload URL if parallel compose fails.
             if not url:
@@ -2513,7 +2513,7 @@ def _snapshot_upload(
         "chunk_bytes": opened.get("chunk_bytes") or limits.chunk_bytes,
         "route": opened.get("route") or "resumable",
     }
-    yield from _send(
+    composed = yield from _send(
         name,
         upload,
         target,
@@ -2522,10 +2522,7 @@ def _snapshot_upload(
         (lambda: _ask_held(name, target, len(parquet))) if target["url"] else None,
         compose=lambda count: _http.snapshots_compose(name, count),
     )
-    found = load(Snapshot, opened)
-    if target.get("parts"):
-        reply = yield _http.snapshots_get(name)
-        found = load(Snapshot, reply.result)
+    found = load(Snapshot, composed if isinstance(composed, Mapping) else opened)
     attempt = 0
     while wait and found.state not in UPLOAD_DONE:
         yield Say(f"Verifying {name}")
