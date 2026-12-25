@@ -29,8 +29,8 @@ if TYPE_CHECKING:
 
 QUERY_PART_BYTES = 8 * 1024 * 1024
 """The most Arrow bytes of queries one prediction request carries."""
-QUERY_PART_ROWS = 100_000
-"""The most query rows one prediction request carries, a model's `transport.query_rows`."""
+QUERY_PART_ROWS = 16_384
+"""The most query rows one prediction request carries."""
 
 FILE_FORMATS = {
     ".csv": "csv",
