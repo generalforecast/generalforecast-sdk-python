@@ -230,6 +230,19 @@ def contexts_bytes(name: str, version: int, offset: int, chunk: bytes) -> Reques
     )
 
 
+def upload_part(url: str, chunk: bytes) -> Request:
+    """Sends one parallel composite upload part to a signed V4 PUT URL."""
+    return Request(
+        "PUT",
+        "",
+        url=url,
+        body=chunk,
+        content_type=OCTETS,
+        envelope=False,
+        retry=True,
+    )
+
+
 def upload_chunk(url: str, chunk: bytes, offset: int, total: int) -> Request:
     """Sends one chunk to a signed resumable upload URL, without a credential.
 
@@ -662,6 +675,18 @@ def snapshots_open(payload: Mapping[str, Any]) -> Request:
     """Opens a resumable Parquet upload of a training snapshot (3.8b)."""
     return Request(
         "POST", "/snapshots", "snapshot", payload["name"], payload=payload, retry=True
+    )
+
+
+def snapshots_compose(name: str, parts: int) -> Request:
+    """Composes parallel-uploaded GCS parts into the final snapshot and verifies it."""
+    return Request(
+        "POST",
+        f"/snapshots/{_segment(name)}/compose",
+        "snapshot",
+        name,
+        payload={"parts": parts},
+        retry=True,
     )
 
 

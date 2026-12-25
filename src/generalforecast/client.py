@@ -312,6 +312,12 @@ class Client(_Base):
     def _step(self, step: Any, held: list[str] | None = None) -> Any:
         if isinstance(step, _http.Request):
             return self._send(step)
+        if isinstance(step, _ops.Parallel):
+            import concurrent.futures
+
+            workers = min(max(1, step.concurrency), max(1, len(step.requests)))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                return list(pool.map(self._send, step.requests))
         if isinstance(step, _ops.Exclusive):
             self._hold(step, held if held is not None else [])
         elif isinstance(step, _ops.Sleep):
@@ -475,6 +481,14 @@ class AsyncClient(_Base):
     async def _step(self, step: Any, held: list[str] | None = None) -> Any:
         if isinstance(step, _http.Request):
             return await self._send(step)
+        if isinstance(step, _ops.Parallel):
+            sem = asyncio.Semaphore(max(1, step.concurrency))
+
+            async def _run_one(req: _http.Request) -> Any:
+                async with sem:
+                    return await self._send(req)
+
+            return list(await asyncio.gather(*(_run_one(r) for r in step.requests)))
         if isinstance(step, _ops.Exclusive):
             await self._hold(step, held if held is not None else [])
         elif isinstance(step, _ops.Sleep):
@@ -570,6 +584,14 @@ def _drive(
             try:
                 if isinstance(step, _http.Request):
                     result = transport.send(step)
+                elif isinstance(step, _ops.Parallel):
+                    import concurrent.futures
+
+                    workers = min(max(1, step.concurrency), max(1, len(step.requests)))
+                    with concurrent.futures.ThreadPoolExecutor(
+                        max_workers=workers
+                    ) as pool:
+                        result = list(pool.map(transport.send, step.requests))
                 elif isinstance(step, _ops.Sleep):
                     time.sleep(step.seconds)
                 elif isinstance(step, _ops.Say):
