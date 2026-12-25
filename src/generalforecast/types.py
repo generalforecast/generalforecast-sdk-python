@@ -1227,7 +1227,12 @@ class Drift:
         set_ = object.__setattr__
         for key in DRIFT_FIELDS:
             raw = getattr(self, key)
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw) or raw < 0.0:
+            if (
+                isinstance(raw, bool)
+                or not isinstance(raw, (int, float))
+                or not math.isfinite(raw)
+                or raw < 0.0
+            ):
                 raise InvalidInput(
                     f"`drift.{key}` must be a non-negative finite number",
                     param=f"drift.{key}",

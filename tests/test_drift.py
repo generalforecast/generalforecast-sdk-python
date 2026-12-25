@@ -55,7 +55,11 @@ def test_predictor_drift_roundtrips_through_load_and_partial_spec() -> None:
             "context": "cards",
             "model": "causilo-1.5",
             "target": "price",
-            "drift": {"max_append_ratio": 0.5, "max_feature_z": 0.4, "max_target_z": 0.3},
+            "drift": {
+                "max_append_ratio": 0.5,
+                "max_feature_z": 0.4,
+                "max_target_z": 0.3,
+            },
         }
     )
     assert loaded_obj.drift == Drift(0.5, 0.4, 0.3)
@@ -69,7 +73,13 @@ def test_predictor_drift_roundtrips_through_load_and_partial_spec() -> None:
 
 def test_predictor_drift_validation() -> None:
     with pytest.raises(InvalidInput) as bad_mode:
-        gf.Predictor("pricing", context="cards", model="causilo-1.5", target="price", drift="fast")  # type: ignore[arg-type]
+        gf.Predictor(
+            "pricing",
+            context="cards",
+            model="causilo-1.5",
+            target="price",
+            drift="fast",
+        )  # type: ignore[arg-type]
     assert bad_mode.value.param == "drift"
 
     with pytest.raises(InvalidInput) as bad_threshold:
