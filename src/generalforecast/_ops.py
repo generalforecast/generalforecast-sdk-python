@@ -94,6 +94,14 @@ from generalforecast.types import (
 
 
 @dataclass(frozen=True)
+class Parallel:
+    """Execute independent HTTP requests concurrently (e.g. GCS composite upload parts)."""
+
+    requests: tuple[_http.Request | Callable[[], _http.Request], ...]
+    concurrency: int = 8
+
+
+@dataclass(frozen=True)
 class Sleep:
     """Wait this many seconds."""
 
@@ -711,22 +719,15 @@ def _send(
     held: int,
     plane: Callable[[int, bytes], _http.Request],
     ask: Callable[[], Op] | None,
+    compose: Callable[[int], _http.Request] | None = None,
 ) -> Op:
     """Sends an upload's bytes from `held` on, by the route the service gave.
 
-    `route: single` is one request of every byte; `resumable` is chunks of
-    `chunk_bytes`, to the signed `url` or, with none, the plane's bytes
-    route (`plane`). A chunk that fails is sent again after a wait that
-    doubles, from where the service says it holds the bytes to (`ask`, or
-    the refusal's `actual`); the upload stops after CHUNK_TRIES failures in
-    a row, and a run of the same upload goes on from there.
-
-    Returns whether the service said it held every byte; False when its
-    session ended first, as once a dropped connection lost the answer to
-    the last chunk.
-
-    Raises:
-        Error: The last failure, once CHUNK_TRIES chunks in a row failed.
+    When the service supplies signed parallel composite upload `parts` and
+    `compose` is given (and `held == 0`), uploads all parts concurrently via
+    `Parallel` and triggers server-side GCS compose + fast verification.
+    Falls back seamlessly to sequential resumable upload if parallel upload
+    is unavailable or fails.
     """
     url = target.get("url")
     total = upload.size
@@ -737,6 +738,29 @@ def _send(
         f"{_data.size(total)}"
     )
     yield Say(first, log=first)
+    parts = target.get("parts")
+    if (
+        held == 0
+        and compose is not None
+        and isinstance(parts, list)
+        and len(parts) >= 2
+    ):
+        reqs = tuple(
+            (
+                lambda u=part["url"], o=int(part["offset"]), s=int(part["size"]): (
+                    _http.upload_part(u, bytes(upload.body[o : o + s]))
+                )
+            )
+            for part in parts
+        )
+        try:
+            yield Parallel(reqs, concurrency=min(8, len(reqs)))
+            reply = yield compose(len(reqs))
+            return getattr(reply, "result", reply)
+        except Error:
+            # Fall back to single-stream resumable upload URL if parallel compose fails.
+            if not url:
+                raise
     while offset < total:
         if offset:
             yield Say(
@@ -2485,18 +2509,31 @@ def _snapshot_upload(
     )
     target = {
         "url": opened.get("url"),
+        "parts": opened.get("parts"),
         "chunk_bytes": opened.get("chunk_bytes") or limits.chunk_bytes,
         "route": opened.get("route") or "resumable",
     }
-    yield from _send(
+    composed = yield from _send(
         name,
         upload,
         target,
         0,
         lambda offset, piece: _http.snapshots_bytes(name, piece, offset, len(parquet)),
         (lambda: _ask_held(name, target, len(parquet))) if target["url"] else None,
+        compose=lambda count: _http.snapshots_compose(name, count),
     )
-    found = load(Snapshot, opened)
+    composed_data = (
+        composed["snapshot"]
+        if isinstance(composed, Mapping)
+        and isinstance(composed.get("snapshot"), Mapping)
+        else composed
+    )
+    found = load(
+        Snapshot,
+        composed_data
+        if isinstance(composed_data, Mapping) and "name" in composed_data
+        else opened,
+    )
     attempt = 0
     while wait and found.state not in UPLOAD_DONE:
         yield Say(f"Verifying {name}")
