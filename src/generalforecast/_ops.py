@@ -747,11 +747,17 @@ def _send(
     )
     yield Say(first, log=first)
     parts = target.get("parts")
+    max_part = (
+        max((int(part["size"]) for part in parts), default=0)
+        if isinstance(parts, list) and parts
+        else 0
+    )
     if (
         held == 0
         and compose is not None
         and isinstance(parts, list)
         and len(parts) >= 2
+        and 0 < max_part <= 256 * 1024 * 1024
     ):
         reqs = tuple(
             (
@@ -761,8 +767,9 @@ def _send(
             )
             for part in parts
         )
+        concurrency = max(1, min(8, len(reqs), (512 * 1024 * 1024) // max_part))
         try:
-            yield Parallel(reqs, concurrency=min(8, len(reqs)))
+            yield Parallel(reqs, concurrency=concurrency)
             reply = yield compose(len(reqs))
             return getattr(reply, "result", reply)
         except Error:
