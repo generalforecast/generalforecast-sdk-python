@@ -230,6 +230,18 @@ def contexts_bytes(name: str, version: int, offset: int, chunk: bytes) -> Reques
     )
 
 
+def contexts_compose(name: str, version: int, parts: int) -> Request:
+    """Composes parallel-uploaded GCS parts into a context version's snapshot object."""
+    return Request(
+        "POST",
+        f"/contexts/{_segment(name)}/versions/{version}/compose",
+        "context",
+        name,
+        payload={"parts": parts},
+        retry=True,
+    )
+
+
 def upload_part(url: str, chunk: bytes) -> Request:
     """Sends one parallel composite upload part to a signed V4 PUT URL."""
     return Request(

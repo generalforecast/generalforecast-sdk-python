@@ -640,6 +640,8 @@ def _upload_version(
             "chunk_bytes": int(chunk),
             "route": opening.get("route") or "resumable",
         }
+        if opening.get("parts"):
+            target["parts"] = opening["parts"]
         _uploads.save(upload, where, name, target)
     sent = yield from _send(
         name,
@@ -648,7 +650,13 @@ def _upload_version(
         held,
         _plane_chunk(name, target),
         lambda: _ask_held(name, target, upload.size),
+        compose=lambda count: _http.contexts_compose(
+            name, int(target["version"]), count
+        ),
     )
+    if isinstance(sent, Mapping) and sent.get("state") == "ready":
+        _uploads.forget(upload)
+        return load(Context, sent)
     reply = yield _http.contexts_get(name)
     found = load(Context, reply.result)
     if not sent and found.version != target["version"]:
@@ -739,11 +747,17 @@ def _send(
     )
     yield Say(first, log=first)
     parts = target.get("parts")
+    max_part = (
+        max((int(part["size"]) for part in parts), default=0)
+        if isinstance(parts, list) and parts
+        else 0
+    )
     if (
         held == 0
         and compose is not None
         and isinstance(parts, list)
         and len(parts) >= 2
+        and 0 < max_part <= 256 * 1024 * 1024
     ):
         reqs = tuple(
             (
@@ -753,8 +767,9 @@ def _send(
             )
             for part in parts
         )
+        concurrency = max(1, min(8, len(reqs), (512 * 1024 * 1024) // max_part))
         try:
-            yield Parallel(reqs, concurrency=min(8, len(reqs)))
+            yield Parallel(reqs, concurrency=concurrency)
             reply = yield compose(len(reqs))
             return getattr(reply, "result", reply)
         except Error:
