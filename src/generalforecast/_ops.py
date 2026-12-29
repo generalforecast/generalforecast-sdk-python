@@ -640,6 +640,8 @@ def _upload_version(
             "chunk_bytes": int(chunk),
             "route": opening.get("route") or "resumable",
         }
+        if opening.get("parts"):
+            target["parts"] = opening["parts"]
         _uploads.save(upload, where, name, target)
     sent = yield from _send(
         name,
@@ -648,7 +650,13 @@ def _upload_version(
         held,
         _plane_chunk(name, target),
         lambda: _ask_held(name, target, upload.size),
+        compose=lambda count: _http.contexts_compose(
+            name, int(target["version"]), count
+        ),
     )
+    if isinstance(sent, Mapping) and sent.get("state") == "ready":
+        _uploads.forget(upload)
+        return load(Context, sent)
     reply = yield _http.contexts_get(name)
     found = load(Context, reply.result)
     if not sent and found.version != target["version"]:
