@@ -68,8 +68,8 @@ def model(
     task: str,
     *,
     family: str | None = None,
-    context_rows: int = 100000,
-    inputs: int = 512,
+    context_rows: int = 10_000_000,
+    inputs: int = 10_000,
 ) -> dict[str, Any]:
     """A catalog entry as the plane serves one, shaped as the contract's `models.list` example.
 
@@ -78,11 +78,18 @@ def model(
     """
     entry = contract.example("models.list")["models"][0]
     pinned = digest(full)
+    accept_cells = min(5_120_000_000, 10_000_000 * inputs)
+    whole_cells = min(accept_cells, context_rows * inputs)
     limits = {
         **entry["limits"],
         "context_rows": context_rows,
         "inputs": inputs,
-        "whole": {"rows": context_rows, "cells": context_rows * inputs},
+        "accept": {
+            **entry["limits"]["accept"],
+            "columns": inputs,
+            "cells": accept_cells,
+        },
+        "whole": {"rows": context_rows, "cells": whole_cells},
     }
     entry.update(
         model=f"{full}@{pinned}", name=full, short=short, task=task, family=family or short,
@@ -98,17 +105,17 @@ CATALOG = [
     model("general-forecast/tabicl-v2-classifier", "tabicl-v2", "classification", family="tabicl"),
     model("general-forecast/tabicl-v2-regressor", "tabicl-v2", "regression", family="tabicl"),
     model("general-forecast/kumo-tabular-medium-classifier", "kumo-medium", "classification",
-          family="kumo", context_rows=60000),
+          family="kumo"),
     model("general-forecast/kumo-tabular-medium-regressor", "kumo-medium", "regression",
-          family="kumo", context_rows=60000),
+          family="kumo"),
     model("general-forecast/kumo-tabular-small-classifier", "kumo-small", "classification",
-          family="kumo", context_rows=60000),
+          family="kumo"),
     model("general-forecast/kumo-tabular-small-regressor", "kumo-small", "regression",
-          family="kumo", context_rows=60000),
+          family="kumo"),
     model("general-forecast/kumo-tabular-large-classifier", "kumo-large", "classification",
-          family="kumo", context_rows=60000),
-    model("general-forecast/mitra-2-classifier", "mitra-2", "classification", context_rows=5120),
-    model("general-forecast/mitra-2-regressor", "mitra-2", "regression", context_rows=5120),
+          family="kumo"),
+    model("general-forecast/mitra-2-classifier", "mitra-2", "classification", context_rows=1024, inputs=64),
+    model("general-forecast/mitra-2-regressor", "mitra-2", "regression", context_rows=1024, inputs=64),
     model("general-forecast/chronos-2", "chronos-2", "forecast", inputs=8),
     model("general-forecast/timestral-209m", "timestral-209m", "forecast", inputs=8),
 ]  # fmt: skip
