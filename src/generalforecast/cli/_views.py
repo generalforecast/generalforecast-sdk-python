@@ -897,23 +897,25 @@ def key_changed(verb: str) -> Any:
 
 
 def models_list(call: Call, models: list[Model]) -> None:
-    """One row per model family: its tasks, and the context rows and inputs it was measured to."""
+    """One row per model family: its tasks, and the context rows, inputs and cells it accepts."""
     families: dict[str, list[Model]] = {}
     for model in models:
         families.setdefault(model.short or model.id, []).append(model)
     rows = []
     for short, found in families.items():
         limits = next((m.limits for m in found if m.limits), None)
+        accept = limits.accept if limits else None
         rows.append(
             [
                 short,
                 ", ".join(dict.fromkeys(m.task or "" for m in found if m.task)),
                 count(limits.context_rows) if limits and limits.context_rows else "",
                 count(limits.inputs) if limits and limits.inputs else "",
+                count(accept.cells) if accept and accept.cells else "",
             ]
         )
-    header = ["Model", "Tasks", "Context rows", "Inputs"]
-    call.out.table(header, rows, align="<<>>", drop=(3, 2))
+    header = ["Model", "Tasks", "Context rows", "Inputs", "Cells"]
+    call.out.table(header, rows, align="<<>>>", drop=(4, 3, 2))
 
 
 def models_get(call: Call, model: Model) -> None:
@@ -923,11 +925,13 @@ def models_get(call: Call, model: Model) -> None:
         rows.append(("Base", model.base or ""))
     limits = model.limits
     if limits is not None:
+        cells = limits.accept.cells if limits.accept else None
         parts = [
             f"{count(value)} {noun}"
             for value, noun in (
                 (limits.context_rows, "context rows"),
                 (limits.inputs, "inputs"),
+                (cells, "cells"),
             )
             if value
         ]

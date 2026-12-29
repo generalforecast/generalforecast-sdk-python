@@ -31,8 +31,9 @@ def test_list_and_get_return_the_same_model_shape(fake):
     one = gf.models.get("tabicl-v2", task="classification")
     assert one == next(m for m in models if m.id == one.id)
     # `limits` are the model's own, as the engine's catalog gives them.
-    assert one.kind == "catalog" and one.limits.context_rows == 100000
-    assert one.limits.inputs == 512 and one.limits.transport.query_rows == 1_000_000
+    assert one.kind == "catalog" and one.limits.context_rows == 10_000_000
+    assert one.limits.inputs == 10_000 and one.limits.transport.query_rows == 1_000_000
+    assert one.limits.accept.cells == 5_120_000_000
     assert one.digest and one.digest.startswith("sha256:")
     assert one.trained_on.rows == 100000
     with pytest.raises(gf.AmbiguousReference):

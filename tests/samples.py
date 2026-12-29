@@ -27,27 +27,30 @@ from tests import fake as service
 from tests.fake import NOW, TOKEN, Fake
 
 
-def _model(full: str, short: str, task: str, rows: int) -> dict[str, Any]:
-    """A catalog entry with the engine catalog's limits: a forecaster takes 8 inputs, a tabular model 10,000."""
+def _model(
+    full: str, short: str, task: str, rows: int, inputs: int | None = None
+) -> dict[str, Any]:
+    """A catalog entry with the engine catalog's limits."""
     family = short.split("-")[0]
-    inputs = 8 if task == "forecast" else 10000
+    if inputs is None:
+        inputs = 8 if task == "forecast" else 10_000
     return service.model(f"general-forecast/{full}", short, task, family=family,
                          context_rows=rows, inputs=inputs)  # fmt: skip
 
 
 CATALOG = [
-    _model("kumo-tabular-small-classifier", "kumo-small", "classification", 60000),
-    _model("kumo-tabular-small-regressor", "kumo-small", "regression", 60000),
-    _model("kumo-tabular-medium-classifier", "kumo-medium", "classification", 60000),
-    _model("kumo-tabular-medium-regressor", "kumo-medium", "regression", 60000),
-    _model("kumo-tabular-large-classifier", "kumo-large", "classification", 60000),
-    _model("kumo-tabular-large-regressor", "kumo-large", "regression", 60000),
-    _model("tabicl-v2-classifier", "tabicl-v2", "classification", 100000),
-    _model("tabicl-v2-regressor", "tabicl-v2", "regression", 100000),
-    _model("mitra-2-classifier", "mitra-2", "classification", 5120),
-    _model("mitra-2-regressor", "mitra-2", "regression", 5120),
-    _model("chronos-2", "chronos-2", "forecast", 100000),
-    _model("timestral-209m", "timestral-209m", "forecast", 100000),
+    _model("kumo-tabular-small-classifier", "kumo-small", "classification", 10_000_000),
+    _model("kumo-tabular-small-regressor", "kumo-small", "regression", 10_000_000),
+    _model("kumo-tabular-medium-classifier", "kumo-medium", "classification", 10_000_000),
+    _model("kumo-tabular-medium-regressor", "kumo-medium", "regression", 10_000_000),
+    _model("kumo-tabular-large-classifier", "kumo-large", "classification", 10_000_000),
+    _model("kumo-tabular-large-regressor", "kumo-large", "regression", 10_000_000),
+    _model("tabicl-v2-classifier", "tabicl-v2", "classification", 10_000_000),
+    _model("tabicl-v2-regressor", "tabicl-v2", "regression", 10_000_000),
+    _model("mitra-2-classifier", "mitra-2", "classification", 1_024, inputs=64),
+    _model("mitra-2-regressor", "mitra-2", "regression", 1_024, inputs=64),
+    _model("chronos-2", "chronos-2", "forecast", 10_000_000),
+    _model("timestral-209m", "timestral-209m", "forecast", 10_000_000),
 ]  # fmt: skip
 
 ADULT_COLUMNS = [
