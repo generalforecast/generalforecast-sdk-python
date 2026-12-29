@@ -770,12 +770,16 @@ def _send(
         concurrency = max(1, min(8, len(reqs), (512 * 1024 * 1024) // max_part))
         try:
             yield Parallel(reqs, concurrency=concurrency)
-            reply = yield compose(len(reqs))
-            return getattr(reply, "result", reply)
         except Error:
-            # Fall back to single-stream resumable upload URL if parallel compose fails.
+            # Fall back to single-stream resumable upload URL if parallel part upload fails.
             if not url:
                 raise
+        else:
+            # Do not fall back to the if_generation_match=0 resumable URL after compose:
+            # compose may have already created the target object in GCS, so re-uploading
+            # the entire file would fail with 412 Precondition Failed on the final chunk.
+            reply = yield compose(len(reqs))
+            return getattr(reply, "result", reply)
     while offset < total:
         if offset:
             yield Say(
