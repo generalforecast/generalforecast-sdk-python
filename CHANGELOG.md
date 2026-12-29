@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.4
+
+- Add predictor drift policies (`gf.Drift` and `off`/`auto`/`allow` presets)
+  for live contexts.
+- Auto-chunk large and wide prediction queries into parts of at most `16,384`
+  rows (`8 MiB`) per request.
+- Use parallel GCS composite uploads and `:compose` verification for multi-part
+  context and snapshot uploads, keeping resumable upload fallback only before
+  `:compose` is invoked.
+- Show accepted cell limits (`Cells`) in `gf models list` and `gf models get`.
+
 ## 0.3.3
 
 - List retained steps with `run.checkpoints` and serve a step with
