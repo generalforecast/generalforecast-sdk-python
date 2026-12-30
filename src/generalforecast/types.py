@@ -1744,6 +1744,7 @@ class Predictions:
     notes: tuple[str, ...] = ()
     calls: int = 0
     warnings: tuple[str, ...] = ()
+    explanation: Mapping[str, Any] | None = None
 
     def to_pandas(self) -> pandas.DataFrame:
         """The predictions as a DataFrame."""

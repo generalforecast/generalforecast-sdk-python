@@ -489,6 +489,7 @@ class Predictors(_Sync):
         request_id: str | None = None,
         precision: Precision = "fast",
         selection: Selection | Mapping[str, Any] | None = None,
+        explain: bool | Mapping[str, Any] | None = None,
     ) -> Predictions:
         """Scores queries; they go as Arrow, in parts of at most 8 MiB and 16,384 rows.
 
@@ -508,6 +509,10 @@ class Predictors(_Sync):
         predictor's selection whole: a field it leaves out takes the
         service's default, not the predictor's value. It is checked before
         anything is sent.
+
+        `explain`, when True or a mapping of GF-SHAP options, attaches
+        deterministic per-row feature attributions, reason codes, and an
+        immutable audit receipt on `result.explanation`.
         """
         return self._run(
             _ops.predictor_predict(
@@ -518,6 +523,89 @@ class Predictors(_Sync):
                 request_id=request_id,
                 precision=precision,
                 selection=selection,
+                explain=explain,
+            )
+        )
+
+    def explain(
+        self,
+        predictor: str | PredictorInfo,
+        queries: DataLike,
+        *,
+        env: str = "production",
+        as_of: datetime | str | None = None,
+        request_id: str | None = None,
+        precision: Precision = "fast",
+        mode: str = "fast",
+        baseline: str = "missing",
+        reference_row: Mapping[str, Any] | Sequence[float] | None = None,
+        target: str | None = None,
+        class_label: Any = None,
+        quantile: float = 0.5,
+        top_k: int | None = None,
+        feature_groups: Mapping[str, Sequence[str]] | None = None,
+        interactions: bool = False,
+        context_attributions: int = 0,
+        counterfactuals: Mapping[str, Any] | None = None,
+        max_coalitions: int | None = None,
+    ) -> Predictions:
+        """Scores and explains `queries` via General Forecast Explain (GF-SHAP, GF-Context, counterfactuals)."""
+        spec: dict[str, Any] = {
+            "mode": mode,
+            "baseline": baseline,
+            "quantile": quantile,
+            "interactions": interactions,
+            "context_attributions": context_attributions,
+        }
+        if reference_row is not None:
+            spec["reference_row"] = reference_row
+        if target is not None:
+            spec["target"] = target
+        if class_label is not None:
+            spec["class_label"] = class_label
+        if top_k is not None:
+            spec["top_k"] = top_k
+        if feature_groups is not None:
+            spec["feature_groups"] = {k: list(v) for k, v in feature_groups.items()}
+        if counterfactuals is not None:
+            spec["counterfactuals"] = dict(counterfactuals)
+        if max_coalitions is not None:
+            spec["max_coalitions"] = max_coalitions
+        return self._run(
+            _ops.predictor_explain(
+                predictor,
+                queries,
+                env=env,
+                as_of=as_of,
+                request_id=request_id,
+                precision=precision,
+                explain=spec,
+            )
+        )
+
+    def model_card(
+        self,
+        predictor: str | PredictorInfo,
+        *,
+        env: str = "production",
+        target: str | None = None,
+        class_label: Any = None,
+        quantile: float | None = None,
+        n_knots: int = 11,
+        max_eval_rows: int = 128,
+        as_of: datetime | str | None = None,
+    ) -> dict[str, Any]:
+        """Builds a deterministic GF-GA2M global model card for SR 11-7 / NAIC / EU AI Act review."""
+        return self._run(
+            _ops.predictor_model_card(
+                predictor,
+                env=env,
+                target=target,
+                class_label=class_label,
+                quantile=quantile,
+                n_knots=n_knots,
+                max_eval_rows=max_eval_rows,
+                as_of=as_of,
             )
         )
 

@@ -1718,6 +1718,7 @@ def predictions_of(reply: _http.Reply) -> Predictions:
         notes=tuple(str(n) for n in result.get("notes") or ()),
         calls=int(used("calls", 0)),
         warnings=tuple(str(w) for w in result.get("warnings") or ()),
+        explanation=result.get("explanation"),
     )
 
 
@@ -1847,6 +1848,7 @@ def predictor_predict(
     request_id: str | None = None,
     precision: str = "fast",
     selection: Any = None,
+    explain: bool | Mapping[str, Any] | None = None,
 ) -> Op:
     """Scores queries with a predictor, in parts by bytes and rows; `selection` reads its context for this call."""
     name = name_of(predictor, "predictor")
@@ -1855,6 +1857,8 @@ def predictor_predict(
         payload["as_of"] = (
             as_of.isoformat() if isinstance(as_of, datetime) else str(as_of)
         )
+    if explain is not None and explain is not False:
+        payload["explain"] = {} if explain is True else dict(explain)
     return (
         yield from _scored(
             queries,
@@ -1863,6 +1867,63 @@ def predictor_predict(
             request_id=request_id,
         )
     )
+
+
+def predictor_explain(
+    predictor: Any,
+    queries: Any,
+    *,
+    env: str,
+    as_of: Any = None,
+    request_id: str | None = None,
+    precision: str = "fast",
+    explain: Mapping[str, Any] | None = None,
+) -> Op:
+    """Scores and explains queries via `/predictors/{name}/explain`."""
+    name = name_of(predictor, "predictor")
+    payload: dict[str, Any] = {**precision_json(precision)}
+    if as_of is not None:
+        payload["as_of"] = (
+            as_of.isoformat() if isinstance(as_of, datetime) else str(as_of)
+        )
+    if explain:
+        payload["explain"] = dict(explain)
+    return (
+        yield from _scored(
+            queries,
+            lambda part: _http.predictors_explain(name, env, payload, part),
+            f"explaining with {name} in {env}",
+            request_id=request_id,
+        )
+    )
+
+
+def predictor_model_card(
+    predictor: Any,
+    *,
+    env: str = "production",
+    target: str | None = None,
+    class_label: Any = None,
+    quantile: float | None = None,
+    n_knots: int = 11,
+    max_eval_rows: int = 128,
+    as_of: Any = None,
+) -> Op:
+    """Builds a GF-GA2M global model card via `/predictors/{name}/model-card`."""
+    name = name_of(predictor, "predictor")
+    payload: dict[str, Any] = {"n_knots": n_knots, "max_eval_rows": max_eval_rows}
+    if target is not None:
+        payload["target"] = target
+    if class_label is not None:
+        payload["class_label"] = class_label
+    if quantile is not None:
+        payload["quantile"] = quantile
+    if as_of is not None:
+        payload["as_of"] = (
+            as_of.isoformat() if isinstance(as_of, datetime) else str(as_of)
+        )
+    reply = yield _http.predictors_model_card(name, env, payload)
+    return reply.result or {}
 
 
 def predictor_move(
