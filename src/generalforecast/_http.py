@@ -675,9 +675,7 @@ def predictors_explain(
     )
 
 
-def predictors_model_card(
-    name: str, env: str, payload: Mapping[str, Any]
-) -> Request:
+def predictors_model_card(name: str, env: str, payload: Mapping[str, Any]) -> Request:
     """Builds a GF-GA2M global model card for a predictor's `env` environment."""
     return Request(
         "POST",

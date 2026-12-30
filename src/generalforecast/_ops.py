@@ -1752,7 +1752,9 @@ def _merge_explanations(parts: Sequence[Predictions]) -> Mapping[str, Any] | Non
             for ex in explanations:
                 merged.extend(ex.get(key) or ())
             first[key] = merged
-    audits = [ex["audit"] for ex in explanations if isinstance(ex.get("audit"), Mapping)]
+    audits = [
+        ex["audit"] for ex in explanations if isinstance(ex.get("audit"), Mapping)
+    ]
     if audits:
         merged_audit = dict(audits[0])
         merged_audit["completeness_error"] = max(
