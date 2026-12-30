@@ -859,6 +859,7 @@ class Models(_Sync):
         request_id: str | None = None,
         precision: Precision = "fast",
         selection: Selection | Mapping[str, Any] | None = None,
+        explain: bool | Mapping[str, Any] | None = None,
         **predictor_fields: Any,
     ) -> Predictions:
         """Scores queries with a model and a context sent once by digest.
@@ -892,6 +893,7 @@ class Models(_Sync):
                 fields={**predictor_fields, "selection": selection},
                 request_id=request_id,
                 precision=precision,
+                explain=explain,
             )
         )
 
@@ -1794,6 +1796,7 @@ class AsyncModels(_Async):
         request_id: str | None = None,
         precision: Precision = "fast",
         selection: Selection | Mapping[str, Any] | None = None,
+        explain: bool | Mapping[str, Any] | None = None,
         **predictor_fields: Any,
     ) -> Predictions:
         """See `Models.predict`."""
@@ -1808,6 +1811,7 @@ class AsyncModels(_Async):
                 fields={**predictor_fields, "selection": selection},
                 request_id=request_id,
                 precision=precision,
+                explain=explain,
             )
         )
 

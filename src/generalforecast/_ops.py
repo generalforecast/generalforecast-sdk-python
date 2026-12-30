@@ -1733,6 +1733,8 @@ def _merge_explanations(parts: Sequence[Predictions]) -> Mapping[str, Any] | Non
     row_keys = (
         "attributions",
         "predictions",
+        "base_values",
+        "explained_classes",
         "group_attributions",
         "reason_codes",
         "interactions",
@@ -2253,6 +2255,7 @@ def model_predict(
     fields: Mapping[str, Any],
     request_id: str | None = None,
     precision: str = "fast",
+    explain: bool | Mapping[str, Any] | None = None,
 ) -> Op:
     """Scores queries with a model, its context sent once and named by digest (`snapshot`)."""
     # Refused before anything is sent, the context's upload included.
@@ -2298,6 +2301,8 @@ def model_predict(
         **spec_json(fields, partial=False),
         **chosen,
     }
+    if explain is not None and explain is not False:
+        payload["explain"] = dict(explain) if isinstance(explain, Mapping) else True
     series = tuple(fields.get("series") or ())
     return (
         yield from _scored(
