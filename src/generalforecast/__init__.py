@@ -46,6 +46,12 @@ if TYPE_CHECKING:
     from generalforecast.estimators import Regressor as Regressor
     from generalforecast.explain import CohortDisparity as CohortDisparity
     from generalforecast.explain import cohort_disparity as cohort_disparity
+    from generalforecast.explain import (
+        export_adverse_action_notice as export_adverse_action_notice,
+    )
+    from generalforecast.explain import (
+        export_model_card_markdown as export_model_card_markdown,
+    )
     from generalforecast.resources import (
         Contexts,
         Experiments,
@@ -106,6 +112,8 @@ __all__ = [
     "contexts",
     "errors",
     "experiments",
+    "export_adverse_action_notice",
+    "export_model_card_markdown",
     "keys",
     "login",
     "logout",
@@ -139,6 +147,14 @@ _EXPORTS = {
     "types": ("generalforecast.types", None),
     "CohortDisparity": ("generalforecast.explain", "CohortDisparity"),
     "cohort_disparity": ("generalforecast.explain", "cohort_disparity"),
+    "export_adverse_action_notice": (
+        "generalforecast.explain",
+        "export_adverse_action_notice",
+    ),
+    "export_model_card_markdown": (
+        "generalforecast.explain",
+        "export_model_card_markdown",
+    ),
 }
 
 # The default client's resources; looked up on each use, so a new login takes effect.

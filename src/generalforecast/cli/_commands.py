@@ -447,6 +447,26 @@ COMMANDS_LIST = [
     _command("predictors predict", "Score rows with a predictor", _views.predicted, NAME, flags=(
         Flag("queries", "The rows to score", metavar="F"), ENV,
         _flag("as-of", "Read a live context as it was then", metavar="T"), PRECISION, CALL_SELECTION, OUTPUT)),
+    _command("predictors explain", "Explain predictions with GF-SHAP, reason codes, and audit receipt",
+             _views.explained, NAME, flags=(
+        Flag("queries", "The rows to explain", metavar="F"), ENV,
+        _flag("mode", "fast, balanced, or exact", choice("fast", "balanced", "exact")),
+        _flag("baseline", "missing or context_mean", choice("missing", "context_mean")),
+        _flag("target", "probability, log_odds, value, or quantile",
+              choice("probability", "log_odds", "value", "quantile")),
+        _flag("top-k", "Number of ranked reason codes per row", WHOLE, to="top_k"),
+        _flag("reason-direction", "abs, negative, or positive",
+              choice("abs", "negative", "positive"), to="reason_direction"),
+        _flag("context-attributions", "Number of precedent context rows per query",
+              WHOLE, to="context_attributions"),
+        OUTPUT)),
+    _command("predictors model-card", "Compute a global GF-GA2M model card for a predictor",
+             _views.model_card_shown, NAME, flags=(
+        ENV,
+        _flag("n-knots", "Number of 1D shape-curve knots (default: 11)", WHOLE, to="n_knots"),
+        _flag("max-eval-rows", "Maximum context rows sampled for fidelity (default: 128)",
+              WHOLE, to="max_eval_rows"),
+        OUTPUT)),
     _command("predictors promote", "Point an environment at what another serves", _views.promoted, NAME,
              before=_get("predictors.get"), flags=(
                  Flag("from", "The environment to take from (default: staging)", to="from_env", metavar="E"),

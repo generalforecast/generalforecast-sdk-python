@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -119,3 +120,99 @@ def cohort_disparity(
         mean_score_gap=mean_gap,
         feature_disparities=disparities,
     )
+
+
+def export_adverse_action_notice(
+    explanation: Mapping[str, Any],
+    *,
+    row: int = 0,
+    reason_labels: Mapping[str, str] | None = None,
+    max_reasons: int = 4,
+) -> dict[str, Any]:
+    """Build an ECOA / Reg B / FCRA adverse-action notice payload from a GF-SHAP explanation.
+
+    Returns principal adverse factors with human-readable descriptions alongside the
+    ZDR-safe compliance audit receipt (`model_digest`, `completeness_error`, `deterministic`).
+    """
+    reasons_all = explanation.get("reason_codes") or []
+    row_reasons = reasons_all[row] if row < len(reasons_all) else []
+    labels = reason_labels or {}
+    principal = []
+    for item in list(row_reasons)[:max_reasons]:
+        feat = str(item.get("feature", ""))
+        principal.append(
+            {
+                "rank": item.get("rank"),
+                "feature": feat,
+                "label": labels.get(feat, feat.replace("_", " ").title()),
+                "contribution": item.get("contribution"),
+                "direction": item.get("direction"),
+            }
+        )
+    audit = dict(explanation.get("audit") or {})
+    return {
+        "standard": "ECOA / Reg B (12 CFR 1002.9) / FCRA (15 USC 1681m)",
+        "row_index": row,
+        "base_value": (
+            explanation.get("base_values") or [explanation.get("base_value")]
+        )[row if explanation.get("base_values") else 0],
+        "principal_reasons": principal,
+        "audit": audit,
+    }
+
+
+def export_model_card_markdown(
+    model_card: Mapping[str, Any],
+    *,
+    predictor_name: str | None = None,
+) -> str:
+    """Render a GF-GA2M global model card as a Fed SR 11-7 / NAIC / EU AI Act Markdown report."""
+    title = (
+        f"# General Forecast Model Card: {predictor_name}"
+        if predictor_name
+        else "# General Forecast Model Card"
+    )
+    fid = model_card.get("fidelity") or {}
+    audit = model_card.get("audit") or {}
+    lines = [
+        title,
+        "",
+        "## Governance & Audit Receipt",
+        f"- **Method**: `{audit.get('method', 'gf-ga2m')}`",
+        f"- **Model digest**: `{audit.get('model_digest', 'n/a')}`",
+        f"- **Deterministic**: `{audit.get('deterministic', True)}`",
+        f"- **Surrogate fidelity ($R^2$)**: `{fid.get('r2', 'n/a')}`",
+        f"- **Mean absolute residual**: `{fid.get('mae', 'n/a')}`",
+        "",
+        "## Global Feature Effects & Monotonicity",
+        "| Feature | Kind | Importance | Monotonic | Direction |",
+        "|---|---|---:|---|---|",
+    ]
+    effects = model_card.get("feature_effects") or {}
+    ranked = sorted(
+        effects.items(),
+        key=lambda kv: -float((kv[1] or {}).get("importance", 0.0)),
+    )
+    for feat, info in ranked:
+        info = info or {}
+        imp = float(info.get("importance", 0.0))
+        kind = info.get("kind", "numeric")
+        mono = info.get("monotonic", "n/a")
+        direction = info.get("direction", "non_monotonic")
+        lines.append(f"| `{feat}` | {kind} | {imp:.4f} | {mono} | {direction} |")
+    interactions = model_card.get("interactions") or []
+    if interactions:
+        lines.extend(
+            [
+                "",
+                "## Top Pairwise Interactions",
+                "| Feature A | Feature B | Strength |",
+                "|---|---|---:|",
+            ]
+        )
+        for pair in interactions:
+            fa = pair.get("feature_a") or (pair.get("features") or ["", ""])[0]
+            fb = pair.get("feature_b") or (pair.get("features") or ["", ""])[1]
+            strength = float(pair.get("strength", 0.0))
+            lines.append(f"| `{fa}` | `{fb}` | {strength:.4f} |")
+    return "\n".join(lines) + "\n"

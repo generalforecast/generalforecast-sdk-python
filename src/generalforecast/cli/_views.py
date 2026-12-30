@@ -664,6 +664,56 @@ def predicted(call: Call, result: Predictions) -> None:
     write(call, result.to_pandas())
 
 
+def explained(call: Call, result: Predictions) -> None:
+    """Summarize GF-SHAP explanations, audit receipt, and write JSON/table if requested."""
+    expl = result.explanation or {}
+    audit = expl.get("audit") or {}
+    err = audit.get("completeness_error")
+    err_s = f", completeness_err={err:.2e}" if isinstance(err, (int, float)) else ""
+    call.out.status(
+        "Explained",
+        f"{plural(result.rows, 'row')} in {duration(call.seconds())}"
+        f"  method={audit.get('method', 'gf-shap')}{err_s}",
+    )
+    out_path = call.options.get("out")
+    if out_path:
+        import json as _json
+        from pathlib import Path as _Path
+
+        _Path(out_path).write_text(
+            _json.dumps(expl, indent=2, default=str), encoding="utf-8"
+        )
+        call.out.status("Wrote", f"explanation to {out_path}")
+    else:
+        call.out.json(expl)
+
+
+def model_card_shown(call: Call, card: dict[str, Any]) -> None:
+    """Summarize a GF-GA2M global model card and write JSON/Markdown if requested."""
+    fid = card.get("fidelity") or {}
+    r2 = fid.get("r2")
+    r2_s = f"R²={r2:.4f}" if isinstance(r2, (int, float)) else "computed"
+    call.out.status(
+        "Model card",
+        f"{len(card.get('feature_effects') or {})} features in {duration(call.seconds())}  {r2_s}",
+    )
+    out_path = call.options.get("out")
+    if out_path:
+        import json as _json
+        from pathlib import Path as _Path
+
+        p = _Path(out_path)
+        if p.suffix.lower() in {".md", ".markdown"}:
+            from generalforecast.explain import export_model_card_markdown
+
+            p.write_text(export_model_card_markdown(card), encoding="utf-8")
+        else:
+            p.write_text(_json.dumps(card, indent=2, default=str), encoding="utf-8")
+        call.out.status("Wrote", f"model card to {out_path}")
+    else:
+        call.out.json(card)
+
+
 def _batch_line(batch: Batch) -> str:
     """`batch-5d0c... of card-pricing  74,000 of 250,000 rows, 1,036,000 cells, $0.10`."""
     return (
