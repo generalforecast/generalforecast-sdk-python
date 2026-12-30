@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
 
 import numpy as np
 
@@ -17,10 +16,10 @@ class CohortDisparity:
     reference_count: int
     protected_favorable_rate: float
     reference_favorable_rate: float
-    adverse_impact_ratio: float
+    adverse_impact_ratio: float | None
     standardized_mean_difference: float
     mean_score_gap: float
-    feature_disparity: dict[str, float]
+    feature_disparities: list[dict[str, float | str]]
 
 
 def cohort_disparity(
@@ -34,15 +33,18 @@ def cohort_disparity(
     """Computes AIR, SMD, and per-feature mean attribution disparity (Delta phi_j).
 
     Protected attributes are evaluated strictly client-side and never sent to the model.
+    Uses the exact same formula as `gf_engine.explain.fairness.cohort_disparity`.
     """
     preds = np.asarray(predictions, dtype=np.float64)
     mask = np.asarray(protected_mask, dtype=bool)
     if preds.ndim != 1 or mask.shape != preds.shape or len(attributions) != len(preds):
         raise ValueError("predictions, attributions, and protected_mask must have the same length")
+    if not np.all(np.isfinite(preds)):
+        raise ValueError("predictions must be finite numbers")
     n_prot = int(mask.sum())
     n_ref = int((~mask).sum())
     if n_prot == 0 or n_ref == 0:
-        raise ValueError("both protected and reference cohorts must be non-empty")
+        raise ValueError("both protected and reference cohorts must contain at least one row")
     if favorable == "above":
         fav = preds >= threshold
     elif favorable == "below":
@@ -51,17 +53,28 @@ def cohort_disparity(
         raise ValueError("favorable must be 'above' or 'below'")
     prot_rate = float(fav[mask].mean())
     ref_rate = float(fav[~mask].mean())
-    air = prot_rate / ref_rate if ref_rate > 0 else float("inf")
+    air = prot_rate / ref_rate if ref_rate > 1e-12 else None
     prot_scores, ref_scores = preds[mask], preds[~mask]
     mean_gap = float(prot_scores.mean() - ref_scores.mean())
-    pooled_std = float(np.sqrt(0.5 * (prot_scores.var() + ref_scores.var())))
+    var_prot = float(np.var(prot_scores, ddof=1)) if n_prot > 1 else 0.0
+    var_ref = float(np.var(ref_scores, ddof=1)) if n_ref > 1 else 0.0
+    pooled_std = float(np.sqrt(0.5 * (var_prot + var_ref)))
     smd = mean_gap / pooled_std if pooled_std > 1e-12 else 0.0
-    names = list(attributions[0].keys())
-    feat_disp: dict[str, float] = {}
+    names = list(dict.fromkeys(k for row in attributions for k in row))
+    disparities: list[dict[str, float | str]] = []
     for name in names:
         vals = np.array([float(row.get(name, 0.0)) for row in attributions], dtype=np.float64)
-        feat_disp[name] = float(vals[mask].mean() - vals[~mask].mean())
-    feat_disp = dict(sorted(feat_disp.items(), key=lambda kv: abs(kv[1]), reverse=True))
+        p_m = float(vals[mask].mean())
+        r_m = float(vals[~mask].mean())
+        disparities.append(
+            {
+                "feature": name,
+                "disparity_contribution": p_m - r_m,
+                "protected_mean_attribution": p_m,
+                "reference_mean_attribution": r_m,
+            }
+        )
+    disparities.sort(key=lambda r: -abs(float(r["disparity_contribution"])))
     return CohortDisparity(
         protected_count=n_prot,
         reference_count=n_ref,
@@ -70,5 +83,5 @@ def cohort_disparity(
         adverse_impact_ratio=air,
         standardized_mean_difference=smd,
         mean_score_gap=mean_gap,
-        feature_disparity=feat_disp,
+        feature_disparities=disparities,
     )

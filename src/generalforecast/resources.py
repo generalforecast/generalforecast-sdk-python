@@ -543,6 +543,7 @@ class Predictors(_Sync):
         class_label: Any = None,
         quantile: float = 0.5,
         top_k: int | None = None,
+        reason_direction: str = "abs",
         feature_groups: Mapping[str, Sequence[str]] | None = None,
         interactions: bool = False,
         context_attributions: int = 0,
@@ -565,6 +566,8 @@ class Predictors(_Sync):
             spec["class_label"] = class_label
         if top_k is not None:
             spec["top_k"] = top_k
+        if reason_direction != "abs":
+            spec["reason_direction"] = reason_direction
         if feature_groups is not None:
             spec["feature_groups"] = {k: list(v) for k, v in feature_groups.items()}
         if counterfactuals is not None:
@@ -1467,6 +1470,7 @@ class AsyncPredictors(_Async):
         request_id: str | None = None,
         precision: Precision = "fast",
         selection: Selection | Mapping[str, Any] | None = None,
+        explain: bool | Mapping[str, Any] | None = None,
     ) -> Predictions:
         """See `Predictors.predict`."""
         return await self._run(
@@ -1478,6 +1482,92 @@ class AsyncPredictors(_Async):
                 request_id=request_id,
                 precision=precision,
                 selection=selection,
+                explain=explain,
+            )
+        )
+
+    async def explain(
+        self,
+        predictor: str | PredictorInfo,
+        queries: DataLike,
+        *,
+        env: str = "production",
+        as_of: datetime | str | None = None,
+        request_id: str | None = None,
+        precision: Precision = "fast",
+        mode: str = "fast",
+        baseline: str = "missing",
+        reference_row: Mapping[str, Any] | Sequence[float] | None = None,
+        target: str | None = None,
+        class_label: Any = None,
+        quantile: float = 0.5,
+        top_k: int | None = None,
+        reason_direction: str = "abs",
+        feature_groups: Mapping[str, Sequence[str]] | None = None,
+        interactions: bool = False,
+        context_attributions: int = 0,
+        counterfactuals: Mapping[str, Any] | None = None,
+        max_coalitions: int | None = None,
+    ) -> Predictions:
+        """See `Predictors.explain`."""
+        spec: dict[str, Any] = {
+            "mode": mode,
+            "baseline": baseline,
+            "quantile": quantile,
+            "interactions": interactions,
+            "context_attributions": context_attributions,
+        }
+        if reference_row is not None:
+            spec["reference_row"] = reference_row
+        if target is not None:
+            spec["target"] = target
+        if class_label is not None:
+            spec["class_label"] = class_label
+        if top_k is not None:
+            spec["top_k"] = top_k
+        if reason_direction != "abs":
+            spec["reason_direction"] = reason_direction
+        if feature_groups is not None:
+            spec["feature_groups"] = {k: list(v) for k, v in feature_groups.items()}
+        if counterfactuals is not None:
+            spec["counterfactuals"] = dict(counterfactuals)
+        if max_coalitions is not None:
+            spec["max_coalitions"] = max_coalitions
+        return await self._run(
+            _ops.predictor_explain(
+                predictor,
+                queries,
+                env=env,
+                as_of=as_of,
+                request_id=request_id,
+                precision=precision,
+                explain=spec,
+            )
+        )
+
+    async def model_card(
+        self,
+        predictor: str | PredictorInfo,
+        *,
+        env: str = "production",
+        target: str | None = None,
+        class_label: Any = None,
+        quantile: float | None = None,
+        n_knots: int = 11,
+        max_eval_rows: int = 128,
+        as_of: datetime | str | None = None,
+    ) -> dict[str, Any]:
+        """See `Predictors.model_card`."""
+        return await self._run(
+            _ops.predictor_model_card(
+                predictor,
+                env=env,
+                target=target,
+                class_label=class_label,
+                quantile=quantile,
+                n_knots=n_knots,
+                max_eval_rows=max_eval_rows,
+                as_of=as_of,
             )
         )
 

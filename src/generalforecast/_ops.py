@@ -1722,6 +1722,41 @@ def predictions_of(reply: _http.Reply) -> Predictions:
     )
 
 
+def _merge_explanations(parts: Sequence[Predictions]) -> Mapping[str, Any] | None:
+    """Concatenates per-row explanation arrays across multi-part prediction chunks."""
+    explanations = [p.explanation for p in parts if p.explanation is not None]
+    if not explanations:
+        return None
+    if len(explanations) == 1:
+        return explanations[0]
+    first = dict(explanations[0])
+    row_keys = (
+        "attributions",
+        "predictions",
+        "group_attributions",
+        "reason_codes",
+        "interactions",
+        "context_attributions",
+        "counterfactuals",
+    )
+    for key in row_keys:
+        if any(key in ex and ex[key] is not None for ex in explanations):
+            merged: list[Any] = []
+            for ex in explanations:
+                merged.extend(ex.get(key) or ())
+            first[key] = merged
+    audits = [ex["audit"] for ex in explanations if isinstance(ex.get("audit"), Mapping)]
+    if audits:
+        merged_audit = dict(audits[0])
+        merged_audit["completeness_error"] = max(
+            float(a.get("completeness_error", 0.0)) for a in audits
+        )
+        merged_audit["replay_ok"] = all(bool(a.get("replay_ok", True)) for a in audits)
+        merged_audit["coalitions"] = max(int(a.get("coalitions", 0)) for a in audits)
+        first["audit"] = merged_audit
+    return first
+
+
 def combined(parts: Sequence[Predictions]) -> Predictions:
     """The parts of one prediction, in order, as one."""
     import pyarrow as pa
@@ -1751,6 +1786,7 @@ def combined(parts: Sequence[Predictions]) -> Predictions:
         notes=tuple(dict.fromkeys(n for p in parts for n in p.notes)),
         calls=sum(p.calls for p in parts),
         warnings=tuple(dict.fromkeys(w for p in parts for w in p.warnings)),
+        explanation=_merge_explanations(parts),
     )
 
 

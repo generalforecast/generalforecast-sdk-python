@@ -44,6 +44,8 @@ if TYPE_CHECKING:
     from generalforecast.estimators import Classifier as Classifier
     from generalforecast.estimators import Forecaster as Forecaster
     from generalforecast.estimators import Regressor as Regressor
+    from generalforecast.explain import CohortDisparity as CohortDisparity
+    from generalforecast.explain import cohort_disparity as cohort_disparity
     from generalforecast.resources import (
         Contexts,
         Experiments,
@@ -79,6 +81,7 @@ __all__ = [
     "CapacityExceeded",
     "Classifier",
     "Client",
+    "CohortDisparity",
     "Conflict",
     "ContextWarning",
     "Drift",
@@ -99,6 +102,7 @@ __all__ = [
     "Unavailable",
     "Unsupported",
     "__version__",
+    "cohort_disparity",
     "contexts",
     "errors",
     "experiments",
@@ -133,6 +137,8 @@ _EXPORTS = {
     "STANDARD_PERMISSIONS": ("generalforecast.types", "STANDARD_PERMISSIONS"),
     "errors": ("generalforecast.errors", None),
     "types": ("generalforecast.types", None),
+    "CohortDisparity": ("generalforecast.explain", "CohortDisparity"),
+    "cohort_disparity": ("generalforecast.explain", "cohort_disparity"),
 }
 
 # The default client's resources; looked up on each use, so a new login takes effect.
