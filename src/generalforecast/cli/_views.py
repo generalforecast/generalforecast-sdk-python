@@ -666,6 +666,9 @@ def predicted(call: Call, result: Predictions) -> None:
 
 def explained(call: Call, result: Predictions) -> None:
     """Summarize GF-SHAP explanations, audit receipt, and write JSON/table if requested."""
+    import json as _json
+    from pathlib import Path as _Path
+
     expl = result.explanation or {}
     audit = expl.get("audit") or {}
     err = audit.get("completeness_error")
@@ -675,21 +678,21 @@ def explained(call: Call, result: Predictions) -> None:
         f"{plural(result.rows, 'row')} in {duration(call.seconds())}"
         f"  method={audit.get('method', 'gf-shap')}{err_s}",
     )
-    out_path = call.options.get("out")
+    out_path = call.options.get("output")
     if out_path:
-        import json as _json
-        from pathlib import Path as _Path
-
         _Path(out_path).write_text(
             _json.dumps(expl, indent=2, default=str), encoding="utf-8"
         )
         call.out.status("Wrote", f"explanation to {out_path}")
     else:
-        call.out.json(expl)
+        call.out.line(_json.dumps(expl, indent=2, default=str))
 
 
 def model_card_shown(call: Call, card: dict[str, Any]) -> None:
     """Summarize a GF-GA2M global model card and write JSON/Markdown if requested."""
+    import json as _json
+    from pathlib import Path as _Path
+
     fid = card.get("fidelity") or {}
     r2 = fid.get("r2")
     r2_s = f"R²={r2:.4f}" if isinstance(r2, (int, float)) else "computed"
@@ -697,11 +700,8 @@ def model_card_shown(call: Call, card: dict[str, Any]) -> None:
         "Model card",
         f"{len(card.get('feature_effects') or {})} features in {duration(call.seconds())}  {r2_s}",
     )
-    out_path = call.options.get("out")
+    out_path = call.options.get("output")
     if out_path:
-        import json as _json
-        from pathlib import Path as _Path
-
         p = _Path(out_path)
         if p.suffix.lower() in {".md", ".markdown"}:
             from generalforecast.explain import export_model_card_markdown
@@ -711,7 +711,7 @@ def model_card_shown(call: Call, card: dict[str, Any]) -> None:
             p.write_text(_json.dumps(card, indent=2, default=str), encoding="utf-8")
         call.out.status("Wrote", f"model card to {out_path}")
     else:
-        call.out.json(card)
+        call.out.line(_json.dumps(card, indent=2, default=str))
 
 
 def _batch_line(batch: Batch) -> str:

@@ -128,31 +128,69 @@ def export_adverse_action_notice(
     row: int = 0,
     reason_labels: Mapping[str, str] | None = None,
     max_reasons: int = 4,
+    adverse_direction: str = "negative",
 ) -> dict[str, Any]:
     """Build an ECOA / Reg B / FCRA adverse-action notice payload from a GF-SHAP explanation.
 
-    Returns principal adverse factors with human-readable descriptions alongside the
-    ZDR-safe compliance audit receipt (`model_digest`, `completeness_error`, `deterministic`).
+    Ranks principal adverse factors strictly in `adverse_direction` (`"negative"` for
+    approval-probability models where negative SHAP hurt the applicant, or `"positive"`
+    for default/risk models where positive SHAP increased risk), so favorable factors
+    never displace adverse factors.
     """
-    reasons_all = explanation.get("reason_codes") or []
-    row_reasons = reasons_all[row] if row < len(reasons_all) else []
+    if adverse_direction not in {"negative", "positive"}:
+        raise ValueError("adverse_direction must be 'negative' or 'positive'")
     labels = reason_labels or {}
-    principal = []
-    for item in list(row_reasons)[:max_reasons]:
-        feat = str(item.get("feature", ""))
-        principal.append(
-            {
-                "rank": item.get("rank"),
-                "feature": feat,
-                "label": labels.get(feat, feat.replace("_", " ").title()),
-                "contribution": item.get("contribution"),
-                "direction": item.get("direction"),
-            }
-        )
+    principal: list[dict[str, Any]] = []
+    attributions_all = explanation.get("attributions") or []
+    if row < len(attributions_all) and isinstance(attributions_all[row], Mapping):
+        row_attrs = {str(k): float(v) for k, v in attributions_all[row].items()}
+        if adverse_direction == "negative":
+            adverse = [(k, v) for k, v in row_attrs.items() if v < 0.0]
+            adverse.sort(key=lambda kv: kv[1])
+        else:
+            adverse = [(k, v) for k, v in row_attrs.items() if v > 0.0]
+            adverse.sort(key=lambda kv: -kv[1])
+        for rank, (feat, contrib) in enumerate(adverse[:max_reasons], start=1):
+            principal.append(
+                {
+                    "rank": rank,
+                    "feature": feat,
+                    "label": labels.get(feat, feat.replace("_", " ").title()),
+                    "contribution": contrib,
+                    "direction": adverse_direction,
+                }
+            )
+    else:
+        reasons_all = explanation.get("reason_codes") or []
+        row_reasons = reasons_all[row] if row < len(reasons_all) else []
+        filtered = [
+            item
+            for item in row_reasons
+            if (
+                adverse_direction == "negative"
+                and float(item.get("contribution", 0.0)) < 0.0
+            )
+            or (
+                adverse_direction == "positive"
+                and float(item.get("contribution", 0.0)) > 0.0
+            )
+        ]
+        for rank, item in enumerate(filtered[:max_reasons], start=1):
+            feat = str(item.get("feature", ""))
+            principal.append(
+                {
+                    "rank": rank,
+                    "feature": feat,
+                    "label": labels.get(feat, feat.replace("_", " ").title()),
+                    "contribution": item.get("contribution"),
+                    "direction": adverse_direction,
+                }
+            )
     audit = dict(explanation.get("audit") or {})
     return {
         "standard": "ECOA / Reg B (12 CFR 1002.9) / FCRA (15 USC 1681m)",
         "row_index": row,
+        "adverse_direction": adverse_direction,
         "base_value": (
             explanation.get("base_values") or [explanation.get("base_value")]
         )[row if explanation.get("base_values") else 0],
