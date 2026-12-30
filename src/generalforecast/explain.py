@@ -187,13 +187,20 @@ def export_adverse_action_notice(
                 }
             )
     audit = dict(explanation.get("audit") or {})
+    base_values = explanation.get("base_values")
+    if (
+        isinstance(base_values, Sequence)
+        and not isinstance(base_values, (str, bytes))
+        and row < len(base_values)
+    ):
+        base_val = base_values[row]
+    else:
+        base_val = explanation.get("base_value")
     return {
         "standard": "ECOA / Reg B (12 CFR 1002.9) / FCRA (15 USC 1681m)",
         "row_index": row,
         "adverse_direction": adverse_direction,
-        "base_value": (
-            explanation.get("base_values") or [explanation.get("base_value")]
-        )[row if explanation.get("base_values") else 0],
+        "base_value": base_val,
         "principal_reasons": principal,
         "audit": audit,
     }
@@ -205,13 +212,22 @@ def export_model_card_markdown(
     predictor_name: str | None = None,
 ) -> str:
     """Render a GF-GA2M global model card as a Fed SR 11-7 / NAIC / EU AI Act Markdown report."""
+    card = (
+        model_card["model_card"]
+        if isinstance(model_card.get("model_card"), Mapping)
+        else model_card
+    )
     title = (
         f"# General Forecast Model Card: {predictor_name}"
         if predictor_name
         else "# General Forecast Model Card"
     )
-    fid = model_card.get("fidelity") or {}
-    audit = model_card.get("audit") or {}
+    fid = card.get("fidelity") if isinstance(card.get("fidelity"), Mapping) else {}
+    r2 = card.get("fidelity_r2", fid.get("r2", "n/a"))
+    mae = card.get(
+        "mean_abs_residual", fid.get("mean_abs_residual", fid.get("mae", "n/a"))
+    )
+    audit = card.get("audit") or {}
     lines = [
         title,
         "",
@@ -219,26 +235,54 @@ def export_model_card_markdown(
         f"- **Method**: `{audit.get('method', 'gf-ga2m')}`",
         f"- **Model digest**: `{audit.get('model_digest', 'n/a')}`",
         f"- **Deterministic**: `{audit.get('deterministic', True)}`",
-        f"- **Surrogate fidelity ($R^2$)**: `{fid.get('r2', 'n/a')}`",
-        f"- **Mean absolute residual**: `{fid.get('mae', 'n/a')}`",
+        f"- **Surrogate fidelity ($R^2$)**: `{r2}`",
+        f"- **Mean absolute residual**: `{mae}`",
         "",
         "## Global Feature Effects & Monotonicity",
         "| Feature | Kind | Importance | Monotonic | Direction |",
         "|---|---|---:|---|---|",
     ]
-    effects = model_card.get("feature_effects") or {}
-    ranked = sorted(
-        effects.items(),
-        key=lambda kv: -float((kv[1] or {}).get("importance", 0.0)),
+    global_imp = card.get("global_importance")
+    main_effects = (
+        card.get("main_effects")
+        if isinstance(card.get("main_effects"), Mapping)
+        else {}
     )
-    for feat, info in ranked:
-        info = info or {}
-        imp = float(info.get("importance", 0.0))
-        kind = info.get("kind", "numeric")
-        mono = info.get("monotonic", "n/a")
-        direction = info.get("direction", "non_monotonic")
-        lines.append(f"| `{feat}` | {kind} | {imp:.4f} | {mono} | {direction} |")
-    interactions = model_card.get("interactions") or []
+    if (
+        isinstance(global_imp, Sequence)
+        and not isinstance(global_imp, (str, bytes))
+        and global_imp
+    ):
+        for item in global_imp:
+            if not isinstance(item, Mapping):
+                continue
+            feat = str(item.get("feature", ""))
+            imp = float(item.get("importance", 0.0))
+            eff = (
+                main_effects.get(feat)
+                if isinstance(main_effects.get(feat), Mapping)
+                else {}
+            )
+            kind = eff.get("kind", item.get("kind", "numeric"))
+            mono = item.get("monotonicity_score", item.get("monotonic", "n/a"))
+            direction = item.get(
+                "monotonic_direction", item.get("direction", "non_monotonic")
+            )
+            lines.append(f"| `{feat}` | {kind} | {imp:.4f} | {mono} | {direction} |")
+    else:
+        effects = card.get("feature_effects") or {}
+        ranked = sorted(
+            effects.items(),
+            key=lambda kv: -float((kv[1] or {}).get("importance", 0.0)),
+        )
+        for feat, info in ranked:
+            info = info or {}
+            imp = float(info.get("importance", 0.0))
+            kind = info.get("kind", "numeric")
+            mono = info.get("monotonic", "n/a")
+            direction = info.get("direction", "non_monotonic")
+            lines.append(f"| `{feat}` | {kind} | {imp:.4f} | {mono} | {direction} |")
+    interactions = card.get("pairwise_interactions") or card.get("interactions") or []
     if interactions:
         lines.extend(
             [

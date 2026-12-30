@@ -693,12 +693,14 @@ def model_card_shown(call: Call, card: dict[str, Any]) -> None:
     import json as _json
     from pathlib import Path as _Path
 
-    fid = card.get("fidelity") or {}
-    r2 = fid.get("r2")
+    inner = card.get("model_card") if isinstance(card.get("model_card"), dict) else card
+    fid = inner.get("fidelity") if isinstance(inner.get("fidelity"), dict) else {}
+    r2 = inner.get("fidelity_r2", fid.get("r2"))
     r2_s = f"R²={r2:.4f}" if isinstance(r2, (int, float)) else "computed"
+    n_feats = len(inner.get("global_importance") or inner.get("feature_effects") or ())
     call.out.status(
         "Model card",
-        f"{len(card.get('feature_effects') or {})} features in {duration(call.seconds())}  {r2_s}",
+        f"{n_feats} features in {duration(call.seconds())}  {r2_s}",
     )
     out_path = call.options.get("output")
     if out_path:
