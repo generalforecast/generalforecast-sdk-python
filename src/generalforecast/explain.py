@@ -51,9 +51,9 @@ def cohort_disparity(
         vals_list = raw_mask.tolist()
         if any(
             v is None
-            or (isinstance(v, float) and not np.isfinite(v))
-            or not isinstance(v, (bool, np.bool_, int, np.integer))
-            or v not in (0, 1, False, True)
+            or not isinstance(v, (bool, np.bool_, int, np.integer, float, np.floating))
+            or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
+            or v not in (0, 1, 0.0, 1.0, False, True)
             for v in vals_list
         ):
             raise ValueError(
