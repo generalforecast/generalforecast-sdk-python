@@ -263,17 +263,26 @@ def export_model_card_markdown(
             if not isinstance(item, Mapping):
                 continue
             feat = str(item.get("feature", ""))
-            imp = float(item.get("importance", 0.0))
+            imp_raw = item.get("importance")
+            if imp_raw is None:
+                imp_raw = item.get("mean_abs_effect", 0.0)
+            imp = float(imp_raw)
             eff = (
                 main_effects.get(feat)
                 if isinstance(main_effects.get(feat), Mapping)
                 else {}
             )
-            kind = eff.get("kind", item.get("kind", "numeric"))
-            mono = item.get("monotonicity_score", item.get("monotonic", "n/a"))
             direction = item.get(
                 "monotonic_direction", item.get("direction", "non_monotonic")
             )
+            kind = eff.get(
+                "kind",
+                item.get(
+                    "kind",
+                    "categorical" if direction == "categorical" else "numeric",
+                ),
+            )
+            mono = item.get("monotonicity_score", item.get("monotonic", "n/a"))
             lines.append(f"| `{feat}` | {kind} | {imp:.4f} | {mono} | {direction} |")
     else:
         effects = card.get("feature_effects") or {}
