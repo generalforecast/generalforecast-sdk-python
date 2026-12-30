@@ -2,21 +2,21 @@
 $ gf models get kumo-medium --task regression
   Model   kumo-medium, general-forecast/kumo-tabular-medium-regressor
   Task    regression
-  Limits  10,000,000 context rows, 10,000 inputs and 5,120,000,000 cells
+  Limits  10,000,000 context rows, 10,000 inputs and 10,000,000,000 cells
 --- 100 columns, a terminal
 $ gf models get kumo-medium --task regression
   Model   kumo-medium, general-forecast/kumo-tabular-medium-regressor
   Task    regression
-  Limits  10,000,000 context rows, 10,000 inputs and 5,120,000,000 cells
+  Limits  10,000,000 context rows, 10,000 inputs and 10,000,000,000 cells
 --- 44 columns, not a terminal
 $ gf models get kumo-medium --task regression
   Model   kumo-medium, general-forecast/kumo-tabular-medium-regressor
   Task    regression
-  Limits  10,000,000 context rows, 10,000 inputs and 5,120,000,000 cells
+  Limits  10,000,000 context rows, 10,000 inputs and 10,000,000,000 cells
 --- 44 columns, a terminal
 $ gf models get kumo-medium --task regression
   Model   kumo-medium, general-forecast/
           kumo-tabular-medium-regressor
   Task    regression
   Limits  10,000,000 context rows, 10,000
-          inputs and 5,120,000,000 cells
+          inputs and 10,000,000,000 cells

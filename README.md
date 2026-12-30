@@ -176,7 +176,7 @@ is as it goes.
 context once, named by its digest: as one Arrow snapshot within the sizes the
 service publishes for one request, and past them in resumable chunks as the
 context `adhoc-<digest>`. The queries go as Arrow in parts of at most 8 MiB
-and 100,000 rows, so no request the SDK sends is past the 32 MiB one request
+and 16,384 rows, so no request the SDK sends is past the 32 MiB one request
 carries: past that the hosted service's edge answers with a page of its own,
 which the SDK raises as `CapacityExceeded` with where to upload instead. A
 call reads at most `limits.inline` rows of its own context, however it is

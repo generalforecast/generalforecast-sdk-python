@@ -490,7 +490,7 @@ class Predictors(_Sync):
         precision: Precision = "fast",
         selection: Selection | Mapping[str, Any] | None = None,
     ) -> Predictions:
-        """Scores queries; they go as Arrow, in parts of at most 8 MiB and 100,000 rows.
+        """Scores queries; they go as Arrow, in parts of at most 8 MiB and 16,384 rows.
 
         Each part carries a request id made from `request_id` (a fresh one
         when None): the same queries sent again with the same `request_id`,

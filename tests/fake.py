@@ -78,7 +78,7 @@ def model(
     """
     entry = contract.example("models.list")["models"][0]
     pinned = digest(full)
-    accept_cells = min(5_120_000_000, 10_000_000 * inputs)
+    accept_cells = min(10_000_000_000, 10_000_000 * inputs)
     whole_cells = min(accept_cells, context_rows * inputs)
     limits = {
         **entry["limits"],
