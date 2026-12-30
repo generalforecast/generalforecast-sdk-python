@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.5
+
+- Remove the `8 GiB` (`256 MiB`/part) parallel composite upload cap by streaming
+  composite parts from disk in bounded `8 MiB` chunks so multi-GB (`10–64 GiB`)
+  Parquet uploads run at full parallel line rate with bounded client RAM.
+- Update model cell-limit fixtures and CLI goldens to `10B` cells and fix
+  query-chunk documentation (`16,384` rows).
+
 ## 0.3.4
 
 - Add predictor drift policies (`gf.Drift` and `off`/`auto`/`allow` presets)
