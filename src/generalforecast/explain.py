@@ -139,9 +139,15 @@ def export_adverse_action_notice(
     """
     if adverse_direction not in {"negative", "positive"}:
         raise ValueError("adverse_direction must be 'negative' or 'positive'")
+    attributions_all = explanation.get("attributions") or []
+    reasons_all = explanation.get("reason_codes") or []
+    n_rows = max(len(attributions_all), len(reasons_all))
+    if row < 0 or row >= n_rows:
+        raise IndexError(
+            f"row {row} is out of range for explanation with {n_rows} row(s)"
+        )
     labels = reason_labels or {}
     principal: list[dict[str, Any]] = []
-    attributions_all = explanation.get("attributions") or []
     if row < len(attributions_all) and isinstance(attributions_all[row], Mapping):
         row_attrs = {str(k): float(v) for k, v in attributions_all[row].items()}
         if adverse_direction == "negative":
