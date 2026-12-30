@@ -47,7 +47,7 @@ import os
 import random
 import ssl
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Iterator, Mapping
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any
@@ -88,6 +88,63 @@ UPLOAD_ROUTE = "POST /v1/contexts"
 LOG = logging.getLogger("generalforecast.http")
 
 
+# Chunk size for streaming large parallel composite upload parts off disk
+# without materializing multi-hundred-MiB or multi-GiB parts in client RAM.
+STREAM_PART_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+class ByteStream:
+    """Re-iterable slice stream over a buffer or mmap for bounded-RAM HTTP uploads.
+
+    Implements both sync (`__iter__`) and async (`__aiter__`) iteration so
+    `httpx.Client` and `httpx.AsyncClient` stream multi-GiB composite parts
+    directly from disk in bounded chunks without copying the whole part into RAM.
+    """
+
+    def __init__(
+        self,
+        source: Any,
+        offset: int,
+        size: int,
+        chunk_size: int = STREAM_PART_CHUNK_BYTES,
+    ) -> None:
+        """Creates a re-iterable stream over `source[offset : offset + size]`."""
+        self.source = source
+        self.offset = offset
+        self.size = size
+        self.chunk_size = max(1, chunk_size)
+
+    def __len__(self) -> int:
+        """Total bytes this stream yields."""
+        return self.size
+
+    def iter_sync(self) -> Iterator[bytes]:
+        """Yields bounded `bytes` chunks from `offset` to `offset + size`."""
+        pos = self.offset
+        end = self.offset + self.size
+        while pos < end:
+            nxt = min(pos + self.chunk_size, end)
+            yield bytes(self.source[pos:nxt])
+            pos = nxt
+
+    async def iter_async(self) -> AsyncIterator[bytes]:
+        """Yields bounded `bytes` chunks asynchronously for `httpx.AsyncClient`."""
+        pos = self.offset
+        end = self.offset + self.size
+        while pos < end:
+            nxt = min(pos + self.chunk_size, end)
+            yield bytes(self.source[pos:nxt])
+            pos = nxt
+
+    def __iter__(self) -> Iterator[bytes]:
+        """Yields bounded `bytes` chunks from `offset` to `offset + size`."""
+        return self.iter_sync()
+
+    def __aiter__(self) -> AsyncIterator[bytes]:
+        """Yields bounded `bytes` chunks asynchronously."""
+        return self.iter_async()
+
+
 @dataclass(frozen=True)
 class Request:
     """One HTTP request, before the connection's project and credential are added.
@@ -116,7 +173,7 @@ class Request:
     scoped: bool = True
     envelope: bool = True
     arrow: Any = None
-    body: bytes | None = None
+    body: bytes | ByteStream | None = None
     content_type: str | None = None
     headers: Mapping[str, str] = field(default_factory=dict)
     url: str | None = None
@@ -242,14 +299,18 @@ def contexts_compose(name: str, version: int, parts: int) -> Request:
     )
 
 
-def upload_part(url: str, chunk: bytes) -> Request:
+def upload_part(url: str, chunk: bytes | ByteStream) -> Request:
     """Sends one parallel composite upload part to a signed V4 PUT URL."""
+    headers = (
+        {"Content-Length": str(len(chunk))} if isinstance(chunk, ByteStream) else {}
+    )
     return Request(
         "PUT",
         "",
         url=url,
         body=chunk,
         content_type=OCTETS,
+        headers=headers,
         envelope=False,
         retry=True,
     )
@@ -1047,7 +1108,9 @@ class Connection:
 
     def prepare(
         self, request: Request, rid: str
-    ) -> tuple[str, str, dict[str, str], bytes | None, dict[str, Any] | None]:
+    ) -> tuple[
+        str, str, dict[str, str], bytes | ByteStream | None, dict[str, Any] | None
+    ]:
         """The method, URL, headers, body and query of one try.
 
         The query is None when the request adds none: httpx replaces a URL's
@@ -1083,7 +1146,7 @@ class Connection:
             headers["X-GF-Project"] = self.project
         if request.respond_async:
             headers["Prefer"] = "respond-async"
-        body: bytes | None = None
+        body: bytes | ByteStream | None = None
         if request.arrow is not None:
             from generalforecast import _data
 
@@ -1330,9 +1393,10 @@ class Transport:
         attempt = 0
         while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
+            content = body.iter_sync() if isinstance(body, ByteStream) else body
             try:
                 response = self._client.request(
-                    method, url, headers=headers, content=body, params=params
+                    method, url, headers=headers, content=content, params=params
                 )
             except httpx.TransportError as error:
                 LOG.debug("%s %s failed: %s", method, url, error)
@@ -1392,9 +1456,10 @@ class AsyncTransport:
         attempt = 0
         while True:
             method, url, headers, body, params = self.connection.prepare(request, rid)
+            content = body.iter_async() if isinstance(body, ByteStream) else body
             try:
                 response = await self._client.request(
-                    method, url, headers=headers, content=body, params=params
+                    method, url, headers=headers, content=content, params=params
                 )
             except httpx.TransportError as error:
                 if request.safe and attempt < retries:

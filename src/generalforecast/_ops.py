@@ -757,17 +757,22 @@ def _send(
         and compose is not None
         and isinstance(parts, list)
         and len(parts) >= 2
-        and 0 < max_part <= 256 * 1024 * 1024
+        and max_part > 0
     ):
         reqs = tuple(
             (
                 lambda u=part["url"], o=int(part["offset"]), s=int(part["size"]): (
-                    _http.upload_part(u, bytes(upload.body[o : o + s]))
+                    _http.upload_part(
+                        u,
+                        _http.ByteStream(upload.body, o, s)
+                        if s > _http.STREAM_PART_CHUNK_BYTES
+                        else bytes(upload.body[o : o + s]),
+                    )
                 )
             )
             for part in parts
         )
-        concurrency = max(1, min(8, len(reqs), (512 * 1024 * 1024) // max_part))
+        concurrency = max(1, min(8, len(reqs)))
         try:
             yield Parallel(reqs, concurrency=concurrency)
         except Error:
