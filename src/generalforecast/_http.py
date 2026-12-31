@@ -658,6 +658,36 @@ def predictors_predict(
     )
 
 
+def predictors_explain(
+    name: str, env: str, payload: Mapping[str, Any], queries: pa.Table
+) -> Request:
+    """Scores and explains one part of the queries with a predictor's `env` environment."""
+    return Request(
+        "POST",
+        f"/predictors/{_segment(name)}/explain",
+        "predictor",
+        name,
+        payload=payload,
+        params={"env": env},
+        arrow=queries,
+        retry=True,
+        respond_async=True,
+    )
+
+
+def predictors_model_card(name: str, env: str, payload: Mapping[str, Any]) -> Request:
+    """Builds a GF-GA2M global model card for a predictor's `env` environment."""
+    return Request(
+        "POST",
+        f"/predictors/{_segment(name)}/model-card",
+        "predictor",
+        name,
+        payload=payload,
+        params={"env": env},
+        retry=True,
+    )
+
+
 def predictors_batch(name: str, payload: Mapping[str, Any]) -> Request:
     """Starts a batch job of a predictor's queries; the same request id again answers the batch it made."""
     return Request(
